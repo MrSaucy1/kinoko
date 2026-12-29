@@ -8,6 +8,8 @@ import { config, dataPath } from './config.js';
 import { run } from './ffmpeg.js';
 import { registerScanner } from './library.js';
 import { settleRoot, under } from './vanish.js';
+import { transcodeLimits } from './stream.js';
+import { addConversions } from './activity.js';
 
 export const AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.wav', '.wma', '.aiff', '.aif', '.ape', '.wv', '.dsf', '.alac']);
 const COVER_NAMES = ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'front.jpg', 'front.png', 'album.jpg', 'albumart.jpg', 'cover.jpeg', 'folder.jpeg'];
@@ -210,13 +212,15 @@ registerScanner('music', scanMusicLibrary);
 /** Resolves a cover source to a file on disk, extracting embedded art on first use. */
 export async function coverFile(source) {
   if (!source) return null;
+  const { cachedImage, inLibraryFolder } = await import('./metadata.js');
   if (source.startsWith('embedded:')) {
-    const src = source.slice(9), out = dataPath('music', `cover-${sha256(src).slice(0, 24)}.jpg`);
+    const src = source.slice(9);
+    if (!inLibraryFolder(src)) return null;
+    const out = dataPath('music', `cover-${sha256(src).slice(0, 24)}.jpg`);
     if (fs.existsSync(out)) return out;
     const r = await run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', src, '-an', '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=min(800\\,iw):-2', '-q:v', '3', '-y', out], { timeout: 30_000 });
     return r.code === 0 && fs.existsSync(out) ? out : null;
   }
-  const { cachedImage } = await import('./metadata.js');
   const img = await cachedImage(source);
   return img ? img.file : null;
 }
@@ -228,35 +232,65 @@ export const AUDIO_QUALITIES = { 320: 320, 160: 160, 96: 96 };
 const AUDIO_MIME = { '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav', '.aiff': 'audio/aiff', '.aif': 'audio/aiff', '.wma': 'audio/x-ms-wma' };
 export const audioMime = (file) => AUDIO_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
 
-const tickets = new Map();
-export function issueTrackTicket(trackId, hours = 12) { const t = randomToken(24); tickets.set(t, { trackId, expires: Date.now() + hours * 3600_000 }); return t; }
-export function ticketTrack(ticket) { const t = tickets.get(ticket); return t && t.expires > Date.now() ? t.trackId : null; }
-setInterval(() => { const n = Date.now(); for (const [k, v] of tickets) if (v.expires < n) tickets.delete(k); }, 600_000).unref();
-
-const converting = new Map();
+// Conversions wait in line: a player may ask for its whole queue at once, and a dozen encoders
+// side by side would stall the server. Whoever hangs up while waiting gives up the place.
+const jobs = new Map();          // output file -> job
+const MAX_WAITING = 200, MAX_WAITING_PER_USER = 25;
+function next() {
+  const { music } = transcodeLimits();
+  let running = [...jobs.values()].filter((j) => j.running).length;
+  for (const j of jobs.values()) { if (running >= music) return; if (!j.running) { j.running = true; running++; convert(j); } }
+}
+async function convert(j) {
+  const tmp = `${j.out}.part`;
+  const codec = j.fmt === 'aac' ? ['-c:a', 'aac', '-b:a', `${j.kbps}k`, '-movflags', '+faststart', '-f', 'mp4'] : ['-c:a', 'libopus', '-b:a', `${j.kbps}k`, '-vbr', 'on', '-f', 'ogg'];
+  const r = await run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', j.track.path, '-vn', '-sn', '-dn', '-map', '0:a:0', '-map_metadata', '-1', '-ac', '2', ...codec, '-y', tmp], { timeout: 10 * 60_000, signal: j.ctl.signal });
+  jobs.delete(j.out);
+  try {
+    if (j.ctl.signal.aborted) throw new HttpError(503, 'Het omzetten van dit nummer is gestopt.');
+    if (r.code !== 0 || !fs.existsSync(tmp)) throw new HttpError(500, 'Omzetten van dit nummer is mislukt.');
+    fs.renameSync(tmp, j.out);
+    j.resolve(j.out);
+  } catch (e) { fs.rm(tmp, { force: true }, () => {}); j.reject(e); }
+  next();
+}
 /**
  * A converted copy of a track (Opus in Ogg, or AAC in MP4), made once and kept
  * in a cache. Being a real file, it can be served with Range requests, so
  * seeking is instant. Returns the path, or throws.
+ * `who` = { key, name }: whose turn in the line this uses; `signal` aborts when the listener has gone.
  */
-export async function converted(track, quality, format = 'opus') {
+export async function converted(track, quality, format = 'opus', { who = { key: '', name: '' }, signal = null } = {}) {
   const kbps = AUDIO_QUALITIES[quality];
   if (!kbps) throw new HttpError(400, 'Onbekende kwaliteit.');
   const fmt = format === 'aac' ? 'aac' : 'opus';
   const out = dataPath('music', `t${track.id}-${track.mtime}-${kbps}.${fmt === 'aac' ? 'm4a' : 'ogg'}`);
   if (fs.existsSync(out)) { const t = new Date(); fs.utimes(out, t, t, () => {}); return out; }
-  if (!converting.has(out)) {
-    converting.set(out, (async () => {
-      const tmp = `${out}.part`;
-      const codec = fmt === 'aac' ? ['-c:a', 'aac', '-b:a', `${kbps}k`, '-movflags', '+faststart', '-f', 'mp4'] : ['-c:a', 'libopus', '-b:a', `${kbps}k`, '-vbr', 'on', '-f', 'ogg'];
-      const r = await run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', track.path, '-vn', '-sn', '-dn', '-map', '0:a:0', '-map_metadata', '-1', '-ac', '2', ...codec, '-y', tmp], { timeout: 10 * 60_000 });
-      if (r.code !== 0 || !fs.existsSync(tmp)) { fs.rm(tmp, { force: true }, () => {}); throw new HttpError(500, 'Omzetten van dit nummer is mislukt.'); }
-      fs.renameSync(tmp, out);
-      return out;
-    })().finally(() => converting.delete(out)));
+  let j = jobs.get(out);
+  if (!j) {
+    const waiting = [...jobs.values()].filter((x) => !x.running);
+    if (waiting.length >= MAX_WAITING || waiting.filter((x) => x.who.key === who.key).length >= MAX_WAITING_PER_USER) throw new HttpError(503, 'Er staan al veel nummers in de rij om omgezet te worden. Probeer het zo opnieuw, of kies de originele kwaliteit.');
+    j = { id: randomToken(6), out, track, kbps, fmt, who, running: false, listeners: 0, ctl: new AbortController() };
+    j.promise = new Promise((resolve, reject) => { j.resolve = resolve; j.reject = reject; });
+    j.promise.catch(() => {});   // everybody may have gone by the time it fails
+    jobs.set(out, j);
+    next();
   }
-  return converting.get(out);
+  j.listeners++;
+  // A conversion that already runs is finished: the copy is useful the next time.
+  signal?.addEventListener('abort', () => { if (--j.listeners <= 0 && !j.running && jobs.get(out) === j) { jobs.delete(out); j.reject(new HttpError(499, 'Verbinding verbroken.')); } }, { once: true });
+  return j.promise;
 }
+addConversions({
+  list: () => [...jobs.values()].map((j) => ({ id: j.id, kind: 'music', user: j.who.name, file: path.basename(j.track.path), pipeline: `${j.kbps} kbps ${j.fmt === 'aac' ? 'AAC' : 'Opus'}`, running: j.running, queued: !j.running, paused: false, hdr: false })),
+  stop(id) {
+    const j = [...jobs.values()].find((x) => x.id === id);
+    if (!j) return null;
+    j.ctl.abort();
+    if (!j.running) { jobs.delete(j.out); j.reject(new HttpError(503, 'Het omzetten van dit nummer is gestopt.')); }
+    return path.basename(j.track.path);
+  },
+});
 
 /** Keeps the cache of converted tracks under its size limit: least recently used go first. */
 export function trimMusicCache(limitBytes = Number(settings.get('music_cache_mb', 2048)) * 1024 * 1024) {

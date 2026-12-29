@@ -4,6 +4,11 @@ export const state = { user: null, info: null, token: localStorage.getItem('kino
 
 export class ApiError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
+// Everything that arrives as JSON (from the server, a socket or storage) goes through here. Its objects get
+// a mark, and h() below never takes a marked object for a set of attributes: data stays data, whatever it holds.
+class Data {}
+export const parseData = (text) => JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.setPrototypeOf(v, Data.prototype) : v));
+
 export async function api(path, { method = 'GET', body, headers = {} } = {}) {
   const res = await fetch(path, {
     method,
@@ -11,7 +16,7 @@ export async function api(path, { method = 'GET', body, headers = {} } = {}) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   let data = null;
-  try { data = await res.json(); } catch { /* empty body */ }
+  try { data = parseData(await res.text()); } catch { /* empty body */ }
   if (!res.ok) {
     if (res.status === 401 && state.token && !path.startsWith('/api/auth/login')) { setToken(''); state.user = null; go('/login'); }
     throw new ApiError(res.status, (data && data.error) || `Fout ${res.status}`);
@@ -30,7 +35,27 @@ for (const method of ['append', 'replaceChildren']) {
   Element.prototype[method] = function patched(...kids) { return native.apply(this, tidy(kids)); };
 }
 
-/** h('div.card', {onclick}, child, ...) → element. Strings become text nodes (never HTML). */
+// Attributes that would turn a string into markup or code. There is no way to set them through h().
+const NEVER = new Set(['innerhtml', 'outerhtml', 'srcdoc', 'html', 'nonce', '__proto__', 'prototype', 'constructor']);
+const LINKS = new Set(['href', 'src', 'action', 'formaction', 'data', 'poster', 'xlink:href']);
+/** Addresses must lead somewhere, not do something: no javascript:, and data: only for pictures. */
+const safeLink = (v) => { const s = String(v).replace(/[\u0000-\u0020]+/g, '').toLowerCase(); return !/^[a-z][a-z0-9+.-]*:/.test(s) || /^(?:https?|blob|kinoko|mailto):/.test(s) || /^data:image\/(?:png|jpeg|gif|webp|avif);/.test(s); };
+function setAttr(el, k, v) {
+  if (v == null || v === false) return;
+  const name = k.toLowerCase();
+  if (NEVER.has(name)) { console.warn(`h(): "${k}" kan niet worden gezet`); return; }
+  if (name.startsWith('on')) { if (typeof v === 'function') el.addEventListener(name.slice(2), v); return; }
+  if (LINKS.has(name) && !safeLink(v)) return;
+  if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+  else if (k in el && k !== 'list') { try { el[k] = v; } catch { el.setAttribute(k, v); } }
+  else el.setAttribute(k, v === true ? '' : v);
+}
+const isAttrs = (x) => x !== null && typeof x === 'object' && Object.getPrototypeOf(x) === Object.prototype;
+
+/**
+ * h('div.card', { onclick }, child, …) → element. Strings become text, never HTML. Only an object written
+ * out in our own code sets attributes; an object from the server in a place where text was expected is skipped.
+ */
 export function h(spec, ...rest) {
   const [tag, ...classes] = spec.split('.');
   const el = document.createElement(tag || 'div');
@@ -38,17 +63,17 @@ export function h(spec, ...rest) {
   for (const part of rest.flat(Infinity)) {
     if (part == null || part === false) continue;
     if (part instanceof Node) el.append(part);
-    else if (typeof part === 'object') {
-      for (const [k, v] of Object.entries(part)) {
-        if (v == null || v === false) continue;
-        if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-        else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
-        else if (k === 'html') el.innerHTML = v; // only used with our own static SVG
-        else if (k in el && k !== 'list') { try { el[k] = v; } catch { el.setAttribute(k, v); } }
-        else el.setAttribute(k, v === true ? '' : v);
-      }
-    } else el.append(String(part));
+    else if (isAttrs(part)) for (const [k, v] of Object.entries(part)) setAttr(el, k, v);
+    else if (typeof part !== 'object' && typeof part !== 'function') el.append(String(part));
   }
+  return el;
+}
+const SVG = 'http://www.w3.org/2000/svg';
+/** The same for drawings: svg('path', { d }) → SVG element. */
+export function svg(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  el.append(...kids);
   return el;
 }
 
@@ -91,7 +116,7 @@ export function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'ic'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor');
   s.setAttribute('stroke-width', '1.900'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
-  s.innerHTML = ICON[name] || '';
+  s.innerHTML = Object.hasOwn(ICON, name) ? ICON[name] : '';   // our own drawings above, nothing else
   return s;
 }
 
@@ -183,5 +208,7 @@ export function setView(...children) { const el = app(); el.replaceChildren(...c
 
 export function qrSvg(text) {
   const q = window.qrcode(0, 'M'); q.addData(text); q.make();
-  return h('div.qr', { html: q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }) });
+  const n = q.getModuleCount(); let d = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+  return h('div.qr', svg('svg', { viewBox: `0 0 ${n} ${n}`, width: n * 4, height: n * 4, preserveAspectRatio: 'xMinYMin meet', role: 'img', 'aria-label': 'QR-code' }, svg('rect', { width: n, height: n, fill: '#fff' }), svg('path', { d, fill: '#000', 'shape-rendering': 'crispEdges' })));
 }

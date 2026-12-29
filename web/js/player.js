@@ -1,6 +1,6 @@
 // The web player: direct play or HLS, skip intro, next-episode countdown,
 // subtitles (incl. online search), version/quality switching, Watch Together.
-import { api, h, icon, state, go, toast, act, mountLayer, openModal, fmtTime, fmtBitrate } from './core.js';
+import { api, h, svg, parseData, icon, state, go, toast, act, mountLayer, openModal, fmtTime, fmtBitrate } from './core.js';
 import { inviteDialog } from './views.js';
 
 function browserCaps() {
@@ -73,7 +73,7 @@ export async function startPlayback(opts) {
         h('button', { 'aria-label': 'Kwaliteit en versie', title: 'Kwaliteit en versie', onclick: () => panel('quality') }, icon('gear')),
         h('button', { 'aria-label': 'Volledig scherm', onclick: () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen().catch(() => {})) }, icon('full'))))),
     center, overlay,
-    h('div', { html: '<svg width="0" height="0" style="position:absolute"><defs><linearGradient id="ringgrad"><stop offset="0" stop-color="#a855f7"/><stop offset="1" stop-color="#e879f9"/></linearGradient></defs></svg>' }));
+    svg('svg', { width: 0, height: 0, style: 'position:absolute' }, svg('defs', {}, svg('linearGradient', { id: 'ringgrad' }, svg('stop', { offset: 0, 'stop-color': '#a855f7' }), svg('stop', { offset: 1, 'stop-color': '#e879f9' })))));
   const el = h('div.player', stage);
   const unmount = mountLayer(el);
   video.volume = Number(vol.value);
@@ -139,7 +139,7 @@ export async function startPlayback(opts) {
     const fg = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
     const ringSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     ringSvg.setAttribute('viewBox', '0 0 62 62');
-    ringSvg.innerHTML = '<circle class="bg" cx="31" cy="31" r="27"/>';
+    ringSvg.append(svg('circle', { class: 'bg', cx: 31, cy: 31, r: 27 }));
     for (const [k, v] of Object.entries({ class: 'fg', cx: 31, cy: 31, r: 27, 'stroke-dasharray': C, 'stroke-dashoffset': 0 })) fg.setAttribute(k, v);
     ringSvg.append(fg);
     const num = h('span', String(left));
@@ -292,7 +292,16 @@ export async function startPlayback(opts) {
   progressTimer = setInterval(() => { if (!video.paused) report(); }, 10_000);
 
   // ---- Watch Together ----------------------------------------------------------
-  let log = null, memberBox = null;
+  let log = null, memberBox = null, guestRow = null;
+  // The host decides whether people without an account may join.
+  function drawGuests(info) {
+    if (!guestRow || !state.user || isGuest || (info.host !== state.user.name && state.user.role !== 'admin')) return;
+    const box = h('input', { type: 'checkbox', checked: info.guests, onchange: () => act(null, async () => {
+      try { const r = await api(`/api/watch/${room.code}`, { method: 'PUT', body: { guests: box.checked } }); box.checked = r.guests; toast(r.guests ? 'Gasten met de link mogen meekijken' : 'Alleen mensen met een account kunnen meekijken'); }
+      catch (e) { box.checked = !box.checked; throw e; }
+    }) });
+    guestRow.replaceChildren(h('label.row', { style: { fontSize: '13px', marginTop: '8px' }, title: 'Een gast ziet wat jij mag zien, maar kan niets downloaden. Staat dit vanzelf uit, dan mag iemand met een account op deze server deze titel niet zien.' }, h('span.switch', box, h('i')), h('span', 'Gasten zonder account toelaten')));
+  }
   function send(type) { if (ws && ws.readyState === 1 && !suppress) ws.send(JSON.stringify({ t: type, position: video.currentTime })); }
   function applyState(st) {
     suppress = true;
@@ -306,7 +315,7 @@ export async function startPlayback(opts) {
     log = h('div.wt-log'); memberBox = h('div.wt-members');
     const input = h('input.input', { placeholder: 'Bericht…', maxLength: 300, style: { height: '40px' } });
     const side = h('aside.wt',
-      h('div.wt-head', h('div.row', h('b.grow', 'Samen kijken'), h('span.badge', room.code), !isGuest && h('button.btn.sm', { onclick: () => inviteDialog(room.code) }, icon('link'), 'Link')), memberBox),
+      h('div.wt-head', h('div.row', h('b.grow', 'Samen kijken'), h('span.badge', room.code), !isGuest && h('button.btn.sm', { onclick: () => inviteDialog(room.code) }, icon('link'), 'Link')), memberBox, guestRow = h('div')),
       log,
       h('div.wt-react', ['😂', '😱', '😍', '👏', '🔥', '😢'].map((e) => h('button', { 'aria-label': `Reactie ${e}`, onclick: () => ws && ws.send(JSON.stringify({ t: 'react', emoji: e })) }, e))),
       h('form.wt-form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim() && ws) { ws.send(JSON.stringify({ t: 'chat', text: input.value })); input.value = ''; } } }, input, h('button.btn.primary.sm', { style: { height: '40px' } }, icon('chat'))));
@@ -315,14 +324,15 @@ export async function startPlayback(opts) {
     ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/watch/${room.code}/ws?${q}`);
     let me = null;
     ws.onmessage = async (ev) => {
-      const m = JSON.parse(ev.data);
-      if (m.t === 'hello') { me = m.you; drawMembers(m.room.members); if (!voting) applyState(m.state); for (const c of m.chat || []) log.append(h('div.msg', h('b', c.from), c.text)); sys(voting ? 'Stem op een film; chatten kan alvast.' : 'Je kijkt nu samen. Iedereen kan pauzeren en spoelen.'); }
+      const m = parseData(ev.data);
+      if (m.t === 'hello') { me = m.you; drawMembers(m.room.members); drawGuests(m.room); if (!voting) applyState(m.state); for (const c of m.chat || []) log.append(h('div.msg', h('b', c.from), c.text)); sys(voting ? 'Stem op een film; chatten kan alvast.' : 'Je kijkt nu samen. Iedereen kan pauzeren en spoelen.'); }
       else if (m.t === 'vote') { if (voting) drawVote(m.vote); }
       else if (m.t === 'slow') note('Rustig aan — je stuurt te snel achter elkaar.');
       else if (m.t === 'members') { drawMembers(m.members); if (m.joined) sys(`${m.joined} kijkt mee`); if (m.left) sys(`${m.left} is weg`); }
       else if (m.t === 'state') {
         if (m.byId !== me) { applyState(m.state); note(`${m.by} ${m.action === 'play' ? 'speelt af' : m.action === 'pause' ? 'pauzeert' : 'spoelt naar ' + fmtTime(m.state.position)}`); }
       } else if (m.t === 'load') {
+        drawGuests(m.room);
         fileId = m.room.fileId; quality = 'original';
         if (voting) { endVote(); note(`Gekozen: ${m.winner || m.room.title?.title || ''}`); if (!isGuest && m.room.title) { try { await loadDetail(m.room.title.id); } catch { /* room info is enough */ } } }
         if (m.room.title) { detail = { ...(detail || {}), id: m.room.title.id, title: m.room.title.title, year: m.room.title.year }; }
@@ -451,6 +461,11 @@ export async function joinRoomView({ code }) {
   try { info = await api(`/api/watch/${code}`); }
   catch (e) { setView(h('div.auth', h('div.auth-card', h('div.logo', h('span', 'Kinoko')), h('h1', 'Kijksessie niet gevonden'), h('p', e.message), h('a.btn.primary', { href: '/' }, 'Naar Kinoko')))); return; }
   const begin = (guest) => { setView(h('div')); startPlayback({ room: { code, guest } }); };
+  if (!state.user && info.guests === false) {
+    setView(h('div.auth', h('div.auth-card', h('div.logo', h('span', 'Kinoko')), h('h1', `${info.host} nodigt je uit`), h('p', info.message || 'Gasten staan uit voor deze kijksessie.'),
+      h('a.btn.primary', { href: `/login?next=/w/${code}` }, 'Inloggen'))));
+    return;
+  }
   if (state.user) {
     // Signed-in users go straight in; show the invite once to the person who just created the room.
     begin(null);

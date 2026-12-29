@@ -97,10 +97,20 @@ function transcodePanel() {
       h('div.stack', { style: { gap: '8px' } }, options.map(([id, label, text, disabled]) => h(`button.option${d.choice === id ? '.on' : ''}`, { disabled, style: disabled ? { opacity: 0.5 } : {}, onclick: () => act(null, async () => { await api('/api/admin/transcoding', { method: 'PUT', body: { choice: id } }); draw(); }) },
         h('div.ico', icon(id === 'auto' ? 'spark' : id === 'none' ? 'cpu' : 'bolt')), h('div.grow', h('b', label), h('span', text)), hw.backends?.[id]?.available && h('span.badge.ok', 'gevonden')))),
       h('div.row', h('button.btn', { onclick: (e) => act(e.currentTarget, () => draw(true)) }, icon('refresh'), 'Opnieuw detecteren')),
+      d.limits && limitsBox(d.limits),
       d.sessions.length ? h('div.section', h('h2', 'Actieve sessies'), h('div.list', d.sessions.map((s) => h('div.list-item', h('div.grow', h('b', s.file), h('small', `${s.height}p · ${s.pipeline || 'wacht'}`)), h(`span.badge${s.running ? '.ok' : ''}`, s.running ? (s.paused ? 'gepauzeerd' : 'bezig') : 'klaar'))))) : null);
   }
   draw();
   return box;
+}
+
+// How many conversions may run at the same time; an empty field leaves the choice to Kinoko.
+function limitsBox(l) {
+  const field = (key, auto, max) => h('input.input', { type: 'number', min: 1, max, value: l.set[key] || '', placeholder: `Automatisch (${auto})`, style: { maxWidth: '170px' } });
+  const total = field('total', l.auto.total, 64), user = field('perUser', l.auto.perUser, 64), music = field('music', l.auto.music, 16);
+  return h('div.section', h('h2', 'Hoeveel tegelijk'), h('div.card-box.stack', h('p.muted', 'Te veel omzettingen tegelijk maken alles traag. Zit het vol, dan krijgt de volgende kijker een melding en kan die het origineel kiezen. Muziek wacht in een rij op zijn beurt. Leeg = Kinoko kiest op basis van deze server.'),
+    h('label.field', h('span', 'Video-omzettingen op de hele server'), total), h('label.field', h('span', 'Video-omzettingen per gebruiker of gekoppelde server'), user), h('label.field', h('span', 'Nummers die tegelijk worden omgezet'), music),
+    h('div.row', h('button.btn', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/transcoding', { method: 'PUT', body: { maxTranscodes: Number(total.value), maxPerUser: Number(user.value), maxMusic: Number(music.value) } }); toast('Opgeslagen'); }) }, 'Opslaan'))));
 }
 
 function remotePanel(compact = false) {
@@ -192,6 +202,7 @@ async function dashboard() {
       h('div.section', h('h2', 'Server'), h('div.card-box.stack',
         h('label.field', h('span', 'Naam van deze server (zichtbaar voor gekoppelde servers en bij versies)'), h('div.row', name, h('button.btn', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/settings', { method: 'PUT', body: { serverName: name.value } }); toast('Opgeslagen'); state.info.name = name.value; draw(); }) }, 'Opslaan'))),
         h('label.row', h('input', { type: 'checkbox', checked: d.require2faAdmins, onchange: (e) => act(null, async () => { try { await api('/api/admin/settings', { method: 'PUT', body: { require2faAdmins: e.target.checked } }); toast('Opgeslagen'); } catch (err) { e.target.checked = !e.target.checked; throw err; } }) }), h('span', 'Tweestapsverificatie verplicht voor beheerders')),
+        h('label.row', { title: 'Een gast ziet nooit meer dan wie de kijksessie begon, en kan niets downloaden.' }, h('input', { type: 'checkbox', checked: d.watchGuests, onchange: (e) => act(null, async () => { await api('/api/admin/settings', { method: 'PUT', body: { watchGuests: e.target.checked } }); toast('Opgeslagen'); }) }), h('span', 'Gasten zonder account mogen meekijken bij Samen kijken')),
         h('label.field', h('span', 'Apparaten automatisch uitloggen na zoveel dagen zonder gebruik'), h('div.row', idle, h('button.btn', { onclick: (e) => act(e.currentTarget, async () => { const n = Number(idle.value); if (!Number.isInteger(n) || n < 1 || n > 3650) throw new Error('Vul een aantal dagen in tussen 1 en 3650.'); await api('/api/admin/settings', { method: 'PUT', body: { sessionIdleDays: n } }); toast('Opgeslagen'); draw(); }) }, 'Opslaan'))),
         h('div.row.wrap', h('button.btn', { onclick: () => act(null, async () => { await api('/api/admin/scan', { method: 'POST' }); toast('Scan gestart'); draw(); }) }, icon('refresh'), 'Bibliotheken scannen'),
           h('button.btn', { onclick: async (e) => { if (await confirmDialog('Kinoko bijwerken?', 'De server haalt de nieuwste versie van GitHub en herstart. Lopende streams worden kort onderbroken.', 'Bijwerken')) act(e.currentTarget, async () => { await api('/api/admin/update', { method: 'POST' }); toast('Bijgewerkt — de server herstart'); }); } }, icon('download'), 'Kinoko bijwerken')))),
@@ -349,17 +360,18 @@ async function activityPage() {
     const meter = (label, pct, text) => h('div.stat', h('b', text), h('span', label), pct !== null && h('div.progress', { style: { marginTop: '8px' } }, h('i', { style: { width: `${Math.max(0, Math.min(100, pct))}%` } })));
     box.replaceChildren(
       h('div.stats', meter('processor', s.cpu, s.cpu === null ? '…' : `${s.cpu}%`), meter(`belasting (${s.cores} cores)`, null, String(s.load[0]).replace('.', ',')), meter('geheugen', (s.memUsed / s.memTotal) * 100, `${gb(s.memUsed)} / ${gb(s.memTotal)}`),
-        meter('videokaart', s.gpu, s.gpu === null ? 'onbekend' : `${s.gpu}%`), meter('actieve omzettingen', null, String(d.transcodes.filter((t) => t.running).length))),
+        meter('videokaart', s.gpu, s.gpu === null ? 'onbekend' : `${s.gpu}%`), meter('video-omzettingen', null, `${d.transcodes.filter((t) => t.running && t.kind === 'video').length} van ${d.limits.total}`)),
       h('div.section', h('h2', `Nu aan het kijken (${d.streams.length})`), d.streams.length ? h('div.list', d.streams.map((p) => h('div.list-item',
         h('div.grow', h('b', `${p.user} · ${p.title}${p.episode ? ` · ${p.episode}` : ''}`),
-          h('small', [p.device || 'onbekend apparaat', p.transcoding ? `omgezet naar ${p.quality}p` : 'direct afgespeeld', p.remote ? 'via gekoppelde server' : null, p.paused ? 'gepauzeerd' : p.idleSeconds > 45 ? `geen teken sinds ${p.idleSeconds} s` : null].filter(Boolean).join(' · ')),
+          h('small', [p.device || 'onbekend apparaat', p.mode === 'download' ? 'los afspeeladres of download' : p.transcoding ? `omgezet naar ${p.quality}p` : 'direct afgespeeld', p.remote ? 'via gekoppelde server' : null, p.paused ? 'gepauzeerd' : p.idleSeconds > 45 ? `geen teken sinds ${p.idleSeconds} s` : null].filter(Boolean).join(' · ')),
           p.duration > 0 && h('div.progress', { style: { marginTop: '8px' } }, h('i', { style: { width: `${Math.min(100, (p.position / p.duration) * 100)}%` } }))),
         h('button.btn.sm.danger', { onclick: async () => {
           const msg = prompt(`Stream van ${p.user} stoppen. Bericht voor de kijker (mag leeg):`, '');
           if (msg === null) return;
           await act(null, async () => { await api(`/api/admin/activity/${p.id}/stop`, { method: 'POST', body: { message: msg } }); toast('Stream gestopt'); }); draw();
         } }, 'Stoppen')))) : h('p.muted', 'Er kijkt nu niemand.')),
-      d.transcodes.length ? h('div.section', h('h2', 'Omzettingen'), h('div.list', d.transcodes.map((t) => h('div.list-item', h('div.grow', h('b', t.file), h('small', `${t.height}p · ${t.pipeline || 'start…'}${t.hdr ? ' · HDR → SDR' : ''} · ${t.running ? (t.paused ? 'loopt vooruit, even gepauzeerd' : 'bezig') : 'wacht'}`)))))) : null);
+      d.transcodes.length ? h('div.section', h('h2', 'Omzettingen'), h('div.list', d.transcodes.map((t) => h('div.list-item', h('div.grow', h('b', t.file), h('small', [t.user, t.height ? `${t.height}p` : null, t.pipeline || 'start…', t.hdr ? 'HDR → SDR' : null, t.queued ? 'in de rij' : t.running ? (t.paused ? 'loopt vooruit, even gepauzeerd' : 'bezig') : 'wacht'].filter(Boolean).join(' · '))),
+        h('button.btn.sm.danger', { onclick: (e) => act(e.currentTarget, async () => { await api(`/api/admin/activity/transcodes/${t.id}/stop`, { method: 'POST', body: {} }); toast('Omzetting gestopt'); draw(); }) }, 'Stoppen'))))) : null);
     clearTimeout(timer); timer = setTimeout(draw, 3000);
   }
   draw();
@@ -381,7 +393,7 @@ async function requestsPage() {
     const hook = d.hookPath ? location.origin + d.hookPath : null;
     main.replaceChildren(h('h1', 'Verzoeken'), h('p.lead', lead),
       h('div.section', d.requests.length ? h('div.list', d.requests.map((r) => h('div.list-item', r.poster ? h('img', { src: r.poster, alt: '', style: { width: '42px', aspectRatio: '2/3', objectFit: 'cover', borderRadius: '6px' } }) : null,
-        h('div.grow', h('b', `${r.title}${r.year ? ` (${r.year})` : ''}`), h('small', `${r.kind === 'show' ? 'Serie' : 'Film'} · aangevraagd door ${r.user} · ${fmtDate(r.created_at)} · ${STATUS[r.status]}${r.forwarded ? ` · doorgestuurd` : ''}${r.forwardError ? ` · doorsturen mislukt: ${r.forwardError}` : ''}${r.note ? ` · "${r.note}"` : ''}`)),
+        h('div.grow', h('b', `${r.title}${r.year ? ` (${r.year})` : ''}`), h('small', `${r.kind === 'show' ? 'Serie' : 'Film'} · aangevraagd door ${r.user} · ${fmtDate(r.created_at)} · ${STATUS[r.status]}${r.forwarded ? ` · doorgestuurd` : ''}${r.forwardError ? ` · doorsturen mislukt: ${r.forwardError}` : ''}${r.note ? ` · "${r.note}"` : ''}${r.onServer ? ' · staat al op deze server, maar de aanvrager heeft er geen toegang toe' : ''}`)),
         r.status !== 'available' && r.status !== 'approved' && h('button.btn.sm.primary', { onclick: () => decide(r, 'approved') }, 'Goedkeuren'),
         r.status === 'pending' && h('button.btn.sm', { onclick: () => decide(r, 'declined') }, 'Afwijzen'),
         h('button.btn.sm.danger', { 'aria-label': 'Verwijderen', onclick: async () => { await api(`/api/admin/requests/${r.id}`, { method: 'DELETE' }); draw(); } }, icon('trash'))))) : h('p.muted', 'Nog geen verzoeken.')),
@@ -467,7 +479,7 @@ async function backupsPage() {
       h('div.section', h('h2', 'Bewaarde back-ups'), d.backups.length ? h('div.list', d.backups.map((b) => h('div.list-item', h('div.grow', h('b', fmtDate(b.created_at)), h('small', `${b.name} · ${fmtSize(b.size)}`)),
         h('button.btn.sm', { onclick: () => download(b.name) }, icon('download'), 'Downloaden'),
         h('button.btn.sm.danger', { 'aria-label': 'Verwijderen', onclick: async () => { if (await confirmDialog('Back-up verwijderen?', `${b.name} wordt van de server gewist.`, 'Verwijderen')) { await api(`/api/admin/backups/${b.name}`, { method: 'DELETE' }); draw(); } } }, icon('trash'))))) : h('p.muted', 'Nog geen back-ups.')),
-      h('p.muted', { style: { fontSize: '13px' } }, 'Een back-up bevat ook wachtwoord-hashes en ingelogde sessies. Bewaar een gedownloade kopie op een veilige plek.'));
+      h('p.muted', { style: { fontSize: '13px' } }, 'Een back-up bevat ook wachtwoord-hashes en de sleutels van gekoppelde servers en diensten (live tv, TMDB, Radarr). Inloggen met een back-up kan niet, behalve met kopieën van vóór deze versie; die verdwijnen vanzelf uit de lijst. Bewaar een gedownloade kopie op een veilige plek.'));
   }
   draw().catch((e) => toast(e.message, 'bad'));
 }

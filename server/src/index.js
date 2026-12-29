@@ -6,7 +6,7 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
 import { db, settings, closeDb, HttpError } from './db.js';
-import authRoutes, { needsSetup, createUser, createSession, publicUser, requireAdmin, purgeSessions } from './auth.js';
+import authRoutes, { needsSetup, createUser, createSession, publicUser, requireAdmin, purgeSessions, accessChanged } from './auth.js';
 import { audit, purgeAudit } from './audit.js';
 import libraryRoutes, { scanAll, scanState, setLibrariesChanged } from './library.js';
 import eventRoutes from './events.js';
@@ -33,19 +33,21 @@ import federationRoutes, { syncAllPeers, publicUrl } from './federation.js';
 import iptvRoutes, { syncAllSources } from './iptv.js';
 import remoteRoutes, { lanUrls } from './remote.js';
 import { detectHardware, ffmpegAvailable } from './ffmpeg.js';
+import { securityHeaders, redactUrl } from './headers.js';
 
 const require = createRequire(import.meta.url);
 // Forwarded addresses are believed only from a proxy on this machine or the local network (Tailscale,
 // cloudflared, a reverse proxy at home). Otherwise anyone could pick the address that ends up in the
 // sign-in throttle and the fail2ban log. Override with KINOKO_TRUST_PROXY (comma separated, or "all").
 const trustProxy = process.env.KINOKO_TRUST_PROXY === 'all' ? true : (process.env.KINOKO_TRUST_PROXY || 'loopback,linklocal,uniquelocal').split(',').map((s) => s.trim()).filter(Boolean);
-const app = Fastify({ trustProxy, forceCloseConnections: true, bodyLimit: 2 * 1024 * 1024, logger: process.env.KINOKO_LOG ? { level: process.env.KINOKO_LOG } : false });
+const app = Fastify({ trustProxy, forceCloseConnections: true, bodyLimit: 2 * 1024 * 1024, logger: process.env.KINOKO_LOG ? { level: process.env.KINOKO_LOG, serializers: { req: (r) => ({ method: r.method, url: redactUrl(r.url), remoteAddress: r.ip }) } } : false });
+securityHeaders(app);
 
 app.setErrorHandler((err, req, reply) => {
   if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message });
   if (err.validation || err.statusCode === 400) return reply.code(400).send({ error: 'Ongeldig verzoek.' });
   if (err.statusCode && err.statusCode < 500) return reply.code(err.statusCode).send({ error: err.message });
-  console.error(`[fout] ${req.method} ${req.url}`, err);
+  console.error(`[fout] ${req.method} ${redactUrl(req.url)}`, err);
   return reply.code(500).send({ error: 'Er ging iets mis op de server.' });
 });
 
@@ -64,7 +66,7 @@ app.post('/api/setup', async (req) => {
 app.get('/api/admin/settings', { preHandler: requireAdmin }, async (req) => ({
   serverName: settings.get('server_name'), publicUrl: publicUrl(), currentUrl: publicUrl(req), lan: lanUrls(),
   onboarded: settings.get('onboarded', false), scanHours: settings.get('scan_hours', 6), version: config.version,
-  ffmpeg: await ffmpegAvailable(), fingerprint: settings.get('fingerprint', true), sessionIdleDays: settings.get('session_idle_days', 90), require2faAdmins: settings.get('require_2fa_admins', false) === true,
+  ffmpeg: await ffmpegAvailable(), fingerprint: settings.get('fingerprint', true), sessionIdleDays: settings.get('session_idle_days', 90), require2faAdmins: settings.get('require_2fa_admins', false) === true, watchGuests: settings.get('watch_guests', true) !== false,
   counts: {
     movies: db.prepare("SELECT COUNT(*) c FROM titles WHERE kind = 'movie'").get().c,
     shows: db.prepare("SELECT COUNT(*) c FROM titles WHERE kind = 'show'").get().c,
@@ -89,7 +91,8 @@ app.put('/api/admin/settings', { preHandler: requireAdmin }, async (req) => {
     if (b.require2faAdmins && !req.user.totp_enabled) throw new HttpError(400, 'Zet eerst tweestapsverificatie aan voor je eigen account; anders sluit je jezelf buiten.');
     settings.set('require_2fa_admins', b.require2faAdmins);
   }
-  const changed = Object.keys(b).filter((k) => ['serverName', 'scanHours', 'fingerprint', 'sessionIdleDays', 'require2faAdmins'].includes(k));
+  if (typeof b.watchGuests === 'boolean') { settings.set('watch_guests', b.watchGuests); accessChanged(); }
+  const changed = Object.keys(b).filter((k) => ['serverName', 'scanHours', 'fingerprint', 'sessionIdleDays', 'require2faAdmins', 'watchGuests'].includes(k));
   if (changed.length) audit('settings.change', { user: req.user, ip: req.ip, detail: changed.join(', ') });
   return { ok: true };
 });

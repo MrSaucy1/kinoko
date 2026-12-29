@@ -116,7 +116,7 @@ test('iptv categories are grouped per country', async () => {
 
 // ---- sessions ---------------------------------------------------------------
 const { default: Fastify } = await import('fastify');
-const { default: authRoutes, createUser, createSession, userFromToken, purgeSessions, sessionId } = await import('../src/auth.js');
+const { default: authRoutes, createUser, createSession, userFromToken, purgeSessions, sessionId, sessionHash } = await import('../src/auth.js');
 const { db, settings, now, HttpError } = await import('../src/db.js');
 
 async function authApp() {
@@ -126,7 +126,7 @@ async function authApp() {
   return app;
 }
 const bearer = (token) => ({ authorization: `Bearer ${token}` });
-const age = (token, days) => db.prepare('UPDATE sessions SET last_seen = ? WHERE token = ?').run(now() - days * 86400, token);
+const age = (token, days) => db.prepare('UPDATE sessions SET last_seen = ? WHERE token = ?').run(now() - days * 86400, sessionHash(token));
 
 test('an idle session is refused and removed; the limit is a setting', () => {
   const id = createUser({ name: 'Verlopen', password: 'geheim123' });
@@ -134,9 +134,9 @@ test('an idle session is refused and removed; the limit is a setting', () => {
   age(stale, 91); age(swept, 200); age(fresh, 89);
   assert.equal(userFromToken(fresh).id, id);
   assert.equal(userFromToken(stale), null);
-  assert.equal(db.prepare('SELECT COUNT(*) c FROM sessions WHERE token = ?').get(stale).c, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM sessions WHERE token = ?').get(sessionHash(stale)).c, 0);
   assert.equal(purgeSessions(), 1);
-  assert.equal(db.prepare('SELECT COUNT(*) c FROM sessions WHERE token = ?').get(swept).c, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM sessions WHERE token = ?').get(sessionHash(swept)).c, 0);
 
   settings.set('session_idle_days', 7);
   try {
@@ -201,7 +201,7 @@ test('deleting a user removes their sessions', () => {
   const t = createSession(id, 'Web');
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   assert.equal(userFromToken(t), null);
-  assert.equal(db.prepare('SELECT COUNT(*) c FROM sessions WHERE token = ?').get(t).c, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM sessions WHERE token = ?').get(sessionHash(t)).c, 0);
 });
 
 test('which() finds programs without a shell', async () => {

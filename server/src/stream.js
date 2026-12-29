@@ -2,16 +2,18 @@
 // transcoding (hardware accelerated where the box allows it).
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
-import { db, now, json, randomToken, HttpError, settings } from './db.js';
+import { db, now, json, randomToken, sha256, HttpError, settings } from './db.js';
 import { config, dataPath } from './config.js';
-import { activeBackend, detectHardware } from './ffmpeg.js';
-import { requireUser, requireAdmin, tokenFromRequest, sessionId } from './auth.js';
+import { activeBackend, detectHardware, usesHardware } from './ffmpeg.js';
+import { requireUser, requireAdmin, onAccessChange } from './auth.js';
 import { notifyUser } from './events.js';
 import { emit } from './webhooks.js';
 import { requireFile, requireTitle, scopeFor, canSeeExtra } from './access.js';
 import { logWatch } from './watchlog.js';
-import { trackPlay, touchPlay, setStopper } from './activity.js';
+import { trackPlay, touchPlay, endPlays, setStopper, stopStream, playOfHls } from './activity.js';
+import { issueTicket, revokeTicket, useTicket, onFirstUse, hold, allowed, ownerKey, sessionOwner } from './tickets.js';
 
 export const SEG = 4; // seconds per HLS segment
 export const QUALITIES = {
@@ -20,30 +22,6 @@ export const QUALITIES = {
   480: { height: 480, video: 1_500_000, label: '480p · 1,5 Mbps' },
   360: { height: 360, video: 700_000, label: '360p · 0,7 Mbps' },
 };
-
-// ---------------------------------------------------------------------------
-// Tickets: an unguessable, expiring handle to one file. Players and download
-// managers can't always send headers, so the ticket in the URL is the credential.
-// ---------------------------------------------------------------------------
-const tickets = new Map();
-let issued = null;   // while set: every ticket handed out is noted, so a stream can be cut later
-export function issueTicket(fileId, hours = 12) {
-  const t = randomToken(24);
-  tickets.set(t, { fileId, expires: Date.now() + hours * 3600_000 });
-  if (issued) issued.push(t);
-  return t;
-}
-/** Runs fn and returns its result together with the tickets it issued. */
-function collectTickets(fn) { issued = []; try { return [fn(), issued]; } finally { issued = null; } }
-/** The library file a valid ticket stands for, or null. */
-export function ticketFile(ticket) { const t = tickets.get(ticket); return t && t.fileId && t.expires > Date.now() ? t.fileId : null; }
-/** A ticket for a bonus file (extras table) instead of a library file. */
-export function issueExtraTicket(extraId, hours = 12) {
-  const t = randomToken(24);
-  tickets.set(t, { extraId, expires: Date.now() + hours * 3600_000 });
-  return t;
-}
-setInterval(() => { const n = Date.now(); for (const [k, v] of tickets) if (v.expires < n) tickets.delete(k); }, 600_000).unref();
 
 const MIME = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.avi': 'video/x-msvideo', '.mov': 'video/quicktime', '.ts': 'video/mp2t' };
 
@@ -68,6 +46,33 @@ export function sendFile(req, reply, file, { download = false, type = null } = {
 // HLS transcode sessions
 // ---------------------------------------------------------------------------
 const sessions = new Map();
+
+// How many conversions may run at once. Each one is an ffmpeg that takes real processor time and
+// memory; a server that starts one for everybody who asks ends up playing for nobody.
+const CORES = Math.max(1, os.cpus().length);
+const autoTotal = () => (usesHardware() ? Math.max(4, CORES) : Math.max(2, Math.ceil(CORES / 2)));
+const chosen = (key, max) => { const n = Number(settings.get(key, 0)); return Number.isInteger(n) && n >= 1 && n <= max ? n : 0; };
+export function transcodeLimits() {
+  const auto = { total: autoTotal(), perUser: 3, music: Math.max(1, Math.min(4, Math.floor(CORES / 2))) };
+  const total = chosen('max_transcodes', 64) || auto.total;
+  return { total, perUser: Math.min(total, chosen('max_transcodes_user', 64) || auto.perUser), music: chosen('max_music_transcodes', 16) || auto.music, auto,
+    set: { total: chosen('max_transcodes', 64), perUser: chosen('max_transcodes_user', 64), music: chosen('max_music_transcodes', 16) } };
+}
+/** Takes up a place: an encoder that runs, or one that is about to (a player asks for its first segment within seconds). */
+const occupies = (s) => !!s.proc || s.starting || (!s.procSeen && Date.now() - s.createdAt < 30_000);
+function freePlaces(except = null) {
+  const { total } = transcodeLimits();
+  const busy = () => [...sessions.values()].filter((s) => s !== except && occupies(s)).length;
+  if (busy() < total) return total - busy();
+  // Full: encoders nobody has asked anything of for a while make room first. They start again when needed.
+  for (const s of sessions.values()) if (s !== except && s.proc && Date.now() - s.lastAccess > 45_000) stopProc(s);
+  return total - busy();
+}
+function requirePlace(owner) {
+  const lim = transcodeLimits(), key = ownerKey(owner);
+  if (freePlaces() < 1) throw new HttpError(503, `De server is al bezig met het maximale aantal omzettingen (${lim.total}). Kies "Origineel" of probeer het over een paar minuten opnieuw.`);
+  if ([...sessions.values()].filter((s) => ownerKey(s.owner) === key && occupies(s)).length >= lim.perUser) throw new HttpError(503, `Er lopen al ${lim.perUser} omzettingen voor dit account. Stop er eerst een, of kies "Origineel".`);
+}
 const segPath = (s, n) => path.join(s.dir, `${String(n).padStart(5, '0')}.ts`);
 
 /**
@@ -137,7 +142,13 @@ function stopProc(s) {
 
 async function startProc(s, startSeg) {
   stopProc(s);
-  const list = pipelines(await activeBackend(), s, (await detectHardware()).filters);
+  // Two requests may get here at once, and the session may be closed meanwhile; only the last one starts an encoder.
+  const turn = ++s.turn;
+  s.starting = true;
+  let list;
+  try { list = pipelines(await activeBackend(), s, (await detectHardware()).filters); } finally { if (turn === s.turn) s.starting = false; }
+  if (s.closed || turn !== s.turn) return;
+  s.procSeen = true;
   const pipe = list[Math.min(s.pipeIndex, list.length - 1)];
   s.pipeline = pipe.name; s.procStart = startSeg; s.head = startSeg - 1; s.exited = false; s.stderr = '';
   const proc = spawn(config.ffmpeg, ffArgs(s, pipe, startSeg), { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -149,13 +160,22 @@ async function startProc(s, startSeg) {
 
 function advanceHead(s) { while (fs.existsSync(segPath(s, s.head + 1))) s.head++; }
 
+/** Resuming after a long pause needs a place again; wait a little for one. */
+async function waitForPlace(s) {
+  for (const until = Date.now() + 20_000; !s.proc && !s.starting && freePlaces(s) < 1;) {
+    if (s.closed) throw new HttpError(404, 'Afspeelsessie verlopen.');
+    if (Date.now() > until) throw new HttpError(503, 'De server is druk met andere omzettingen. Probeer het zo opnieuw.');
+    await new Promise((r) => setTimeout(r, 400));
+  }
+}
+
 async function ensureSegment(s, n) {
   s.lastAccess = Date.now(); s.lastRequested = n;
   const file = segPath(s, n);
   if (fs.existsSync(file)) return file;
   advanceHead(s);
   const near = (s.proc || s.exited) && n >= s.procStart && n <= s.head + 8;
-  if (!near || (!s.proc && !(s.exited && s.exitCode === 0))) await startProc(s, n);
+  if (!near || (!s.proc && !s.starting && !(s.exited && s.exitCode === 0))) { await waitForPlace(s); await startProc(s, n); }
   else if (s.paused) { try { s.proc.kill('SIGCONT'); } catch { /* gone */ } s.paused = false; }
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
@@ -179,13 +199,16 @@ async function ensureSegment(s, n) {
   throw new HttpError(404, 'Segment niet beschikbaar.');
 }
 
-export function createHlsSession(file, { quality = 720, audio = 0 } = {}) {
+/** `access` = { owner, ref, name }: who it is for and what it shows; checked again on every request. */
+export function createHlsSession(file, { quality = 720, audio = 0 } = {}, access) {
+  requirePlace(access.owner);
   const q = QUALITIES[quality] || QUALITIES[720];
   const srcH = file.height || q.height;
   const height = Math.max(144, Math.min(q.height, srcH) & ~1);
   const id = randomToken(18);
   const s = {
-    id, file: file.path, dir: dataPath('transcode', id), duration: file.duration, height, hdr: !!file.hdr,
+    id, owner: access.owner, ref: access.ref, who: access.name || '', quality: QUALITIES[quality] ? Number(quality) : 720, createdAt: Date.now(), turn: 0, starting: false, procSeen: false,
+    file: file.path, dir: dataPath('transcode', id), duration: file.duration, height, hdr: !!file.hdr,
     video: Math.round(q.video * Math.min(1, (height / q.height) ** 1.5)), audio: Number(audio) || 0,
     segCount: Math.max(1, Math.ceil(file.duration / SEG)), proc: null, procStart: 0, head: -1, pipeIndex: 0,
     lastAccess: Date.now(), lastRequested: 0, paused: false, exited: false, stderr: '', pipeline: '',
@@ -206,7 +229,7 @@ function playlist(s) {
 }
 
 function closeSession(s) {
-  s.closed = true;
+  s.closed = true; s.turn++;
   stopProc(s);
   sessions.delete(s.id);
   fs.rm(s.dir, { recursive: true, force: true }, () => {});
@@ -229,14 +252,36 @@ setInterval(() => {
   }
 }, 3000).unref();
 
+/** Shown instead of the session id, which is itself the key to the stream. */
+const shortId = (s) => sha256(s.id).slice(0, 12);
 /** For the admin dashboard. */
-export const transcodeSessions = () => [...sessions.values()].map((s) => ({ id: s.id.slice(0, 6), file: path.basename(s.file), height: s.height, pipeline: s.pipeline, hdr: s.hdr, running: !!s.proc, paused: s.paused }));
+export const transcodeSessions = () => [...sessions.values()].map((s) => ({ id: shortId(s), kind: 'video', user: s.who, file: path.basename(s.file), height: s.height, pipeline: s.pipeline, hdr: s.hdr, running: !!s.proc, paused: s.paused }));
+/** Ends one conversion by the id the dashboard shows; returns the file name, or null when it is gone. */
+export function stopTranscode(id) {
+  const s = [...sessions.values()].find((x) => shortId(x) === id);
+  if (!s) return null;
+  if (!stopStream(playOfHls(s.id))) closeSession(s);
+  return path.basename(s.file);
+}
 // Cutting a stream: the transcode ends and every link that was handed out for it stops working.
 setStopper((p) => {
   const s = p.hlsId && sessions.get(p.hlsId);
   if (s) closeSession(s);
-  for (const t of p.tickets || []) tickets.delete(t);
-});
+  for (const t of p.tickets || []) revokeTicket(t);
+}, (p) => sessions.get(p.hlsId)?.lastAccess || 0);
+
+/** May this session still be watched? A lowered quality limit counts too. */
+function hlsAllowed(s) {
+  const ok = allowed(s.owner, s.ref), limit = ok ? limitFor(ok.user) : 0;
+  return !!ok && !(limit && s.quality > limit);
+}
+function requireHls(id) {
+  const s = sessions.get(id);
+  if (s && !hlsAllowed(s)) { closeSession(s); throw new HttpError(403, 'Je hebt geen toegang (meer) tot deze stream.'); }
+  if (!s) throw new HttpError(404, 'Afspeelsessie verlopen.');
+  return s;
+}
+onAccessChange(() => { for (const s of [...sessions.values()]) if (!hlsAllowed(s)) closeSession(s); });
 
 export function cleanupTranscodes() {
   for (const s of [...sessions.values()]) closeSession(s);
@@ -262,26 +307,31 @@ export function markersFor(fileId) {
   return out;
 }
 
-/** Builds the play response for a local file. Paths are relative to this server. */
-export function playLocal(file, { quality = 'original', audio = 0, caps = 'any' } = {}) {
+/**
+ * Builds the play response for a local file. Paths are relative to this server.
+ * `ctx` = { owner, name, tickets }: who gets the links; every ticket issued is added to `tickets`.
+ */
+export function playLocal(file, { quality = 'original', audio = 0, caps = 'any' } = {}, ctx) {
   if (!fs.existsSync(file.path)) throw new HttpError(404, 'Het bestand staat niet meer op schijf. Scan de bibliotheek opnieuw.');
   const streams = json(file.streams, { audio: [], subs: [] });
+  const ref = { kind: 'file', id: file.id };
+  const ticket = (hours, extra) => issueTicket(ctx.owner, ref, hours, { list: ctx.tickets, ...extra });
   const base = {
     fileId: file.id, duration: file.duration, markers: markersFor(file.id), audio: streams.audio || [],
     subtitles: db.prepare('SELECT id, lang, label, source FROM subtitles WHERE file_id = ? ORDER BY lang, id').all(file.id)
-      .map((s) => ({ id: s.id, lang: s.lang, label: s.label, source: s.source, url: `/api/subs/${s.id}/${issueTicket(file.id)}.vtt` })),
-    download: `/api/stream/${issueTicket(file.id, 48)}?download=1`,
+      .map((s) => ({ id: s.id, lang: s.lang, label: s.label, source: s.source, url: `/api/subs/${s.id}/${ticket()}.vtt` })),
+    download: `/api/stream/${ticket(48, { original: true })}?download=1`,
     hdr: !!file.hdr,
   };
   const trick = file.trickplay && file.trickplay !== 'none' ? json(file.trickplay, null) : null;
-  if (trick) base.trickplay = { ...trick, base: `/api/trickplay/${issueTicket(file.id)}/` };
+  if (trick) base.trickplay = { ...trick, base: `/api/trickplay/${ticket()}/` };
   const wantsOriginal = quality === 'original' || !QUALITIES[quality];
   if (wantsOriginal && canDirect(file, caps)) {
-    return { ...base, mode: 'direct', quality: 'original', url: `/api/stream/${issueTicket(file.id)}` };
+    return { ...base, mode: 'direct', quality: 'original', url: `/api/stream/${ticket(12, { original: true })}` };
   }
   // "original" on a client that can't play the container/codec: transcode at source size.
   const q = wantsOriginal ? (file.height > 720 ? 1080 : file.height > 480 ? 720 : 480) : Number(quality);
-  const s = createHlsSession(file, { quality: q, audio });
+  const s = createHlsSession(file, { quality: q, audio }, { ...ctx, ref });
   return { ...base, mode: 'hls', quality: String(q), url: `/api/hls/${s.id}/index.m3u8`, sessionId: s.id };
 }
 
@@ -308,13 +358,26 @@ export function applyLimit(file, body, limit) {
 export const stripOriginal = (play, capped) => { if (capped && play) { delete play.download; play.limited = true; } return play; };
 
 /** Bonus material plays directly when the client can, otherwise as a transcode. */
-export function playExtra(x, { caps = 'any' } = {}, limit = 0) {
+export function playExtra(x, { caps = 'any' } = {}, limit = 0, ctx) {
   if (!fs.existsSync(x.path)) throw new HttpError(404, 'Het bestand staat niet meer op schijf. Scan de bibliotheek opnieuw.');
+  const ref = { kind: 'extra', id: x.id };
   const fits = !limit || (x.height > 0 && x.height <= QUALITIES[limit].height);
-  if (fits && canDirect(x, caps)) return { mode: 'direct', quality: 'original', duration: x.duration, url: `/api/stream/${issueExtraTicket(x.id)}`, audio: [], subtitles: [], markers: {} };
+  if (fits && canDirect(x, caps)) return { mode: 'direct', quality: 'original', duration: x.duration, url: `/api/stream/${issueTicket(ctx.owner, ref, 12, { list: ctx.tickets, original: true })}`, audio: [], subtitles: [], markers: {} };
   const q = limit || (x.height > 720 ? 1080 : x.height > 480 ? 720 : 480);
-  const s = createHlsSession(x, { quality: q });
+  const s = createHlsSession(x, { quality: q }, { ...ctx, ref });
   return { mode: 'hls', quality: String(q), duration: x.duration, url: `/api/hls/${s.id}/index.m3u8`, sessionId: s.id, audio: [], subtitles: [], markers: {} };
+}
+
+/** Plays a file wherever it lives: here, or on a linked server. */
+export async function openFile(file, body, ctx) {
+  if (!file.peer_id) return playLocal(file, body, ctx);
+  if (!remotePlayer) throw new HttpError(500, 'Gekoppelde servers zijn niet beschikbaar.');
+  return remotePlayer(file, body, ctx);
+}
+/** Registers a transfer in the activity overview at the first use of one of its links. */
+function whenUsed(ctx, file, play) {
+  let done = false;
+  for (const t of ctx.tickets) onFirstUse(t, () => { if (!done) { done = true; trackPlay(ctx, file, play, ctx.tickets, { transfer: true }); } });
 }
 
 const announced = new Map();   // "user:title" -> time, so a quality switch is not a new "started watching"
@@ -330,23 +393,26 @@ function announcePlayback(user, file) {
 
 export default async function routes(app) {
   app.get('/api/stream/:ticket', async (req, reply) => {
-    const t = tickets.get(req.params.ticket);
-    if (!t || t.expires < Date.now()) throw new HttpError(403, 'Deze link is verlopen.');
-    const file = t.extraId ? db.prepare('SELECT path FROM extras WHERE id = ?').get(t.extraId)
-      : db.prepare('SELECT path FROM files WHERE id = ? AND peer_id IS NULL').get(t.fileId);
+    const use = useTicket(req.params.ticket, null), kind = use?.entry.ref.kind;
+    if (!use || !['file', 'extra'].includes(kind)) throw new HttpError(403, 'Deze link is verlopen.');
+    const file = kind === 'extra' ? db.prepare('SELECT * FROM extras WHERE id = ?').get(use.id)
+      : db.prepare('SELECT * FROM files WHERE id = ? AND peer_id IS NULL').get(use.id);
     if (!file) throw new HttpError(404, 'Bestand niet gevonden.');
-    return sendFile(req, reply, file.path, { download: req.query.download === '1' });
+    const download = req.query.download === '1';
+    // The limit may have been lowered since the link was made, and a guest watches but takes nothing home.
+    const limit = limitFor(use.user), over = kind === 'extra' ? limit > 0 && !(file.height > 0 && file.height <= QUALITIES[limit].height) : applyLimit(file, {}, limit).capped;
+    if (over || (download && use.owner.type === 'guest')) throw new HttpError(403, 'Het origineel is niet beschikbaar voor dit account.');
+    hold(use, reply);
+    return sendFile(req, reply, file.path, { download });
   });
 
   app.get('/api/hls/:id/index.m3u8', async (req, reply) => {
-    const s = sessions.get(req.params.id);
-    if (!s) throw new HttpError(404, 'Afspeelsessie verlopen.');
+    const s = requireHls(req.params.id);
     s.lastAccess = Date.now();
     return reply.header('Content-Type', 'application/vnd.apple.mpegurl').header('Cache-Control', 'no-store').send(playlist(s));
   });
   app.get('/api/hls/:id/:seg.ts', async (req, reply) => {
-    const s = sessions.get(req.params.id);
-    if (!s) throw new HttpError(404, 'Afspeelsessie verlopen.');
+    const s = requireHls(req.params.id);
     const n = Number(req.params.seg);
     if (!Number.isInteger(n) || n < 0 || n >= s.segCount) throw new HttpError(404, 'Segment bestaat niet.');
     const file = await ensureSegment(s, n);
@@ -362,22 +428,31 @@ export default async function routes(app) {
     const body = req.body || {};
     const file = requireFile(req.user, body.fileId);
     const lim = applyLimit(file, body, limitFor(req.user));
-    let play, mine = [];
-    if (file.peer_id) {
-      if (!remotePlayer) throw new HttpError(500, 'Gekoppelde servers zijn niet beschikbaar.');
-      play = await remotePlayer(file, lim.body);
-    } else [play, mine] = collectTickets(() => playLocal(file, lim.body));
+    const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, tickets: [] };
+    const offset = () => { const off = db.prepare('SELECT offset_ms FROM sub_offsets WHERE user_id = ? AND file_id = ?').get(req.user.id, file.id); return off ? off.offset_ms : 0; };
+    // Asking only for the download link (the detail page does) is not a stream, and never starts a conversion.
+    // It shows up in the activity overview once the link is really used.
+    if (body.track === false && !QUALITIES[body.quality]) {
+      if (lim.capped) return { fileId: file.id, mode: 'direct', quality: 'original', url: null, subtitles: [], audio: [], markers: {}, limited: true, subOffsetMs: offset() };
+      const play = await openFile(file, { quality: 'original' }, ctx);
+      whenUsed(ctx, file, play);
+      return { ...play, subOffsetMs: offset() };
+    }
+    endPlays(ctx.owner);   // the previous film on this device makes room first
+    const play = await openFile(file, lim.body, ctx);
     announcePlayback(req.user, file);
-    // Asking only for the download link (the detail page does) is not a stream.
-    if (body.track !== false) trackPlay(req.user, tokenFromRequest(req), file, play, mine);
-    const off = db.prepare('SELECT offset_ms FROM sub_offsets WHERE user_id = ? AND file_id = ?').get(req.user.id, file.id);
-    return { ...stripOriginal(play, lim.capped), subOffsetMs: off ? off.offset_ms : 0 };
+    trackPlay(ctx, file, play, ctx.tickets);
+    return { ...stripOriginal(play, lim.capped), subOffsetMs: offset() };
   });
 
   app.post('/api/extras/:id/play', { preHandler: requireUser }, async (req) => {
     const x = db.prepare('SELECT * FROM extras WHERE id = ?').get(Number(req.params.id));
     if (!x || !canSeeExtra(scopeFor(req.user), x)) throw new HttpError(404, 'Dit extra bestaat niet meer.');
-    return playExtra(x, req.body || {}, limitFor(req.user));
+    const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, tickets: [] };
+    endPlays(ctx.owner);
+    const play = playExtra(x, req.body || {}, limitFor(req.user), ctx);
+    trackPlay(ctx, { ...x, extraName: x.name }, play, ctx.tickets);
+    return play;
   });
 
   // Subtitle timing correction, remembered per user and file.
@@ -405,13 +480,13 @@ export default async function routes(app) {
     db.prepare(`INSERT INTO progress (user_id, title_id, episode_id, position, duration, watched, updated_at) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(user_id, title_id, episode_id) DO UPDATE SET position = excluded.position, duration = excluded.duration,
       watched = excluded.watched, updated_at = excluded.updated_at`).run(...key, pos, Number(duration) || 0, flag, now());
-    touchPlay(req.user.id, tokenFromRequest(req), key[1], key[2], pos, duration, paused);
+    touchPlay(req.user, key[1], key[2], pos, duration, paused);
     // Paused here: offer to continue on the user's other open devices.
     if (paused === true && !flag && pos > 30) {
       const t = db.prepare('SELECT id, kind, title FROM titles WHERE id = ?').get(Number(titleId));
       const e = key[2] ? db.prepare('SELECT season, episode FROM episodes WHERE id = ?').get(key[2]) : null;
       notifyUser(req.user.id, { t: 'resume', titleId: t.id, kind: t.kind, title: t.title, episodeId: key[2], season: e?.season, episode: e?.episode, position: pos },
-        { exceptSession: sessionId(tokenFromRequest(req) || '') });
+        { exceptSession: req.user.session.slice(0, 12) });
     }
     return { ok: true, watched: !!flag };
   });
@@ -420,7 +495,7 @@ export default async function routes(app) {
     const { detectHardware } = await import('./ffmpeg.js');
     return {
       hardware: await detectHardware(), choice: settings.get('hwaccel', 'auto'), active: (await activeBackend()).id,
-      sessions: transcodeSessions(),
+      sessions: transcodeSessions(), limits: transcodeLimits(),
     };
   });
   app.put('/api/admin/transcoding', { preHandler: requireAdmin }, async (req) => {
@@ -429,6 +504,13 @@ export default async function routes(app) {
     if (choice) {
       if (!['auto', 'none', ...Object.keys(HW_BACKENDS)].includes(choice)) throw new HttpError(400, 'Onbekende keuze.');
       settings.set('hwaccel', choice);
+    }
+    // 0 = let Kinoko choose, from the number of processor cores and whether there is a video card.
+    for (const [field, key, max] of [['maxTranscodes', 'max_transcodes', 64], ['maxPerUser', 'max_transcodes_user', 64], ['maxMusic', 'max_music_transcodes', 16]]) {
+      const v = req.body?.[field];
+      if (v === undefined) continue;
+      if (!Number.isInteger(v) || v < 0 || v > max) throw new HttpError(400, `Kies een aantal tussen 0 en ${max} (0 = automatisch).`);
+      settings.set(key, v);
     }
     if (redetect) await detectHardware(true);
     return { ok: true };

@@ -11,6 +11,8 @@ import { audit } from './audit.js';
 import { pickAge, wikidataAges } from './ratings.js';
 import { requireAdmin, requireUser } from './auth.js';
 import { rebuildCollections } from './collections.js';
+import { fetchPublic } from './outbound.js';
+import { readBytes } from './peerdata.js';
 
 export { parseNfo };
 const UA = 'Kinoko/0.1 (self-hosted media server)';
@@ -395,18 +397,32 @@ onScanFinished(async (state) => { state.phase = 'metadata'; await enrichPending(
 // ---------------------------------------------------------------------------
 const inflight = new Map();
 
+const MAX_IMAGE = 12 * 1024 * 1024;
+/** A picture on this disk may only be shown when it lies inside a library folder; anything else is refused. */
+export function inLibraryFolder(file) {
+  const abs = path.resolve(file);
+  return db.prepare('SELECT paths FROM libraries').all().some((l) => json(l.paths, []).some((root) => abs.startsWith(path.resolve(root) + path.sep)));
+}
+
+/**
+ * Where to find a stored picture. Three kinds of source exist:
+ *   file:/…        artwork next to a scanned file (never something a linked server said)
+ *   peer:<id>:/…   a picture of a linked server, fetched from that server and nowhere else
+ *   http(s)://…    a film database on the public internet
+ */
 export async function cachedImage(source) {
-  if (source.startsWith('file:')) return { file: source.slice(5) };
-  if (!/^https?:\/\//.test(source)) return null;
+  if (source.startsWith('file:')) return inLibraryFolder(source.slice(5)) ? { file: source.slice(5) } : null;
+  if (!/^(?:https?:\/\/|peer:)/.test(source)) return null;
   const file = dataPath('images', sha256(source).slice(0, 32));
   if (fs.existsSync(file)) return { file };
   if (!inflight.has(source)) {
     inflight.set(source, (async () => {
       try {
-        const r = await fetch(source, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
-        if (!r.ok || !(r.headers.get('content-type') || '').startsWith('image/')) return null;
-        const buf = Buffer.from(await r.arrayBuffer());
-        if (buf.length > 12 * 1024 * 1024) return null;
+        const opts = { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) };
+        const r = source.startsWith('peer:') ? await peerPicture(source, opts) : await fetchPublic(source, opts);
+        if (!r || !r.ok) return null;
+        const buf = await readBytes(r, MAX_IMAGE);
+        if (!buf || !sniff(buf)) return null;
         await fs.promises.writeFile(file + '.tmp', buf);
         await fs.promises.rename(file + '.tmp', file);
         return { file };
@@ -415,20 +431,31 @@ export async function cachedImage(source) {
   }
   return inflight.get(source);
 }
+let peerPicture = async () => null;
+/** federation.js registers how to fetch a picture from a linked server. */
+export const setPeerPicture = (fn) => { peerPicture = fn; };
 
+/** The type of a picture by its first bytes, or null when it is not a picture we show. */
 export function sniff(buf) {
-  if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
-  if (buf[0] === 0x52 && buf[1] === 0x49) return 'image/webp';
-  if (buf[0] === 0x47 && buf[1] === 0x49) return 'image/gif';
-  return 'image/jpeg';
+  if (buf.length < 4) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.readUInt32BE(0) === 0x89504e47) return 'image/png';
+  const tag = buf.toString('latin1', 0, 12);
+  if (tag.startsWith('GIF8')) return 'image/gif';
+  if (tag.startsWith('RIFF') && tag.endsWith('WEBP')) return 'image/webp';
+  if (/^ftypavi[fs]$/.test(tag.slice(4))) return 'image/avif';
+  return null;
+}
+/** Sends a picture file, or 404 when it is missing or turns out to be something else. */
+export async function sendPicture(reply, file) {
+  let buf = null;
+  try { if (file && (await fs.promises.stat(file)).size <= 4 * MAX_IMAGE) buf = await fs.promises.readFile(file); } catch { /* missing */ }
+  const type = buf && sniff(buf);
+  if (!type) return reply.code(404).send({ error: 'Geen afbeelding.' });
+  return reply.header('Content-Type', type).header('Cache-Control', 'public, max-age=604800').send(buf);
 }
 
-async function sendImage(reply, source) {
-  const img = source ? await cachedImage(source) : null;
-  if (!img) return reply.code(404).send({ error: 'Geen afbeelding.' });
-  let buf; try { buf = await fs.promises.readFile(img.file); } catch { return reply.code(404).send({ error: 'Geen afbeelding.' }); }
-  return reply.header('Content-Type', sniff(buf)).header('Cache-Control', 'public, max-age=604800').send(buf);
-}
+const sendImage = async (reply, source) => sendPicture(reply, (source ? await cachedImage(source) : null)?.file);
 
 /** URL a client can load for a stored artwork source (versioned for caching). */
 export const imgUrl = (kind, id, which, source) => (source ? `/api/img/${kind}/${id}/${which}?v=${sha256(source).slice(0, 8)}` : null);

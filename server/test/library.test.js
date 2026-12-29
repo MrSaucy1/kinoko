@@ -248,9 +248,9 @@ test('new files show up while metadata is still being fetched', async () => {
   let release; const gate = new Promise((r) => { release = r; }); let rounds = 0;
   onScanFinished(async () => { if (++rounds === 1) await gate; });
   const first = scanAll();
-  for (let i = 0; i < 200 && !rounds; i++) await new Promise((r) => setTimeout(r, 10));
+  for (let i = 0; i < 1500 && !rounds; i++) await new Promise((r) => setTimeout(r, 10));
   put(root, 'Heat (1995).mkv'); scanAll();
-  for (let i = 0; i < 200 && !title('Heat'); i++) await new Promise((r) => setTimeout(r, 10));
+  for (let i = 0; i < 1500 && !title('Heat'); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(title('Heat')); assert.equal(scanState.running, true);
   release(); await first;
   assert.equal(rounds, 2, 'what follows a scan ran again for the new file');

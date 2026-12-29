@@ -83,5 +83,10 @@ export function copyBeforeMigration(database, target) {
   const from = database.pragma('user_version', { simple: true });
   // A new, empty installation has nothing to keep; version 0 with accounts in it predates migrations.
   if (from >= target || !database.prepare('SELECT 1 FROM users LIMIT 1').get()) return;
-  try { copyDatabase(database, dataPath('backups', `kinoko-${stamp()}.db`)); } catch (e) { console.error('[back-up] kopie vóór het bijwerken is mislukt:', e.message); }
+  const file = dataPath('backups', `kinoko-${stamp()}.db`);
+  try {
+    copyDatabase(database, file);
+    // Up to version 9 sessions were stored as they are. They must not live on in a copy; putting one back signs everybody out anyway.
+    if (from < 10) { const c = new Database(file); try { c.pragma('secure_delete = ON'); c.pragma('journal_mode = DELETE'); c.exec('DELETE FROM sessions; VACUUM'); } finally { c.close(); } }
+  } catch (e) { console.error('[back-up] kopie vóór het bijwerken is mislukt:', e.message); }
 }

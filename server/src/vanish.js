@@ -20,6 +20,9 @@ export function setMissingDays(v) {
   settings.set('missing_days', n);
 }
 
+/** SQL: nobody liked, listed or played this track. */
+export const NOT_LOVED = 'id NOT IN (SELECT track_id FROM music_likes) AND id NOT IN (SELECT track_id FROM playlist_items) AND id NOT IN (SELECT track_id FROM music_plays)';
+
 const REASON = {
   unreachable: (g) => `De map ${g.root} is niet bereikbaar. Is de schijf of netwerkmap gekoppeld?`,
   empty: (g) => `De map ${g.root} is leeg, terwijl er eerst ${g.total} bestanden stonden. Is de schijf of netwerkmap gekoppeld?`,
@@ -72,7 +75,7 @@ export const settleRoot = db.transaction(({ table, lib, root, rows, found, faile
   const days = missingDays();
   // Likes, playlists and history hang on the track itself, so a track that has any is not removed by waiting alone.
   // (For films they hang on the title, which outlives its files; see titles.js.)
-  const loved = table === 'tracks' ? 'AND id NOT IN (SELECT track_id FROM music_likes) AND id NOT IN (SELECT track_id FROM playlist_items) AND id NOT IN (SELECT track_id FROM music_plays)' : '';
+  const loved = table === 'tracks' ? `AND ${NOT_LOVED}` : '';
   if (!partial && days > 0) for (const r of absent) if (r.missing_since !== null && r.missing_since < t - days * 86400) db.prepare(`DELETE FROM ${table} WHERE id = ? ${loved}`).run(r.id);
   return { guarded: false, missing };
 });
