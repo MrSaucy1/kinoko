@@ -175,6 +175,27 @@ test('a long pause: pieces are cleared, and the same address goes on where it wa
   }
 });
 
+/** A PGS stream (the picture subtitles of Blu-rays): a red bar from 2 to 6 seconds on a canvas of 320x180. */
+function pgs(w = 320, h = 180, bw = 200, bh = 24) {
+  const u16 = (n) => [n >> 8, n & 255], x = (w - bw) / 2, y = h - 40, line = [0, 0xc0 | bw >> 8, bw & 255, 1, 0, 0], rle = Array.from({ length: bh }, () => line).flat(), len = rle.length + 4;
+  const seg = (t, type, data) => { const b = Buffer.alloc(13); b.write('PG'); b.writeUInt32BE(t * 90000, 2); b[10] = type; b.writeUInt16BE(data.length, 11); return Buffer.concat([b, Buffer.from(data)]); };
+  const win = [1, 0, ...u16(x), ...u16(y), ...u16(bw), ...u16(bh)];
+  return Buffer.concat([seg(2, 0x16, [...u16(w), ...u16(h), 0x10, 0, 1, 0x80, 0, 0, 1, 0, 0, 0, 0, ...u16(x), ...u16(y)]), seg(2, 0x17, win), seg(2, 0x14, [0, 0, 1, 81, 240, 90, 255]), seg(2, 0x15, [0, 0, 0, 0xc0, 0, ...u16(len), ...u16(bw), ...u16(bh), ...rle]), seg(2, 0x80, []),
+    seg(6, 0x16, [...u16(w), ...u16(h), 0x10, 0, 2, 0, 0, 0, 0]), seg(6, 0x17, win), seg(6, 0x80, [])]);
+}
+test('picture subtitles are drawn into the picture when asked for, and by themselves for foreign parts', { skip }, async () => {
+  fs.writeFileSync(at('p.sup'), pgs());
+  await ff('-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=24:d=12', '-f', 'lavfi', '-i', 'sine=d=12', '-copyts', '-i', at('p.sup'), '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-c:s', 'copy', '-metadata:s:a:0', 'language=eng', '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'forced', at('p.mkv'));
+  const f = await add('p.mkv', 'Plaatjes');
+  const colour = async (p, t) => { const r = await get(p.url.replace('index.m3u8', `${String(Math.floor(t / 4)).padStart(5, '0')}.ts`)); fs.writeFileSync(at('stuk.ts'), r.rawPayload); return [...(await run('ffmpeg', ['-v', 'error', '-nostdin', '-i', at('stuk.ts'), '-ss', String(t % 4), '-frames:v', '1', '-vf', 'crop=2:2:160:150,format=rgb24', '-f', 'rawvideo', '-'], { binary: true })).stdout].slice(0, 3); };
+  const p = (await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, caps: web, burnSub: 0 })).json();
+  assert.deepEqual([p.method, p.reasons, p.burnSub, p.burnSubs.length], ['transcode', ['burn'], 0, 1]);
+  const [r, , b] = await colour(p, 3); assert.ok(r > 200 && b < 60, `rood: ${r} ${b}`); const later = await colour(p, 7); assert.ok(later[2] > 200 && later[0] < 60, `${later}`);
+  const plain = (await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, caps: web })).json(); assert.equal(plain.method, 'remux', 'not a reason to convert by itself');
+  const low = (await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, caps: web, quality: '360' })).json(); assert.equal(low.burnSub, 0, 'forced lines come along when it is converted anyway');
+  assert.equal((await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, caps: web, quality: '360', burnSub: null })).json().burnSub, null);
+});
+
 test('a remux obeys the quality limit, the account and the linked-server version', { skip }, async () => {
   const f = await add('a.mkv', 'Grens'), kid = mkUser('user', 'Grensgeval');
   const p = (await call(app, kid, 'POST', '/api/play', { fileId: f.fileId, caps: web })).json();
