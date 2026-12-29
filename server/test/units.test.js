@@ -26,7 +26,7 @@ test('movie names: folder with year wins, scene names are cleaned', () => {
 test('episode names: SxxEyy, 1x02, season folders, Dutch folder names', () => {
   assert.deepEqual(parseEpisode('/s/Breaking Bad/Season 01/Breaking Bad - S01E02 - Cat\'s in the Bag.mkv', '/s'), { title: 'Breaking Bad', year: null, season: 1, episode: 2, name: "Cat's in the Bag" });
   assert.equal(parseEpisode('/s/The.Office.US.S03E12.720p.HDTV.mkv', '/s').title, 'The Office US');
-  assert.deepEqual(parseEpisode('/s/Dark (2017)/Seizoen 2/05 - Lost and Found.mkv', '/s'), { title: 'Dark', year: 2017, season: 2, episode: 5, name: 'Lost and Found' });
+  assert.deepEqual(parseEpisode('/s/Dark (2017)/Seizoen 2/05 - Lost and Found.mkv', '/s'), { title: 'Dark', year: 2017, season: 2, episode: 5, name: 'Lost and Found', yearSure: true });
   assert.equal(parseEpisode('/s/Arcane/arcane.1x03.mkv', '/s').episode, 3);
 });
 

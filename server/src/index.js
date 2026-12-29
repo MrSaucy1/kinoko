@@ -5,12 +5,12 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
-import { db, settings, HttpError } from './db.js';
+import { db, settings, closeDb, HttpError } from './db.js';
 import authRoutes, { needsSetup, createUser, createSession, publicUser, requireAdmin, purgeSessions } from './auth.js';
 import { audit, purgeAudit } from './audit.js';
 import libraryRoutes, { scanAll, scanState, setLibrariesChanged } from './library.js';
 import eventRoutes from './events.js';
-import backupRoutes, { backupIfDue } from './backup.js';
+import backupRoutes, { backupIfDue, setRestart } from './backup.js';
 import webhookRoutes from './webhooks.js';
 import trickplayRoutes, { trickState } from './trickplay.js';
 import listRoutes from './lists.js';
@@ -22,7 +22,7 @@ import musicExtraRoutes from './musicextra.js';
 import castRoutes from './cast.js';
 import archiveRoutes, { fetchIfDue as archiveIfDue } from './archive.js';
 import dvrRoutes, { tick as dvrTick, resume as dvrResume, applyRules as dvrRules, stopAll as dvrStop } from './dvr.js';
-import { watchLibraries, watchState } from './watcher.js';
+import { watchLibraries, watchState, stopWatching } from './watcher.js';
 import metadataRoutes, { metaState } from './metadata.js';
 import streamRoutes, { cleanupTranscodes } from './stream.js';
 import subtitleRoutes from './subtitles.js';
@@ -39,7 +39,7 @@ const require = createRequire(import.meta.url);
 // cloudflared, a reverse proxy at home). Otherwise anyone could pick the address that ends up in the
 // sign-in throttle and the fail2ban log. Override with KINOKO_TRUST_PROXY (comma separated, or "all").
 const trustProxy = process.env.KINOKO_TRUST_PROXY === 'all' ? true : (process.env.KINOKO_TRUST_PROXY || 'loopback,linklocal,uniquelocal').split(',').map((s) => s.trim()).filter(Boolean);
-const app = Fastify({ trustProxy, bodyLimit: 2 * 1024 * 1024, logger: process.env.KINOKO_LOG ? { level: process.env.KINOKO_LOG } : false });
+const app = Fastify({ trustProxy, forceCloseConnections: true, bodyLimit: 2 * 1024 * 1024, logger: process.env.KINOKO_LOG ? { level: process.env.KINOKO_LOG } : false });
 
 app.setErrorHandler((err, req, reply) => {
   if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message });
@@ -148,6 +148,18 @@ purgeSessions(); purgeAudit();
 setInterval(() => purgeAudit(), 6 * 3600_000).unref();
 setInterval(() => purgeSessions(), 6 * 3600_000).unref();
 
-const stop = async () => { dvrStop(); cleanupTranscodes(); await app.close(); process.exit(0); };
-process.on('SIGTERM', stop);
-process.on('SIGINT', stop);
+// Stopping: open streams are cut, and the database is written into one complete file and closed. A
+// paused player or a slow disk may not hold that up, so after a few seconds it happens anyway.
+let stopping = false;
+const stop = async (code = 0) => {
+  if (stopping) return;
+  stopping = true;
+  const finish = () => { try { closeDb(); } catch (e) { console.error('[stop]', e.message); } process.exit(code); };
+  setTimeout(finish, 5000).unref();
+  try { dvrStop(); cleanupTranscodes(); stopWatching(); await app.close(); } catch (e) { console.error('[stop]', e.message); }
+  finish();
+};
+process.on('SIGTERM', () => stop());
+process.on('SIGINT', () => stop());
+// Ends with an error code on purpose: the service is set to restart only after a failure.
+setRestart(() => stop(75));
