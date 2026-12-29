@@ -3,13 +3,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, now, json, settings, sha256, HttpError } from './db.js';
-import { dataPath } from './config.js';
+import { config, dataPath } from './config.js';
 import { normKey } from './parse.js';
-import { mergeTitles, onScanFinished } from './library.js';
-import { normalizeAge, pickAge, wikidataAges } from './ratings.js';
-import { requireAdmin } from './auth.js';
+import { mergeTitles, onScanFinished, onNfoFiles } from './library.js';
+import { parseNfo, parseEpisodeNfo, readNfo, pictureIn } from './nfo.js';
+import { audit } from './audit.js';
+import { pickAge, wikidataAges } from './ratings.js';
+import { requireAdmin, requireUser } from './auth.js';
 import { rebuildCollections } from './collections.js';
 
+export { parseNfo };
 const UA = 'Kinoko/0.1 (self-hosted media server)';
 
 async function getJson(url, { headers = {}, timeout = 15000 } = {}) {
@@ -23,59 +26,76 @@ async function getJson(url, { headers = {}, timeout = 15000 } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// NFO + local artwork
+// NFO + local artwork (reading them: nfo.js)
 // ---------------------------------------------------------------------------
-const tag = (xml, name) => { const m = xml.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`, 'i')); return m ? decode(m[1].trim()) : ''; };
-const tags = (xml, name) => [...xml.matchAll(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`, 'gi'))].map((m) => decode(m[1].trim()));
-const decode = (s) => s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+const listing = async (dir) => { try { return await fs.promises.readdir(dir); } catch { return []; } };
+const stemOf = (p) => path.basename(p, path.extname(p));
 
-export function parseNfo(xml) {
-  const out = {};
-  const imdb = xml.match(/<uniqueid[^>]*type="imdb"[^>]*>\s*(tt\d+)/i) || xml.match(/<(?:imdbid|imdb_id|id)>\s*(tt\d+)/i) || xml.match(/imdb\.com\/title\/(tt\d+)/i);
-  if (imdb) out.imdb_id = imdb[1];
-  const tmdb = xml.match(/<uniqueid[^>]*type="tmdb"[^>]*>\s*(\d+)/i) || xml.match(/<tmdbid>\s*(\d+)/i);
-  if (tmdb) out.tmdb_id = Number(tmdb[1]);
-  if (tag(xml, 'title')) out.title = tag(xml, 'title');
-  if (/^\d{4}$/.test(tag(xml, 'year'))) out.year = Number(tag(xml, 'year'));
-  if (tag(xml, 'plot')) out.overview = tag(xml, 'plot');
-  if (tag(xml, 'tagline')) out.tagline = tag(xml, 'tagline');
-  const genres = tags(xml, 'genre'); if (genres.length) out.genres = genres;
-  const cast = [...xml.matchAll(/<actor>([\s\S]*?)<\/actor>/gi)].map((m) => ({ name: tag(m[1], 'name'), role: tag(m[1], 'role'), photo: tag(m[1], 'thumb') || null })).filter((c) => c.name);
-  if (cast.length) out.cast = cast;
-  const directors = tags(xml, 'director'); if (directors.length) out.directors = directors;
-  const rating = Number(tag(xml, 'rating') || tag(xml, 'value')); if (rating > 0 && rating <= 10) out.rating = rating;
-  // Written by Kinoko's own archiver: this is not a film to look up in a film database.
-  if (/<kinoko>\s*local\s*<\/kinoko>/i.test(xml)) out.localOnly = true;
-  // <mpaa> is free text in practice: "Rated PG-13", "NL:12", "FSK 16" or several joined with " / ".
-  for (const cert of [tag(xml, 'mpaa'), tag(xml, 'certification')].join(' / ').split(/\s*[/,;|]\s*/)) { const age = normalizeAge(cert); if (age !== null) { out.age = age; break; } }
-  return out;
-}
-
-function localInfo(title) {
-  const files = db.prepare('SELECT path FROM files WHERE title_id = ? AND peer_id IS NULL').all(title.id);
-  const out = {};
-  const dirs = new Set();
+async function localInfo(title) {
+  const files = db.prepare('SELECT path FROM files WHERE title_id = ? AND peer_id IS NULL AND missing_since IS NULL').all(title.id);
+  const roots = new Set(db.prepare('SELECT paths FROM libraries').all().flatMap((l) => json(l.paths, [])));
+  const out = {}, dirs = new Map();   // folder → names (without extension) of this title's own files in it
+  const add = (d, stem = null) => { if (!dirs.has(d)) dirs.set(d, new Set()); if (stem) dirs.get(d).add(stem); };
   for (const f of files) {
     const d = path.dirname(f.path);
-    dirs.add(d);
-    if (title.kind === 'show') { dirs.add(path.dirname(d)); }
-    else {
-      const own = f.path.replace(/\.[^.]+$/, '.nfo');
-      if (fs.existsSync(own)) { try { Object.assign(out, parseNfo(fs.readFileSync(own, 'utf8'))); } catch { /* unreadable nfo */ } }
-    }
+    add(d, title.kind === 'movie' ? stemOf(f.path) : null);
+    // tvshow.nfo sits above the season folders, possibly two levels up (Season 1/Release/file).
+    if (title.kind === 'show') for (let up = d, i = 0; i < 2 && !roots.has(up); i++) { up = path.dirname(up); if (!roots.has(up)) add(up); else break; }
   }
-  for (const d of dirs) {
-    for (const n of title.kind === 'show' ? ['tvshow.nfo'] : ['movie.nfo']) {
-      const p = path.join(d, n);
-      if (fs.existsSync(p)) { try { Object.assign(out, parseNfo(fs.readFileSync(p, 'utf8'))); } catch { /* unreadable nfo */ } }
+  for (const [d, stems] of dirs) {
+    const names = await listing(d), own = [...stems];
+    // In a folder shared with other films only files with the film's own name are about this film.
+    const shared = title.kind === 'movie' && !!db.prepare("SELECT 1 FROM files WHERE path LIKE ? ESCAPE '\\' AND title_id != ? AND peer_id IS NULL AND missing_since IS NULL LIMIT 1").get(`${d.replace(/[\\%_]/g, '\\$&')}/%`, title.id);
+    for (const n of title.kind === 'show' ? ['tvshow.nfo'] : [...own.map((x) => `${x}.nfo`), ...(shared ? [] : ['movie.nfo'])]) {
+      const hit = names.find((x) => x.toLowerCase() === n.toLowerCase()); if (!hit) continue;
+      const info = await readNfo(path.join(d, hit)); if (info) for (const [k, v] of Object.entries(info)) out[k] ??= v;
     }
-    for (const [key, names] of [['poster', ['poster.jpg', 'poster.png', 'folder.jpg', 'cover.jpg']], ['backdrop', ['fanart.jpg', 'backdrop.jpg', 'background.jpg', 'fanart.png']]]) {
-      if (out[key]) continue;
-      for (const n of names) { const p = path.join(d, n); if (fs.existsSync(p)) { out[key] = 'file:' + p; break; } }
-    }
+    const pics = (kinds, plain) => [...own.flatMap((x) => kinds.map((k) => `${x}-${k}`)), ...(shared ? [] : plain)];
+    out.poster ??= pictureIn(d, names, pics(['poster'], ['poster', 'folder', 'cover', 'movie', 'show'])) ?? undefined;
+    out.backdrop ??= pictureIn(d, names, pics(['fanart', 'backdrop'], ['fanart', 'backdrop', 'background', 'art'])) ?? undefined;
   }
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out;
 }
+
+/** Name, text and picture of episodes from "<file>.nfo" and "<file>-thumb.jpg". Returns the ids that have an .nfo. */
+async function localEpisodes(title) {
+  const done = new Set(), byDir = new Map();
+  for (const f of db.prepare('SELECT f.id, f.path, f.episode_id FROM files f WHERE f.title_id = ? AND f.peer_id IS NULL AND f.missing_since IS NULL AND f.episode_id IS NOT NULL').all(title.id)) { const d = path.dirname(f.path); if (!byDir.has(d)) byDir.set(d, []); byDir.get(d).push(f); }
+  for (const [d, list] of byDir) {
+    const names = await listing(d);
+    for (const f of list) {
+      const stem = stemOf(f.path), ids = [f.episode_id, ...db.prepare('SELECT episode_id FROM file_episodes WHERE file_id = ? ORDER BY ord').all(f.id).map((r) => r.episode_id)];
+      const still = pictureIn(d, names, [`${stem}-thumb`, stem]);
+      if (still) db.prepare('UPDATE episodes SET still = ? WHERE id = ?').run(still, f.episode_id);
+      const nfo = names.find((x) => x.toLowerCase() === `${stem}.nfo`.toLowerCase()); if (!nfo) continue;
+      const infos = (await readNfo(path.join(d, nfo), parseEpisodeNfo)) || [];
+      ids.forEach((id, i) => {
+        const e = db.prepare('SELECT season, episode FROM episodes WHERE id = ?').get(id);
+        const info = infos.find((x) => e && x.season === e.season && x.episode === e.episode) || infos[i]; if (!info) return;
+        db.prepare("UPDATE episodes SET name = COALESCE(?, name), overview = COALESCE(?, overview), air_date = COALESCE(?, air_date) WHERE id = ?").run(info.name ?? null, info.overview ?? null, info.air_date ?? null, id);
+        if (info.name) done.add(id);
+      });
+    }
+  }
+  return done;
+}
+
+// An .nfo that was added or edited since the last scan: read its title again. (The change time is used,
+// because a copied file keeps its old modification time.)
+onNfoFiles(async (lib, nfos) => {
+  const key = `nfo_seen_${lib.id}`, last = Number(settings.get(key, 0)); let newest = last;
+  const files = [];
+  for (const p of nfos) { let st; try { st = await fs.promises.stat(p); } catch { continue; } const t = Math.ceil(st.ctimeMs); if (t <= last) continue; newest = Math.max(newest, t); files.push(p); }
+  if (!files.length) return;
+  const rows = db.prepare('SELECT path, title_id FROM files WHERE library_id = ? AND peer_id IS NULL').all(lib.id), dirs = new Map();
+  for (const r of rows) for (let d = path.dirname(r.path), i = 0; i < 3; i++, d = path.dirname(d)) { if (!dirs.has(d)) dirs.set(d, new Set()); dirs.get(d).add(r.title_id); }
+  // A folder full of films with one new .nfo asks only for the film with that name.
+  const byStem = new Map(rows.map((r) => [path.join(path.dirname(r.path), stemOf(r.path)), r.title_id]));
+  const again = db.prepare('UPDATE titles SET meta_at = NULL, meta_try_at = NULL WHERE id = ?');
+  for (const p of files) { const own = byStem.get(path.join(path.dirname(p), stemOf(p))); if (own) again.run(own); else if (/^(tvshow|movie|season.*)\.nfo$/i.test(path.basename(p))) for (const id of dirs.get(path.dirname(p)) || []) again.run(id); }
+  settings.set(key, newest);
+});
 
 // ---------------------------------------------------------------------------
 // Matching helper
@@ -126,10 +146,10 @@ async function cinemeta(kind, title, year, imdbId) {
     directors: m.director || [], rating: Number(m.imdbRating) || null,
     runtime: parseInt(m.runtime, 10) || null,
     poster: big(m.poster), backdrop: m.background || null,
-    trailer: m.trailers && m.trailers[0] ? m.trailers[0].source : null,
+    trailer: m.trailers && m.trailers[0] ? m.trailers[0].source : null, premiered: /^\d{4}-\d{2}-\d{2}/.test(m.released || '') ? m.released.slice(0, 10) : null,
   };
   if (kind === 'show') {
-    out.episodes = (m.videos || []).filter((v) => v.season > 0).map((v) => ({
+    out.episodes = (m.videos || []).filter((v) => v.season >= 0).map((v) => ({
       season: v.season, episode: v.episode ?? v.number, name: v.name || v.title || '',
       overview: v.overview || v.description || '', still: v.thumbnail || null, air_date: (v.released || v.firstAired || '').slice(0, 10) || null,
     }));
@@ -160,7 +180,7 @@ export function tmdbAge(d, kind) {
   return pickAge(by);
 }
 
-async function tmdb(kind, title, year, imdbId, tmdbId) {
+async function tmdb(kind, title, year, imdbId, tmdbId, titleId) {
   const type = kind === 'show' ? 'tv' : 'movie';
   let id = tmdbId;
   if (!id && imdbId) {
@@ -200,11 +220,15 @@ async function tmdb(kind, title, year, imdbId, tmdbId) {
     backdrop: d.backdrop_path ? `${TMDB_IMG}/w1280${d.backdrop_path}` : null,
     trailer: trailer ? trailer.key : null,
     collection: d.belongs_to_collection ? { id: d.belongs_to_collection.id, name: d.belongs_to_collection.name } : null,
-    age: tmdbAge(d, kind),
+    age: tmdbAge(d, kind), original_title: d.original_title || d.original_name || '', premiered: d.release_date || d.first_air_date || null,
+    studio: (kind === 'show' ? d.networks : d.production_companies)?.[0]?.name || '',
   };
   if (kind === 'show') {
     out.episodes = [];
-    const have = db.prepare('SELECT DISTINCT season FROM episodes WHERE title_id IN (SELECT id FROM titles WHERE tmdb_id = ? OR imdb_id = ? OR norm_key = ?)').all(d.id, out.imdb_id, normKey(title, null)).map((r) => r.season);
+    const own = db.prepare('SELECT DISTINCT season FROM episodes WHERE title_id = ?').all(titleId).map((r) => r.season), known = new Set((d.seasons || []).map((x) => x.season_number));
+    // Episodes named by date have the year as season; those are found in the season that ran in that year.
+    const byDate = own.filter((x) => x >= 1900 && !known.has(x));
+    const have = [...new Set([...own.filter((x) => !byDate.includes(x)), ...(d.seasons || []).filter((x) => { const y = Number(String(x.air_date || '').slice(0, 4)); return byDate.some((b) => b === y || b === y + 1); }).map((x) => x.season_number)])];
     for (const sn of have) {
       const s = await tmdbGet(`/tv/${id}/season/${sn}`);
       for (const e of s?.episodes || []) {
@@ -238,85 +262,130 @@ async function wikidataSeries(imdbIds) {
 // ---------------------------------------------------------------------------
 // Enrichment
 // ---------------------------------------------------------------------------
+/** What the admin can edit and lock: field → column. Lists are stored as JSON. */
+const FIELDS = { title: 'title', year: 'year', overview: 'overview', tagline: 'tagline', genres: 'genres', cast: 'cast_json', directors: 'directors', rating: 'rating', runtime: 'runtime', poster: 'poster', backdrop: 'backdrop', trailer: 'trailer',
+  original_title: 'original_title', sort_title: 'sort_title', studio: 'studio', tags: 'tags', premiered: 'premiered' };
+const LISTS = new Set(['genres', 'cast', 'directors', 'tags']);
+
+/**
+ * Looks one title up and stores what comes back. Returns true when done, false
+ * when a source could not be reached (what is known locally is stored, and it
+ * is tried again later).
+ */
 export async function enrichTitle(title) {
-  const local = localInfo(title);
+  const pinned = !!title.match_pinned;
+  let local = await localInfo(title);
+  // The admin said which title this is; a wrong .nfo does not get to contradict that. Its pictures still count.
+  if (pinned) { const { poster, backdrop } = local; local = { ...(poster && { poster }), ...(backdrop && { backdrop }) }; }
   const wantTitle = local.title || title.title, wantYear = local.year || title.year;
   const imdbId = local.imdb_id || title.imdb_id, tmdbId = local.tmdb_id || title.tmdb_id;
+  const offline = local.localOnly || local.locked;
   let remote = null;
-  if (!local.localOnly && settings.get('tmdb_key', '')) remote = await tmdb(title.kind, wantTitle, wantYear, imdbId, tmdbId);
-  if (!local.localOnly && (!remote || remote.error)) {
+  if (!offline && settings.get('tmdb_key', '')) remote = await tmdb(title.kind, wantTitle, wantYear, imdbId, tmdbId, title.id);
+  if (!offline && (!remote || remote.error)) {
     const c = await cinemeta(title.kind, wantTitle, wantYear, imdbId);
     if (c && !c.error) remote = c; else if (!remote) remote = c;
   }
-  // Network trouble: leave meta_at empty so the next pass retries.
-  if (remote && remote.error && !Object.keys(local).length) return false;
-  const r = remote && !remote.error ? remote : {};
+  const failed = !!(remote && remote.error);
+  // The title may have been renamed, merged or locked while we were waiting for an answer.
+  const cur = db.prepare('SELECT * FROM titles WHERE id = ?').get(title.id);
+  if (!cur) return true;
+  db.prepare('UPDATE titles SET meta_try_at = ? WHERE id = ?').run(now(), cur.id);
+  // Network trouble: leave meta_at empty so it is tried again.
+  if (failed && !Object.keys(local).length) return false;
+  const r = remote && !failed ? remote : {};
+  // On a failed lookup, what an earlier one found stays.
+  const old = failed || (!remote && cur.meta_source && cur.meta_source !== 'none') ? { overview: cur.overview, tagline: cur.tagline, genres: json(cur.genres, []), cast: json(cur.cast_json, []), directors: json(cur.directors, []), rating: cur.rating, runtime: cur.runtime, poster: cur.poster, backdrop: cur.backdrop, trailer: cur.trailer } : {};
   const m = {
-    title: local.title || r.title || title.title,
-    year: local.year || r.year || title.year,
-    imdb_id: local.imdb_id || r.imdb_id || title.imdb_id || null,
-    tmdb_id: local.tmdb_id || r.tmdb_id || title.tmdb_id || null,
-    overview: local.overview || r.overview || '',
-    tagline: local.tagline || r.tagline || '',
-    genres: (local.genres?.length ? local.genres : r.genres) || [],
-    cast: (r.cast?.some((c) => c.photo) ? r.cast : local.cast || r.cast) || [],
-    directors: (local.directors?.length ? local.directors : r.directors) || [],
-    rating: r.rating || local.rating || null,
-    runtime: r.runtime || null,
-    poster: local.poster || r.poster || null,
-    backdrop: local.backdrop || r.backdrop || null,
-    trailer: r.trailer || null,
-    collection: r.collection || null,
-    age: local.age ?? r.age ?? null,
-    source: r.source || (Object.keys(local).length ? 'nfo' : 'none'),
+    title: local.title || r.title || cur.title,
+    year: local.year || r.year || cur.year,
+    overview: local.overview || r.overview || old.overview || '',
+    tagline: local.tagline || r.tagline || old.tagline || '',
+    genres: (local.genres?.length ? local.genres : r.genres) || old.genres || [],
+    cast: (r.cast?.some((c) => c.photo) ? r.cast : local.cast || r.cast) || old.cast || [],
+    directors: (local.directors?.length ? local.directors : r.directors) || old.directors || [],
+    rating: r.rating || local.rating || old.rating || null,
+    runtime: r.runtime || local.runtime || old.runtime || null,
+    poster: local.poster || r.poster || old.poster || null,
+    backdrop: local.backdrop || r.backdrop || old.backdrop || null,
+    trailer: r.trailer || local.trailer || old.trailer || null,
+    original_title: local.original_title || r.original_title || cur.original_title,
+    sort_title: local.sort_title || cur.sort_title,
+    studio: local.studio || r.studio || cur.studio,
+    tags: local.tags || json(cur.tags, []),
+    premiered: local.premiered || r.premiered || cur.premiered || null,
   };
-  // The same film may already exist under its IMDb id (e.g. synced from a linked server).
-  let id = title.id;
-  if (m.imdb_id) {
-    const other = db.prepare('SELECT id FROM titles WHERE kind = ? AND imdb_id = ? AND id != ?').get(title.kind, m.imdb_id, title.id);
-    if (other) { mergeTitles(title.id, other.id); id = other.id; }
-  }
-  db.prepare(`UPDATE titles SET title=?, year=?, imdb_id=?, tmdb_id=?, overview=?, tagline=?, genres=?, cast_json=?, directors=?, rating=?, runtime=?,
-      poster=?, backdrop=?, trailer=?, tmdb_collection=?, meta_source=?, meta_at=?, age=COALESCE(?, age), age_source=CASE WHEN ? IS NULL THEN age_source ELSE ? END WHERE id=?`)
-    .run(m.title, m.year, m.imdb_id, m.tmdb_id, m.overview, m.tagline, JSON.stringify(m.genres), JSON.stringify(m.cast), JSON.stringify(m.directors),
-      m.rating, m.runtime, m.poster, m.backdrop, m.trailer, m.collection ? JSON.stringify(m.collection) : null, m.source, now(),
-      m.age, m.age, local.age !== undefined ? 'nfo' : 'tmdb', id);
-  if (r.episodes) {
-    const upd = db.prepare(`UPDATE episodes SET name = CASE WHEN ? != '' THEN ? ELSE name END, overview = ?, still = ?, air_date = ? WHERE title_id = ? AND season = ? AND episode = ?`);
-    for (const e of r.episodes) upd.run(e.name, e.name, e.overview, e.still, e.air_date, id, e.season, e.episode);
-  }
-  return true;
+  const locked = new Set(json(cur.locked, []));
+  const imdb = local.imdb_id || r.imdb_id || cur.imdb_id || null, tmdbNew = local.tmdb_id || r.tmdb_id || cur.tmdb_id || null;
+  const collection = r.collection || (local.set ? { id: `nfo:${normKey(local.set)}`, name: local.set } : null) || (failed || !remote ? json(cur.tmdb_collection, null) : null);
+  const source = r.source || (failed && cur.meta_source) || (Object.keys(local).some((k) => !['poster', 'backdrop'].includes(k)) ? 'nfo' : 'none');
+  let id = cur.id;
+  const nfoEpisodes = cur.kind === 'show' && !pinned ? await localEpisodes(cur) : new Set();
+  db.transaction(() => {
+    // The same film may already exist under its IMDb id (e.g. synced from a linked server).
+    const other = imdb && db.prepare('SELECT id FROM titles WHERE kind = ? AND imdb_id = ? AND id != ?').get(cur.kind, imdb, cur.id);
+    if (other) { mergeTitles(cur.id, other.id); id = other.id; for (const f of json(db.prepare('SELECT locked FROM titles WHERE id = ?').get(id).locked, [])) locked.add(f); }
+    const set = Object.keys(FIELDS).filter((f) => !locked.has(f));
+    if (set.length) db.prepare(`UPDATE titles SET ${set.map((f) => `${FIELDS[f]} = ?`).join(', ')} WHERE id = ?`).run(...set.map((f) => (LISTS.has(f) ? JSON.stringify(m[f]) : m[f])), id);
+    const age = locked.has('age') ? null : local.age ?? r.age ?? null;
+    db.prepare(`UPDATE titles SET imdb_id = ?, tmdb_id = ?, tmdb_collection = ?, meta_source = ?, meta_at = ?, meta_try_at = ?, match_pinned = MAX(match_pinned, ?),
+      age = CASE WHEN ? IS NULL OR age_source = 'handmatig' THEN age ELSE ? END, age_source = CASE WHEN ? IS NULL OR age_source = 'handmatig' THEN age_source ELSE ? END WHERE id = ?`)
+      .run(imdb, tmdbNew, collection ? JSON.stringify(collection) : null, source, failed ? null : now(), now(), pinned ? 1 : 0, age, age, age, local.age !== undefined ? 'nfo' : 'tmdb', id);
+    if (r.episodes) {
+      const upd = db.prepare(`UPDATE episodes SET name = CASE WHEN @name != '' AND @keep = 0 THEN @name ELSE name END, overview = CASE WHEN @keep = 1 AND overview != '' THEN overview ELSE @overview END,
+        still = CASE WHEN still LIKE 'file:%' THEN still ELSE @still END, air_date = COALESCE(@air_date, air_date) WHERE id = @id`);
+      const own = db.prepare('SELECT * FROM episodes WHERE title_id = ?').all(id), byNumber = new Map(own.map((e) => [`${e.season}:${e.episode}`, e])), byDate = new Map(own.filter((e) => e.season >= 1900 && e.air_date).map((e) => [e.air_date, e]));
+      for (const e of r.episodes) {
+        const mine = byNumber.get(`${e.season}:${e.episode}`) || (e.air_date && byDate.get(e.air_date));
+        if (mine) upd.run({ id: mine.id, name: e.name || '', overview: e.overview || '', still: e.still, air_date: e.air_date, keep: nfoEpisodes.has(mine.id) ? 1 : 0 });
+      }
+    }
+  })();
+  return !failed;
 }
 
 export const metaState = { running: false, done: 0, total: 0 };
+const DAY = 86400;
+let more = false;
 
+/** Looks up what still needs it. `all`: everything again (the admin's button). */
 export async function enrichPending({ all = false } = {}) {
-  if (metaState.running) return;
-  const rows = db.prepare(`SELECT * FROM titles WHERE ${all ? '1' : 'meta_at IS NULL'} AND id IN (SELECT title_id FROM files WHERE peer_id IS NULL) ORDER BY id`).all();
+  if (metaState.running) { more = more || !all; return; }
+  const local = 'id IN (SELECT title_id FROM files WHERE peer_id IS NULL AND missing_since IS NULL)';
+  // New titles; what failed or was not found before (once a day at most); series with episodes that have no
+  // text yet (idem); and a small helping of old TMDB data, which its terms ask to refresh within six months.
+  const rows = all ? db.prepare(`SELECT id FROM titles WHERE ${local} ORDER BY id`).all() : [
+    ...db.prepare(`SELECT id FROM titles WHERE meta_at IS NULL AND (meta_try_at IS NULL OR meta_try_at < ?) AND ${local} ORDER BY id`).all(now() - DAY / 4),
+    ...db.prepare(`SELECT id FROM titles WHERE kind = 'show' AND meta_at IS NOT NULL AND meta_source IN ('tmdb', 'cinemeta', 'nfo', 'peer') AND ${local} AND EXISTS (SELECT 1 FROM episodes e WHERE e.title_id = titles.id
+      AND e.overview = '' AND e.still IS NULL AND e.added_at > ? AND (e.added_at > titles.meta_at OR titles.meta_at < ?) AND e.id IN (SELECT episode_id FROM files WHERE peer_id IS NULL)) ORDER BY id`).all(now() - 45 * DAY, now() - DAY),
+    ...db.prepare(`SELECT id FROM titles WHERE meta_source = 'none' AND meta_at < ? AND ${local} ORDER BY meta_at LIMIT 100`).all(now() - 7 * DAY),
+    ...db.prepare(`SELECT id FROM titles WHERE meta_source = 'tmdb' AND meta_at < ? AND ${local} ORDER BY meta_at LIMIT 40`).all(now() - 150 * DAY),
+  ];
   Object.assign(metaState, { running: true, done: 0, total: rows.length });
   try {
     for (const t of rows) {
       const fresh = db.prepare('SELECT * FROM titles WHERE id = ?').get(t.id);
-      if (fresh) { try { await enrichTitle(fresh); } catch (e) { console.error('[meta]', t.title, e.message); } }
+      if (fresh) { try { await enrichTitle(fresh); } catch (e) { console.error('[meta]', fresh.title, e.message); } }
       metaState.done++;
     }
-    // Film series for the keyless collections.
-    const need = db.prepare("SELECT id, imdb_id FROM titles WHERE kind = 'movie' AND imdb_id IS NOT NULL AND tmdb_collection IS NULL").all();
+    // Film series for the keyless collections. Most films are in none, so the answer is remembered for a while.
+    const need = db.prepare(`SELECT id, imdb_id FROM titles WHERE kind = 'movie' AND imdb_id IS NOT NULL AND tmdb_collection IS NULL ${all ? '' : 'AND (series_at IS NULL OR series_at < @old)'}`).all(all ? {} : { old: now() - 30 * DAY });
     if (need.length) {
       const series = await wikidataSeries(need.map((t) => t.imdb_id));
       if (series) {
-        const upd = db.prepare('UPDATE titles SET series_json = ? WHERE id = ?');
-        for (const t of need) upd.run(JSON.stringify(series.get(t.imdb_id) || []), t.id);
+        const upd = db.prepare('UPDATE titles SET series_json = ?, series_at = ? WHERE id = ?');
+        for (const t of need) upd.run(JSON.stringify(series.get(t.imdb_id) || []), now(), t.id);
       }
     }
     // Age ratings for whatever still has none (no TMDB key, or TMDB did not know).
-    const unrated = db.prepare('SELECT id, imdb_id FROM titles WHERE age IS NULL AND imdb_id IS NOT NULL AND id IN (SELECT title_id FROM files WHERE peer_id IS NULL)').all();
+    const unrated = db.prepare(`SELECT id, imdb_id FROM titles WHERE age IS NULL AND imdb_id IS NOT NULL AND ${local} ${all ? '' : 'AND (age_at IS NULL OR age_at < @old)'}`).all(all ? {} : { old: now() - 30 * DAY });
     if (unrated.length) {
       const ages = await wikidataAges(unrated.map((t) => t.imdb_id), getJson);
-      if (ages) { const upd = db.prepare("UPDATE titles SET age = ?, age_source = 'wikidata' WHERE id = ? AND age IS NULL"); for (const t of unrated) if (ages.has(t.imdb_id)) upd.run(ages.get(t.imdb_id), t.id); }
+      if (ages) { const upd = db.prepare("UPDATE titles SET age = ?, age_source = 'wikidata' WHERE id = ? AND age IS NULL"), at = db.prepare('UPDATE titles SET age_at = ? WHERE id = ?'); for (const t of unrated) { at.run(now(), t.id); if (ages.has(t.imdb_id)) upd.run(ages.get(t.imdb_id), t.id); } }
     }
     rebuildCollections();
   } finally { metaState.running = false; }
+  if (more) { more = false; await enrichPending(); }
 }
 
 onScanFinished(async (state) => { state.phase = 'metadata'; await enrichPending(); });
@@ -397,10 +466,9 @@ export default async function routes(app) {
     return { ok: true };
   });
   app.post('/api/admin/metadata/refresh', { preHandler: requireAdmin }, async (req) => {
-    enrichPending({ all: !!(req.body && req.body.all) });
+    enrichPending({ all: !!(req.body && req.body.all) }).catch((e) => console.error('[meta]', e.message));
     return { started: true };
   });
-  // Manual fix for a wrong or missing match: pin the IMDb id and refetch.
   // The admin's own judgement beats every source; null hands it back to the sources.
   app.put('/api/admin/titles/:id/age', { preHandler: requireAdmin }, async (req) => {
     const age = req.body?.age;
@@ -414,13 +482,97 @@ export default async function routes(app) {
     counts: db.prepare('SELECT age, COUNT(*) n FROM titles WHERE id IN (SELECT title_id FROM files) GROUP BY age ORDER BY age').all(),
   }));
 
-  app.post('/api/admin/titles/:id/match', { preHandler: requireAdmin }, async (req) => {
-    const t = db.prepare('SELECT * FROM titles WHERE id = ?').get(req.params.id);
+  // Titles this one could be: for a person to pick from.
+  app.get('/api/admin/titles/:id/candidates', { preHandler: requireAdmin }, async (req) => {
+    const t = db.prepare('SELECT * FROM titles WHERE id = ?').get(Number(req.params.id));
     if (!t) throw new HttpError(404, 'Titel niet gevonden.');
-    const imdb = String(req.body?.imdb || '').match(/tt\d{6,}/);
-    if (!imdb) throw new HttpError(400, 'Geef een IMDb-id (tt1234567) of IMDb-link.');
-    await enrichTitle({ ...t, imdb_id: imdb[0], tmdb_id: null });
-    rebuildCollections();
-    return { ok: true };
+    return { results: await candidates(t.kind, String(req.query.q || '').trim().slice(0, 100) || t.title, Number(req.query.year) || null) };
   });
+  // The same for a file that has no title yet.
+  app.get('/api/admin/library/search', { preHandler: requireAdmin }, async (req) => {
+    const kind = req.query.kind === 'show' ? 'show' : 'movie', term = String(req.query.q || '').trim().slice(0, 100);
+    if (term.length < 2) return { local: [], results: [] };
+    const like = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
+    return { local: db.prepare("SELECT id, title, year FROM titles WHERE kind = ? AND title LIKE ? ESCAPE '\\' AND id IN (SELECT title_id FROM files) ORDER BY title LIMIT 20").all(kind, like), results: await candidates(kind, term, Number(req.query.year) || null) };
+  });
+
+  // "This is that title": by IMDb or TMDB id, or by another title in the library. From then on neither
+  // the file name nor an .nfo changes it, and new files with the same name follow.
+  app.post('/api/admin/titles/:id/match', { preHandler: requireAdmin }, async (req) => {
+    const t = db.prepare('SELECT * FROM titles WHERE id = ?').get(Number(req.params.id)), b = req.body || {};
+    if (!t) throw new HttpError(404, 'Titel niet gevonden.');
+    const log = (what) => audit('library.match', { user: req.user, ip: req.ip, detail: `${t.title} → ${what}` });
+    if (b.titleId) {
+      const into = db.prepare('SELECT * FROM titles WHERE id = ? AND kind = ?').get(Number(b.titleId), t.kind);
+      if (!into || into.id === t.id) throw new HttpError(404, 'Kies een andere titel van dezelfde soort.');
+      mergeTitles(t.id, into.id); rebuildCollections(); log(into.title);
+      return { ok: true, titleId: into.id, pending: false };
+    }
+    const imdb = (String(b.imdb || '').match(/tt\d{6,}/) || [])[0] || null;
+    const link = String(b.tmdb || b.imdb || ''), tmdbId = Number((link.match(/themoviedb\.org\/(?:movie|tv)\/(\d+)/i) || link.match(/^\s*(\d{1,9})\s*$/) || [])[1]) || null;
+    if (!imdb && !tmdbId) throw new HttpError(400, 'Geef een IMDb-id (tt1234567), een TMDB-nummer of een link.');
+    if (!imdb && !settings.get('tmdb_key', '')) throw new HttpError(400, 'Koppelen op TMDB-nummer werkt alleen met een TMDB-sleutel. Gebruik de IMDb-link.');
+    const other = db.prepare('SELECT id FROM titles WHERE kind = ? AND id != ? AND ((? IS NOT NULL AND imdb_id = ?) OR (? IS NOT NULL AND tmdb_id = ?))').get(t.kind, t.id, imdb, imdb, tmdbId, tmdbId);
+    let id = t.id;
+    if (other) { mergeTitles(t.id, other.id); id = other.id; }
+    // Stored first, so the choice also holds when the source does not answer right now.
+    db.prepare('UPDATE titles SET imdb_id = COALESCE(?, CASE WHEN ? THEN imdb_id END), tmdb_id = COALESCE(?, CASE WHEN ? THEN tmdb_id END), match_pinned = 1, meta_at = NULL, meta_try_at = NULL WHERE id = ?').run(imdb, other ? 1 : 0, tmdbId, other ? 1 : 0, id);
+    log(imdb || `tmdb ${tmdbId}`);
+    const done = await enrichTitle(db.prepare('SELECT * FROM titles WHERE id = ?').get(id));
+    if (!done) db.prepare('UPDATE titles SET meta_try_at = NULL WHERE id = ?').run(id);   // somebody is waiting for this one
+    rebuildCollections();
+    const left = db.prepare('SELECT id FROM titles WHERE id = ?').get(id) || db.prepare('SELECT id FROM titles WHERE kind = ? AND imdb_id = ?').get(t.kind, imdb);
+    return { ok: true, titleId: left ? left.id : id, pending: !done, ...(!done && { message: 'De koppeling is bewaard, maar de bron is nu niet bereikbaar. De gegevens worden later opgehaald.' }) };
+  });
+
+  // Editing by hand. What is edited is locked, so the next lookup leaves it alone; `locked` sets the whole list.
+  app.get('/api/admin/titles/:id/metadata', { preHandler: requireAdmin }, async (req) => {
+    const t = db.prepare('SELECT * FROM titles WHERE id = ?').get(Number(req.params.id));
+    if (!t) throw new HttpError(404, 'Titel niet gevonden.');
+    return { id: t.id, kind: t.kind, imdbId: t.imdb_id, tmdbId: t.tmdb_id, source: t.meta_source, updatedAt: t.meta_at, pinned: !!t.match_pinned, locked: json(t.locked, []), fields: [...Object.keys(FIELDS), 'age'],
+      ...Object.fromEntries(Object.entries(FIELDS).filter(([f]) => !['poster', 'backdrop'].includes(f)).map(([f, c]) => [f, LISTS.has(f) ? json(t[c], []) : t[c]])),
+      files: db.prepare('SELECT id, path, pinned, missing_since FROM files WHERE title_id = ? AND peer_id IS NULL ORDER BY path LIMIT 500').all(t.id).map((f) => ({ id: f.id, path: f.path, pinned: !!f.pinned, available: !f.missing_since })) };
+  });
+  app.put('/api/admin/titles/:id/metadata', { preHandler: requireAdmin }, async (req) => {
+    const t = db.prepare('SELECT * FROM titles WHERE id = ?').get(Number(req.params.id)), b = req.body || {};
+    if (!t) throw new HttpError(404, 'Titel niet gevonden.');
+    const set = {}, bad = (what) => { throw new HttpError(400, `Ongeldige waarde voor ${what}.`); };
+    for (const f of ['title', 'overview', 'tagline', 'original_title', 'sort_title', 'studio']) if (b[f] !== undefined) { if (typeof b[f] !== 'string' || b[f].length > 5000) bad(f); set[f] = b[f].trim(); }
+    if (set.title === '') bad('title');
+    if (b.year !== undefined) { if (b.year !== null && (!Number.isInteger(b.year) || b.year < 1870 || b.year > 2200)) bad('year'); set.year = b.year; }
+    if (b.rating !== undefined) { if (b.rating !== null && !(b.rating >= 0 && b.rating <= 10)) bad('rating'); set.rating = b.rating; }
+    for (const f of ['genres', 'directors', 'tags']) if (b[f] !== undefined) { if (!Array.isArray(b[f]) || b[f].length > 50 || b[f].some((x) => typeof x !== 'string' || x.length > 100)) bad(f); set[f] = [...new Set(b[f].map((x) => x.trim()).filter(Boolean))]; }
+    let locked = new Set(json(t.locked, []));
+    if (b.locked !== undefined) { if (!Array.isArray(b.locked) || b.locked.some((f) => !(f in FIELDS) && f !== 'age')) bad('locked'); locked = new Set(b.locked); } else for (const f of Object.keys(set)) locked.add(f);
+    db.transaction(() => {
+      for (const [f, v] of Object.entries(set)) db.prepare(`UPDATE titles SET ${FIELDS[f]} = ? WHERE id = ?`).run(LISTS.has(f) ? JSON.stringify(v) : v, t.id);
+      db.prepare('UPDATE titles SET locked = ?, match_pinned = CASE WHEN ? THEN 0 ELSE match_pinned END WHERE id = ?').run(JSON.stringify([...locked]), b.pinned === false ? 1 : 0, t.id);
+    })();
+    if (set.title !== undefined || set.year !== undefined) rebuildCollections();
+    return { ok: true, locked: [...locked] };
+  });
+
+  // Where texts and pictures come from. TMDB's terms ask for this sentence to be shown.
+  app.get('/api/about', { preHandler: requireUser }, async () => ({ version: config.version, sources: [
+    { name: 'TMDB', url: 'https://www.themoviedb.org', used: !!settings.get('tmdb_key', ''), text: 'This product uses the TMDB API but is not endorsed or certified by TMDB.' },
+    { name: 'Cinemeta', url: 'https://www.strem.io', used: true, text: 'Titels, beschrijvingen en posters.' },
+    { name: 'Wikidata', url: 'https://www.wikidata.org', used: true, text: 'Filmreeksen en leeftijden (CC0).' },
+    { name: 'OpenSubtitles', url: 'https://www.opensubtitles.org', used: true, text: 'Ondertitels zoeken.' },
+  ] }));
+}
+
+/** Search results to choose from: TMDB when there is a key, otherwise Cinemeta. Throws when neither answers. */
+async function candidates(kind, term, year) {
+  const type = kind === 'show' ? 'tv' : 'movie';
+  let list = null;
+  if (settings.get('tmdb_key', '')) {
+    const res = await tmdbGet(`/search/${type}`, { query: term });
+    list = res && (res.results || []).map((m) => ({ tmdbId: m.id, imdbId: null, title: m.title || m.name, year: Number(String(m.release_date || m.first_air_date || '').slice(0, 4)) || null, overview: m.overview || '', poster: m.poster_path ? `${TMDB_IMG}/w185${m.poster_path}` : null }));
+  }
+  if (!list || !list.length) {
+    const res = await getJson(`${CINEMETA}/catalog/${kind === 'show' ? 'series' : 'movie'}/top/search=${encodeURIComponent(term)}.json`);
+    if (!res && !list) throw new HttpError(502, 'De filmdatabase is nu niet bereikbaar.');
+    list = (res?.metas || []).filter((m) => /^tt\d+$/.test(m.imdb_id || m.id || '')).map((m) => ({ tmdbId: null, imdbId: m.imdb_id || m.id, title: m.name, year: Number(String(m.releaseInfo || m.year || '').slice(0, 4)) || null, overview: m.description || '', poster: m.poster || null }));
+  }
+  return list.slice(0, 20).sort((a, b) => matchScore(term, year, b.title, b.year) - matchScore(term, year, a.title, a.year));
 }
