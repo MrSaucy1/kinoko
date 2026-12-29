@@ -225,6 +225,7 @@ export function startRecording(rec) {
 
 export function stopRecording(id) {
   const proc = running.get(id);
+  if (proc?.leaving) return true;   // asked already; a third signal would make ffmpeg drop the file
   if (!proc) {
     // Between two tries: keep what there is.
     const rec = rowOf(id);
@@ -232,7 +233,7 @@ export function stopRecording(id) {
     finalize(rec, { clean: true });
     return true;
   }
-  proc.stoppedByUs();
+  proc.leaving = true; proc.stoppedByUs();
   // Either signal lets ffmpeg close the file properly; it takes two to pull it out of a channel that sends nothing any more.
   try { proc.kill('SIGINT'); proc.kill('SIGTERM'); } catch { /* already gone */ }
   setTimeout(() => { if (running.get(id) === proc) { try { proc.kill('SIGKILL'); } catch { /* gone */ } } }, 15_000).unref();
@@ -243,6 +244,8 @@ export function stopRecording(id) {
 export function tick() {
   const t = now();
   const each = (rows, fn) => { for (const r of rows) { if (running.has(r.id) || merging.has(r.id)) continue; try { fn(r); } catch (e) { console.error('[opnames]', r.title, e.message); guarded('opnames', hold)(r, `Onverwachte fout: ${e.message}`); } } };
+  // ffmpeg counts what it received, not the time: on a channel that falls silent it would wait for the rest for ever.
+  for (const id of [...running.keys()]) { const r = rowOf(id); if (r && r.end_at + PAD_AFTER + 60 <= t) stopRecording(id); }
   const due = (r) => (waiting.get(r.id)?.at || 0) <= t;
   each(db.prepare("SELECT * FROM recordings WHERE status = 'scheduled' AND start_at - ? <= ?").all(PAD_BEFORE, t), (r) => {
     if (r.end_at <= t) fail(r, r.error || 'Gemist: de server stond uit of was bezet.');

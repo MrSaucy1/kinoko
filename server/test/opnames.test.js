@@ -99,6 +99,15 @@ test('a restart halfway: the recording goes on instead of being called finished'
   await until(() => rec(late).status === 'done', 'redden'); await idle();
 });
 
+test('a channel that falls silent without hanging up: the recording ends when the programme does', { skip }, async () => {
+  mode = 'open';
+  const id = schedule({ channelId: channel('Stil', url), title: 'Stilgevallen', start: now() - 5, end: now() + 600 });
+  tick(); await until(() => rec(id).path && fs.existsSync(rec(id).path) && fs.statSync(rec(id).path).size > 1000, 'deel');
+  ahead += 700; tick(); assert.equal(rec(id).status, 'recording', 'the extra minutes at the end still count');
+  ahead += 200; tick(); tick(); await until(() => rec(id).status === 'done', 'afronden');
+  assert.ok((await probe(rec(id).path)).duration > 8, 'what did arrive is kept'); await idle();
+});
+
 test('every broadcast is a title of its own, also with the same name and time', { skip }, async () => {
   mode = 'einde';
   const t = now(), ids = ['X1', 'X2'].map((n) => schedule({ channelId: channel(n, url), title: 'Dutch Nieuws 2024', start: t - 10, end: t + 2 }));
