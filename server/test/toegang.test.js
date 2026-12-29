@@ -22,10 +22,11 @@ const { default: activityRoutes } = await import('../src/activity.js');
 const { default: requestRoutes } = await import('../src/requests.js');
 const { default: musicRoutes } = await import('../src/musicapi.js');
 const { default: iptvRoutes } = await import('../src/iptv.js');
+const { default: remoteRoutes } = await import('../src/remote.js');
 const { ffmpegAvailable, run } = await import('../src/ffmpeg.js');
 const hasFfmpeg = !!(await ffmpegAvailable());
 
-const app = await makeApp(authRoutes, streamRoutes, subtitleRoutes, catalogRoutes, watchRoutes, metadataRoutes, federationRoutes, activityRoutes, requestRoutes, musicRoutes, iptvRoutes);
+const app = await makeApp(authRoutes, streamRoutes, subtitleRoutes, catalogRoutes, watchRoutes, metadataRoutes, federationRoutes, activityRoutes, requestRoutes, musicRoutes, iptvRoutes, remoteRoutes);
 await app.listen({ port: 0, host: '127.0.0.1' });
 const port = app.server.address().port;
 test.after(() => app.close());
@@ -260,6 +261,19 @@ test('WebSockets: only pages of this server, and codes cannot be tried without e
   let last; for (let i = 0; i < 25; i++) last = await app.inject({ url: `/api/watch/ZZZZ${i}`, remoteAddress: '203.0.113.9' });
   assert.equal(last.statusCode, 429);
   assert.equal((await app.inject({ url: `/api/watch/${code}`, remoteAddress: '203.0.113.10' })).statusCode, 200);
+});
+
+test('WebSockets behind a proxy on another port: open when it names the port, otherwise shut and told to the admin', async () => {
+  const f = mkFile({ title: 'Poort' }), code = (await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId })).json().code;
+  const knock = (headers, q = `token=${ann.token}`) => new Promise((resolve) => { const ws = new WebSocket(`ws://127.0.0.1:${port}/api/watch/${code}/ws?${q}`, { headers }); ws.on('message', () => { ws.close(); resolve('open'); }); ws.on('close', () => resolve('dicht')); });
+  const told = async () => (await call(app, admin, 'GET', '/api/admin/remote')).json().refusedPort, page = 'https://k.voorbeeld.invalid:8443', Host = 'k.voorbeeld.invalid';
+  assert.equal(await knock({ Origin: page, Host }, 'token=onzin'), 'dicht'); assert.equal(await told(), null, 'a stranger puts nothing in the admin pages');
+  for (const Origin of ['https://elders.invalid:8443', 'https://elders.invalid', 'null', `https://x.${Host}`]) { assert.equal(await knock({ Origin, Host, 'X-Forwarded-Port': '8443' }), 'dicht', Origin); assert.equal(await told(), null, Origin); }
+  assert.equal(await knock({ Origin: page, Host }), 'dicht');
+  const t = await told(); assert.deepEqual([t.origin, t.host], [page, Host]);
+  assert.equal(await knock({ Origin: page, Host, 'X-Forwarded-Port': '9000' }), 'dicht', 'another service on the same machine');
+  assert.equal(await knock({ Origin: page, Host, 'X-Forwarded-Port': '8443' }), 'open'); assert.equal(await told(), null, 'solved, so the message is gone');
+  assert.equal(await knock({ Origin: page, Host: `${Host}:8443` }), 'open');
 });
 
 test('sign-in: another account does not reset the counter, and an unknown name takes as long as a known one', async () => {

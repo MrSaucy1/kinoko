@@ -10,6 +10,7 @@ import { run, which } from './ffmpeg.js';
 import { requireAdmin } from './auth.js';
 import { audit } from './audit.js';
 import { publicUrl } from './federation.js';
+import { refusedPort } from './origin.js';
 
 export { which };
 const helperAvailable = () => fs.existsSync(config.helper);
@@ -53,7 +54,7 @@ async function cloudflaredStatus() {
 
 export default async function routes(app) {
   app.get('/api/admin/remote', { preHandler: requireAdmin }, async (req) => ({
-    mode: settings.get('remote_mode', 'lan'), publicUrl: publicUrl(), currentUrl: publicUrl(req), lan: lanUrls(),
+    mode: settings.get('remote_mode', 'lan'), publicUrl: publicUrl(), currentUrl: publicUrl(req), lan: lanUrls(), refusedPort: refusedPort(),
     helper: helperAvailable(), tailscale: await tailscaleStatus(), cloudflare: await cloudflaredStatus(),
   }));
 

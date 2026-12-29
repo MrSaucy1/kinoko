@@ -32,6 +32,7 @@ import watchRoutes from './watch.js';
 import federationRoutes, { syncAllPeers, publicUrl } from './federation.js';
 import iptvRoutes, { syncAllSources } from './iptv.js';
 import remoteRoutes, { lanUrls } from './remote.js';
+import { refusedPort } from './origin.js';
 import { detectHardware, ffmpegAvailable } from './ffmpeg.js';
 import { compressReply } from './compress.js';
 import { mediaCors } from './cors.js';
@@ -70,7 +71,7 @@ app.post('/api/setup', async (req) => {
 });
 
 app.get('/api/admin/settings', { preHandler: requireAdmin }, async (req) => ({
-  serverName: settings.get('server_name'), publicUrl: publicUrl(), currentUrl: publicUrl(req), lan: lanUrls(),
+  serverName: settings.get('server_name'), publicUrl: publicUrl(), currentUrl: publicUrl(req), lan: lanUrls(), refusedPort: refusedPort(),
   onboarded: settings.get('onboarded', false), scanHours: settings.get('scan_hours', 6), version: config.version,
   ffmpeg: await ffmpegAvailable(), fingerprint: settings.get('fingerprint', true), sessionIdleDays: settings.get('session_idle_days', 90), require2faAdmins: settings.get('require_2fa_admins', false) === true, watchGuests: settings.get('watch_guests', true) !== false,
   counts: {
