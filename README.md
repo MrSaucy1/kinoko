@@ -215,6 +215,7 @@ logboek van de service.
 
 ## Goed om te weten
 
+- Lopende opnames tellen mee voor de opslaglimiet. Een opname begint alleen met minstens 1 GB vrije schijfruimte en pauzeert onder 0,5 GB; wat er al is blijft bewaard.
 - Een apparaat dat 90 dagen niet is gebruikt, wordt vanzelf uitgelogd (aan te passen in Beheer → Overzicht). Onder Apparaten zie je waar je bent ingelogd en log je een apparaat uit.
 - Posters en afbeeldingen zijn zonder inloggen op te vragen; al het andere vraagt een account, een gast-token of een tijdelijke afspeellink.
 - Afspeel- en downloadlinks horen bij de sessie waarvoor ze zijn gemaakt. Ze stoppen meteen als je dat apparaat uitlogt, het account verdwijnt of de toegang tot de titel vervalt.

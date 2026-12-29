@@ -135,3 +135,49 @@ test('series rule: called off stays off, and a programme that moves is not recor
   assert.equal(rec(first.id).status, 'cancelled');
   assert.equal(await applyRules(async () => { throw new Error('gids weg'); }), 0);
 });
+
+test('what is being recorded counts for the limit: older recordings make way, then the recording itself waits', { skip }, async () => {
+  mode = 'open';
+  const before = db.prepare("SELECT id FROM recordings WHERE status = 'done'").all().map((r) => r.id); for (const id of before) await call(app, admin, 'DELETE', `/api/admin/dvr/${id}`); await idle();
+  const old = path.join(good, 'oud.mkv'); fs.writeFileSync(old, 'x');
+  const kept = Number(db.prepare("INSERT INTO recordings (channel_name, title, start_at, end_at, status, path, size, created_at) VALUES ('x', 'Oud', 1, 2, 'done', ?, 500, 1)").run(old).lastInsertRowid);
+  const id = schedule({ channelId: channel('Vol', url), title: 'Lang', start: now() - 5, end: now() + 3600 }), used = async () => (await call(app, admin, 'GET', '/api/admin/dvr')).json().used;
+  tick(); await until(() => rec(id).path && fs.existsSync(rec(id).path) && fs.statSync(rec(id).path).size > 1000, 'deel');
+  assert.ok(await used() > 1500, 'the running one is counted'); tick(); assert.ok(rec(kept));
+  // Two gigabytes that take up no room on the disk, as if it had been going for hours.
+  settings.set('dvr_limit_gb', 1); const big = (n) => { const f = path.join(good, '.opname', `${n}-0.mkv`); fs.writeFileSync(f, ''); fs.truncateSync(f, 2 * 1024 ** 3); return f; };
+  const hours = big(id); tick();
+  assert.equal(rec(kept), undefined, 'the oldest goes first'); assert.equal(fs.existsSync(old), false);
+  await until(() => /opslaglimiet/.test(rec(id).error), 'wachten'); assert.equal(rec(id).status, 'recording');
+  ahead += 30; tick(); assert.match(rec(id).error, /opslaglimiet van 1,0 GB/); assert.match(rec(id).path, /-1\.mkv$/, 'no new part while there is no room');
+  fs.unlinkSync(hours); ahead += 600; tick(); assert.match(rec(id).path, /-2\.mkv$/, 'goes on when there is room'); assert.equal(rec(id).error, '');
+  await until(() => fs.existsSync(rec(id).path) && fs.statSync(rec(id).path).size > 1000, 'tweede deel');
+  // Another one that fills everything does not cost the one that was just finished.
+  const other = Number(db.prepare("INSERT INTO recordings (title, start_at, end_at, status, path, created_at) VALUES ('Ander', 1, ?, 'recording', ?, 1)").run(now() + 999, path.join(good, '.opname', '0-1.mkv')).lastInsertRowid), more = big(other);
+  stopRecording(id); await until(() => rec(id)?.status !== 'recording', 'afronden'); assert.equal(rec(id)?.status, 'done'); assert.ok(fs.existsSync(rec(id).path), 'what was just recorded is not removed at once');
+  db.prepare('DELETE FROM recordings WHERE id = ?').run(other); fs.unlinkSync(more); settings.set('dvr_limit_gb', 50);
+  await idle();
+});
+
+test('a disk that is nearly full: nothing starts, what runs stops in time and is kept', { skip }, async () => {
+  mode = 'open'; const real = fs.statfsSync; let free = 700 * 1024 ** 2; fs.statfsSync = () => ({ blocks: 1e9, bsize: 1, bavail: free });
+  try {
+    const id = schedule({ channelId: channel('Schijf', url), title: 'Schijf vol', start: now() - 5, end: now() + 3600 });
+    tick(); assert.equal(rec(id).status, 'scheduled'); assert.match(rec(id).error, /schijfruimte.*700 MB/);
+    free = 5 * 1024 ** 3; ahead += 60; tick(); assert.equal(rec(id).status, 'recording');
+    await until(() => fs.existsSync(rec(id).path) && fs.statSync(rec(id).path).size > 1000, 'deel');
+    free = 700 * 1024 ** 2; tick(); await new Promise((r) => setTimeout(r, 300)); assert.equal(rec(id).error, '', 'less than it takes to begin is still enough to go on');
+    free = 300 * 1024 ** 2; tick(); await until(() => /schijfruimte.*300 MB/.test(rec(id).error), 'gestopt'); assert.equal(rec(id).status, 'recording');
+    // Told to stop while it was already stopping for lack of room: then it is over, and does not begin again later.
+    const two = schedule({ channelId: channel('Schijf 2', url), title: 'Toch niet', start: now() - 5, end: now() + 3600 }); free = 5 * 1024 ** 3; tick();
+    await until(() => rec(two).path && fs.existsSync(rec(two).path) && fs.statSync(rec(two).path).size > 1000, 'deel');
+    stopRecording(id); await until(() => rec(id).status === 'done', 'eerste af'); free = 300 * 1024 ** 2; tick(); stopRecording(two); await until(() => rec(two).status === 'done', 'gestopt door de beheerder');
+    const three = schedule({ channelId: channel('Schijf 3', url), title: 'Schijf vol', start: now() - 5, end: now() + 3600 }); free = 5 * 1024 ** 3; tick();
+    await until(() => rec(three).path && fs.existsSync(rec(three).path) && fs.statSync(rec(three).path).size > 1000, 'deel'); free = 300 * 1024 ** 2; tick(); await until(() => /schijfruimte/.test(rec(three).error), 'gestopt');
+    // No room until the programme is over: the part that is there is kept, without writing a second copy of it.
+    ahead += 3700; tick(); await until(() => rec(three).status === 'done', 'afronden');
+    assert.match(rec(three).error, /^Te weinig schijfruimte.*ontbreekt/); assert.ok(!/gaat verder/.test(rec(three).error)); assert.ok(fs.statSync(rec(three).path).size > 1000);
+    assert.deepEqual(fs.readdirSync(path.join(good, '.opname')).filter((n) => n.startsWith(`${three}-`)), []);
+    assert.equal((await call(app, admin, 'GET', '/api/admin/dvr')).json().free, free); await idle();
+  } finally { fs.statfsSync = real; }
+});
