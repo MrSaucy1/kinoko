@@ -16,25 +16,21 @@ class Track {
 
   const Track({required this.id, required this.title, required this.artist, required this.artistId, required this.album, required this.albumId, this.trackNo = 0, this.duration = 0, this.cover, this.explicit = false, this.gainTrack, this.gainAlbum, this.itemId});
 
-  factory Track.fromJson(Json j) {
-    final t = Track(
-      id: (j['id'] as num).toInt(),
-      title: (j['title'] ?? '').toString(),
-      artist: (j['artist'] ?? '').toString(),
-      artistId: (j['artistId'] as num?)?.toInt() ?? 0,
-      album: (j['album'] ?? '').toString(),
-      albumId: (j['albumId'] as num?)?.toInt() ?? 0,
-      trackNo: (j['trackNo'] as num?)?.toInt() ?? 0,
-      duration: numOf(j['duration']),
-      cover: j['cover'] as String?,
-      explicit: j['explicit'] == true,
-      gainTrack: ((j['gain'] as Json?)?['track'] as num?)?.toDouble(),
-      gainAlbum: ((j['gain'] as Json?)?['album'] as num?)?.toDouble(),
-      itemId: (j['itemId'] as num?)?.toInt(),
-    );
-    if (j.containsKey('liked')) Likes.instance.seed(t.id, j['liked'] == true);
-    return t;
-  }
+  factory Track.fromJson(Json j) => Track(
+        id: (j['id'] as num).toInt(),
+        title: (j['title'] ?? '').toString(),
+        artist: (j['artist'] ?? '').toString(),
+        artistId: (j['artistId'] as num?)?.toInt() ?? 0,
+        album: (j['album'] ?? '').toString(),
+        albumId: (j['albumId'] as num?)?.toInt() ?? 0,
+        trackNo: (j['trackNo'] as num?)?.toInt() ?? 0,
+        duration: numOf(j['duration']),
+        cover: j['cover'] as String?,
+        explicit: j['explicit'] == true,
+        gainTrack: ((j['gain'] as Json?)?['track'] as num?)?.toDouble(),
+        gainAlbum: ((j['gain'] as Json?)?['album'] as num?)?.toDouble(),
+        itemId: (j['itemId'] as num?)?.toInt(),
+      );
 
   Json toJson() => {'id': id, 'title': title, 'artist': artist, 'artistId': artistId, 'album': album, 'albumId': albumId, 'trackNo': trackNo, 'duration': duration, 'cover': cover, 'explicit': explicit, 'gain': {'track': gainTrack, 'album': gainAlbum}};
 
@@ -63,28 +59,74 @@ class Likes extends ChangeNotifier {
   Likes._();
   static final instance = Likes._();
   final _liked = <int>{};
+  final _sending = <int>{};
+  final _touched = <int, int>{};
+
+  /// Counts the user's own changes. An answer asked for before a change does not undo it.
+  int mark = 0;
+
+  /// Bumped after a change has reached the server.
+  final saved = ValueNotifier<int>(0);
 
   bool has(int id) => _liked.contains(id);
-  void seed(int id, bool liked) {
-    if (liked ? _liked.add(id) : _liked.remove(id)) Future.microtask(notifyListeners);
+
+  /// Takes over the hearts from a fresh server answer, wherever the tracks are in it.
+  void learn(Object? json, {int? since}) {
+    final from = since ?? mark;
+    var changed = false;
+    void walk(Object? v) {
+      if (v is List) {
+        v.forEach(walk);
+      } else if (v is Map) {
+        final id = v['id'], liked = v['liked'];
+        if (id is num && liked is bool) {
+          final i = id.toInt();
+          if (_sending.contains(i) || (_touched[i] ?? 0) > from) return;
+          if (liked ? _liked.add(i) : _liked.remove(i)) changed = true;
+        } else {
+          v.values.forEach(walk);
+        }
+      }
+    }
+
+    walk(json);
+    if (changed) notifyListeners();
   }
 
-  Future<bool> toggle(int id) async {
-    final now = !_liked.contains(id);
-    now ? _liked.add(id) : _liked.remove(id);
+  void _set(int id, bool liked) {
+    liked ? _liked.add(id) : _liked.remove(id);
+    _touched[id] = ++mark;
     notifyListeners();
+  }
+
+  /// Quick taps are sent one after the other, so the last one always wins.
+  Future<bool> toggle(int id) async {
+    final before = _liked.contains(id);
+    _set(id, !before);
+    if (!_sending.add(id)) return !before;
+    final session = api.token;
+    var onServer = before;
     try {
-      if (now) {
-        await api.put('/api/music/likes/$id');
-      } else {
-        await api.delete('/api/music/likes/$id');
+      while (session == api.token && _liked.contains(id) != onServer) {
+        final want = _liked.contains(id);
+        want ? await api.put('/api/music/likes/$id') : await api.delete('/api/music/likes/$id');
+        onServer = want;
       }
+      if (onServer != before) saved.value++;
     } catch (_) {
-      now ? _liked.remove(id) : _liked.add(id);
-      notifyListeners();
+      if (session == api.token) _set(id, onServer);
       rethrow;
+    } finally {
+      _sending.remove(id);
     }
-    return now;
+    return onServer;
+  }
+
+  /// Another account: its hearts are not ours.
+  void clear() {
+    _liked.clear();
+    _touched.clear();
+    notifyListeners();
   }
 }
 

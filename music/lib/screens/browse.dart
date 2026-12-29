@@ -1,10 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:kinoko_core/api.dart';
 import 'package:kinoko_core/theme.dart';
 import 'package:kinoko_core/widgets.dart';
 
+import '../data/account.dart';
+import '../data/downloads.dart';
+import '../data/library.dart';
 import '../data/models.dart';
 import '../player/handler.dart';
 import '../widgets/common.dart';
@@ -22,12 +26,31 @@ class Shell extends StatefulWidget {
 }
 
 class _ShellState extends State<Shell> {
-  int _tab = 0;
+  /// The one place that knows which tab is open; bar and page both follow it.
+  final _tab = ValueNotifier<int>(0);
   static const _pages = [HomeScreen(), SearchScreen(), LibraryScreen()];
+
+  @override
+  void dispose() {
+    _tab.dispose();
+    super.dispose();
+  }
 
   void _go(int i) {
     shellNavigator.currentState?.popUntil((r) => r.isFirst);
-    setState(() => _tab = i);
+    _tab.value = i;
+  }
+
+  /// Back: first the page on top, then to Home, then out of the app (the music plays on).
+  void _back() {
+    final nav = shellNavigator.currentState;
+    if (nav != null && nav.canPop()) {
+      nav.maybePop();
+    } else if (_tab.value != 0) {
+      _tab.value = 0;
+    } else {
+      SystemNavigator.pop();
+    }
   }
 
   @override
@@ -35,58 +58,41 @@ class _ShellState extends State<Shell> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        final nav = shellNavigator.currentState;
-        if (nav != null && nav.canPop()) {
-          nav.pop();
-        } else if (_tab != 0) {
-          setState(() => _tab = 0);
-        }
+        if (!didPop) _back();
       },
       child: Scaffold(
         body: Column(children: [
           Expanded(
             child: Navigator(
               key: shellNavigator,
-              onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => _TabHost(tab: () => _tab, pages: _pages, listen: _tabs)),
+              onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => ValueListenableBuilder<int>(valueListenable: _tab, builder: (_, i, __) => IndexedStack(index: i, children: _pages))),
             ),
           ),
           const MiniPlayer(),
         ]),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: _tab,
-          backgroundColor: K.bg2,
-          indicatorColor: K.violet.withValues(alpha: 0.35),
-          onDestinationSelected: (i) {
-            _go(i);
-            _tabs.value = i;
-          },
-          destinations: const [
-            NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'Home'),
-            NavigationDestination(icon: Icon(Icons.search_rounded), label: 'Zoeken'),
-            NavigationDestination(icon: Icon(Icons.library_music_outlined), selectedIcon: Icon(Icons.library_music_rounded), label: 'Bibliotheek'),
-          ],
+        bottomNavigationBar: ValueListenableBuilder<int>(
+          valueListenable: _tab,
+          builder: (_, i, __) => NavigationBar(
+            selectedIndex: i,
+            backgroundColor: K.bg2,
+            indicatorColor: K.violet.withValues(alpha: 0.35),
+            onDestinationSelected: _go,
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_rounded), label: 'Home'),
+              NavigationDestination(icon: Icon(Icons.search_rounded), label: 'Zoeken'),
+              NavigationDestination(icon: Icon(Icons.library_music_outlined), selectedIcon: Icon(Icons.library_music_rounded), label: 'Bibliotheek'),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-final _tabs = ValueNotifier<int>(0);
-
-class _TabHost extends StatelessWidget {
-  final int Function() tab;
-  final List<Widget> pages;
-  final ValueNotifier<int> listen;
-  const _TabHost({required this.tab, required this.pages, required this.listen});
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<int>(valueListenable: listen, builder: (_, i, __) => IndexedStack(index: i, children: pages));
-}
-
 Widget _sectionTitle(String text) => Padding(padding: const EdgeInsets.fromLTRB(16, 22, 16, 10), child: Text(text, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)));
 
-Widget _shelf(List<Widget> cards) => SizedBox(
-      height: 198,
+Widget _shelf(BuildContext context, List<Widget> cards) => SizedBox(
+      height: cardHeight(context, 140) + 2,
       child: ListView.separated(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), itemCount: cards.length, separatorBuilder: (_, __) => const SizedBox(width: 14), itemBuilder: (_, i) => cards[i]),
     );
 
@@ -98,10 +104,42 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  late Future<Json> _future = api.get('/api/music/home');
+  late Future<Json> _future = musicGet('/api/music/home');
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _watch();
+    Net.changed.addListener(_onNetwork);
+  }
+
+  @override
+  void dispose() {
+    Net.changed.removeListener(_onNetwork);
+    super.dispose();
+  }
+
+  /// Opened without a connection: loads by itself once there is one.
+  void _onNetwork() {
+    if (_failed && mounted) _reload();
+  }
+
+  void _watch() {
+    final f = _future;
+    _failed = false;
+    f.then((_) {}, onError: (Object _) {
+      if (f == _future && mounted) setState(() => _failed = true);
+    });
+  }
+
   Future<void> _reload() async {
-    setState(() => _future = api.get('/api/music/home'));
-    await _future.catchError((_) => <String, dynamic>{});
+    final f = musicGet('/api/music/home');
+    setState(() {
+      _future = f;
+    });
+    _watch();
+    await f.catchError((_) => <String, dynamic>{});
   }
 
   String get _greeting {
@@ -113,7 +151,22 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return SafeArea(
       bottom: false,
-      child: Loader<Json>(
+      child: Column(children: [
+        // What is on the device plays without the server too.
+        if (_failed)
+          ListenableBuilder(
+            listenable: MusicDownloads.instance,
+            builder: (context, _) => MusicDownloads.instance.count == 0
+                ? const SizedBox.shrink()
+                : ListTile(
+                    leading: const Icon(Icons.download_done_rounded, color: K.orchid),
+                    title: const Text('Je downloads werken wel', style: TextStyle(fontWeight: FontWeight.w700)),
+                    trailing: const Icon(Icons.chevron_right_rounded, color: K.faint),
+                    onTap: () => openPage(context, Scaffold(appBar: AppBar(title: const Text('Downloads', style: TextStyle(fontWeight: FontWeight.w800))), body: const DownloadsTab())),
+                  ),
+          ),
+        Expanded(
+          child: Loader<Json>(
         future: _future,
         onRetry: _reload,
         builder: (context, d) {
@@ -157,12 +210,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     return [for (var i = 0; i < list.length && i < 6; i++) TrackTile(list[i], list, i)];
                   }()
                 else
-                  _shelf([for (final x in listOf(r['items'])) r['kind'] == 'albums' ? albumCard(context, x) : r['kind'] == 'playlists' ? playlistCard(context, x) : artistCard(context, x)]),
+                  _shelf(context, [for (final x in listOf(r['items'])) r['kind'] == 'albums' ? albumCard(context, x) : r['kind'] == 'playlists' ? playlistCard(context, x) : artistCard(context, x)]),
               ],
             ]),
           );
         },
-      ),
+          ),
+        ),
+      ]),
     );
   }
 }
@@ -178,6 +233,7 @@ class _SearchScreenState extends State<SearchScreen> {
   final _q = TextEditingController();
   Timer? _debounce;
   Json? _result;
+  List<Track> _tracks = const [];
   String? _error;
   bool _busy = false;
   int _seq = 0;
@@ -185,6 +241,7 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _q.dispose();
     super.dispose();
   }
 
@@ -195,14 +252,22 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _search() async {
     final term = _q.text.trim();
-    if (term.length < 2) return setState(() => _result = null);
+    // Also for a term that is too short: an answer still on its way is no longer wanted.
     final seq = ++_seq;
+    if (term.length < 2) {
+      return setState(() {
+        _result = null;
+        _error = null;
+        _busy = false;
+      });
+    }
     setState(() => _busy = true);
     try {
-      final r = await api.get('/api/music/search?q=${Uri.encodeQueryComponent(term)}');
+      final r = await musicGet('/api/music/search?q=${Uri.encodeQueryComponent(term)}');
       if (mounted && seq == _seq) {
         setState(() {
           _result = r;
+          _tracks = tracksOf(r['tracks']);
           _error = null;
         });
       }
@@ -215,7 +280,7 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final r = _result;
-    final tracks = tracksOf(r?['tracks']);
+    final tracks = _tracks;
     final nothing = r != null && tracks.isEmpty && listOf(r['artists']).isEmpty && listOf(r['albums']).isEmpty && listOf(r['playlists']).isEmpty;
     return SafeArea(
       bottom: false,
@@ -238,10 +303,10 @@ class _SearchScreenState extends State<SearchScreen> {
                   : nothing
                       ? const Center(child: Text('Niets gevonden.', style: TextStyle(color: K.muted)))
                       : ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-                          if (listOf(r['artists']).isNotEmpty) ...[_sectionTitle('Artiesten'), _shelf([for (final a in listOf(r['artists'])) artistCard(context, a)])],
+                          if (listOf(r['artists']).isNotEmpty) ...[_sectionTitle('Artiesten'), _shelf(context, [for (final a in listOf(r['artists'])) artistCard(context, a)])],
                           if (tracks.isNotEmpty) ...[_sectionTitle('Nummers'), for (var i = 0; i < tracks.length; i++) TrackTile(tracks[i], tracks, i)],
-                          if (listOf(r['albums']).isNotEmpty) ...[_sectionTitle('Albums'), _shelf([for (final a in listOf(r['albums'])) albumCard(context, a)])],
-                          if (listOf(r['playlists']).isNotEmpty) ...[_sectionTitle('Playlists'), _shelf([for (final p in listOf(r['playlists'])) playlistCard(context, p)])],
+                          if (listOf(r['albums']).isNotEmpty) ...[_sectionTitle('Albums'), _shelf(context, [for (final a in listOf(r['albums'])) albumCard(context, a)])],
+                          if (listOf(r['playlists']).isNotEmpty) ...[_sectionTitle('Playlists'), _shelf(context, [for (final p in listOf(r['playlists'])) playlistCard(context, p)])],
                         ]),
         ),
       ]),
@@ -251,18 +316,23 @@ class _SearchScreenState extends State<SearchScreen> {
 
 // ---------------------------------------------------------------------------
 /// A list or grid that fetches the next page as you near its end.
-class Paged extends StatefulWidget {
+class Paged<T> extends StatefulWidget {
   final String path;
   final int pageSize;
+
+  /// Cards in columns instead of rows below each other.
   final bool grid;
-  final Widget Function(BuildContext, Json, List<Json> all, int index) item;
-  const Paged({super.key, required this.path, required this.item, this.pageSize = 60, this.grid = false});
+
+  /// Turns an item into what [item] shows; once per item, not at every redraw.
+  final T Function(Json) parse;
+  final Widget Function(BuildContext, T, List<T> all, int index, double width) item;
+  const Paged({super.key, required this.path, required this.parse, required this.item, this.pageSize = 60, this.grid = false});
   @override
-  State<Paged> createState() => _PagedState();
+  State<Paged<T>> createState() => _PagedState<T>();
 }
 
-class _PagedState extends State<Paged> {
-  final _items = <Json>[];
+class _PagedState<T> extends State<Paged<T>> {
+  final _items = <T>[];
   final _scroll = ScrollController();
   bool _busy = false, _done = false;
   String? _error;
@@ -271,10 +341,12 @@ class _PagedState extends State<Paged> {
   void initState() {
     super.initState();
     _scroll.addListener(() {
-      if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 900) _more();
+      if (_nearEnd) _more();
     });
     _more();
   }
+
+  bool get _nearEnd => _scroll.hasClients && _scroll.position.pixels > _scroll.position.maxScrollExtent - 900;
 
   @override
   void dispose() {
@@ -285,40 +357,67 @@ class _PagedState extends State<Paged> {
   Future<void> _more() async {
     if (_busy || _done) return;
     _busy = true;
+    if (_error != null) setState(() => _error = null);
     try {
       final sep = widget.path.contains('?') ? '&' : '?';
-      final d = await api.get('${widget.path}${sep}limit=${widget.pageSize}&offset=${_items.length}');
+      final d = await musicGet('${widget.path}${sep}limit=${widget.pageSize}&offset=${_items.length}');
       final page = listOf(d['items']);
       if (!mounted) return;
       setState(() {
-        _items.addAll(page);
+        _items.addAll(page.map(widget.parse));
         _done = page.isEmpty || _items.length >= ((d['total'] as num?)?.toInt() ?? 1 << 30);
-        _error = null;
       });
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     }
     _busy = false;
+    // On a big screen one page may not fill it, and then there is nothing to scroll.
+    if (mounted && !_done && _error == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _nearEnd) _more();
+      });
+    }
   }
+
+  Widget _retry() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: K.muted)), const SizedBox(height: 12), KButton('Opnieuw', onTap: _more)]),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
     if (_items.isEmpty) {
-      if (_error != null) return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Text(_error!, style: const TextStyle(color: K.muted)), const SizedBox(height: 12), KButton('Opnieuw', onTap: _more)]));
+      if (_error != null) return _retry();
       return Center(child: _done ? const Text('Nog niets te zien.', style: TextStyle(color: K.muted)) : const CircularProgressIndicator(color: K.orchid));
     }
-    if (widget.grid) {
-      return GridView.builder(
-        controller: _scroll,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 180, mainAxisExtent: 216, crossAxisSpacing: 14, mainAxisSpacing: 14),
-        itemCount: _items.length,
-        itemBuilder: (c, i) => LayoutBuilder(builder: (c, box) => widget.item(c, {..._items[i], '_w': box.maxWidth}, _items, i)),
-      );
-    }
-    return ListView.builder(controller: _scroll, padding: const EdgeInsets.only(bottom: 24), itemCount: _items.length, itemBuilder: (c, i) => widget.item(c, _items[i], _items, i));
+    return LayoutBuilder(builder: (context, box) {
+      final columns = ((box.maxWidth - 32 + 14) / (180 + 14)).ceil();
+      final width = (box.maxWidth - 32 - 14 * (columns - 1)) / columns;
+      return CustomScrollView(controller: _scroll, slivers: [
+        if (widget.grid)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            sliver: SliverGrid.builder(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: columns, mainAxisExtent: cardHeight(context, width) + 2, crossAxisSpacing: 14, mainAxisSpacing: 14),
+              itemCount: _items.length,
+              itemBuilder: (c, i) => widget.item(c, _items[i], _items, i, width),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.only(bottom: 24),
+            sliver: SliverList.builder(itemCount: _items.length, itemBuilder: (c, i) => widget.item(c, _items[i], _items, i, box.maxWidth)),
+          ),
+        if (_error != null) SliverToBoxAdapter(child: _retry()),
+      ]);
+    });
   }
 }
+
+/// A page with something on top and a long list of songs below it, of which only the visible rows are built.
+Widget _trackPage(Widget header, int count, IndexedWidgetBuilder row) => ListView.builder(padding: const EdgeInsets.only(bottom: 24), itemCount: count + 1, itemBuilder: (c, i) => i == 0 ? header : row(c, i - 1));
 
 class LibraryScreen extends StatelessWidget {
   const LibraryScreen({super.key});
@@ -334,8 +433,8 @@ class LibraryScreen extends StatelessWidget {
           Expanded(
             child: TabBarView(children: [
               const _Playlists(),
-              Paged(path: '/api/music/albums?sort=artist', grid: true, item: (c, a, _, __) => albumCard(c, a, width: numOf(a['_w']))),
-              Paged(path: '/api/music/artists', grid: true, item: (c, a, _, __) => artistCard(c, a, width: numOf(a['_w']))),
+              Paged<Json>(path: '/api/music/albums?sort=artist', grid: true, parse: (j) => j, item: (c, a, _, __, w) => albumCard(c, a, width: w)),
+              Paged<Json>(path: '/api/music/artists', grid: true, parse: (j) => j, item: (c, a, _, __, w) => artistCard(c, a, width: w)),
               const _TrackList('/api/music/likes'),
               const DownloadsTab(),
             ]),
@@ -350,7 +449,7 @@ class _TrackList extends StatelessWidget {
   final String path;
   const _TrackList(this.path);
   @override
-  Widget build(BuildContext context) => Paged(path: path, pageSize: 100, item: (c, t, all, i) => TrackTile(Track.fromJson(t), tracksOf(all), i));
+  Widget build(BuildContext context) => Paged<Track>(path: path, pageSize: 100, parse: Track.fromJson, item: (c, t, all, i, _) => TrackTile(t, all, i));
 }
 
 class LikesScreen extends StatelessWidget {
@@ -366,8 +465,13 @@ class _Playlists extends StatefulWidget {
 }
 
 class _PlaylistsState extends State<_Playlists> {
-  late Future<Json> _future = api.get('/api/music/playlists');
-  void _reload() => setState(() => _future = api.get('/api/music/playlists'));
+  late Future<Json> _future = musicGet('/api/music/playlists');
+  void _reload() {
+    if (!mounted) return;
+    setState(() {
+      _future = musicGet('/api/music/playlists');
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -417,11 +521,10 @@ Widget _header(BuildContext context, {required String? cover, required String ki
       const SizedBox(height: 4),
       Text(sub, textAlign: TextAlign.center, style: const TextStyle(color: K.muted, fontSize: 13)),
       const SizedBox(height: 14),
-      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        KButton('Afspelen', icon: Icons.play_arrow_rounded, primary: true, onTap: tracks.isEmpty ? null : () => attempt(context, () => audio.playTracks(tracks))),
-        const SizedBox(width: 10),
-        KButton('Shuffle', icon: Icons.shuffle_rounded, onTap: tracks.isEmpty ? null : () => attempt(context, () => audio.playTracks(List.of(tracks)..shuffle()))),
-        ...actions,
+      Wrap(alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center, spacing: 10, runSpacing: 6, children: [
+        KButton('Afspelen', icon: Icons.play_arrow_rounded, primary: true, onTap: tracks.isEmpty ? null : () => attempt(context, () => audio.playTracks(tracks, shuffle: false))),
+        KButton('Shuffle', icon: Icons.shuffle_rounded, onTap: tracks.isEmpty ? null : () => attempt(context, () => audio.playTracks(tracks, shuffle: true))),
+        if (actions.isNotEmpty) Row(mainAxisSize: MainAxisSize.min, children: actions),
       ]),
     ]),
   );
@@ -435,23 +538,26 @@ class AlbumScreen extends StatefulWidget {
 }
 
 class _AlbumScreenState extends State<AlbumScreen> {
-  late Future<Json> _future = api.get('/api/music/albums/${widget.id}');
+  late Future<Json> _future = musicGet('/api/music/albums/${widget.id}');
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(),
       body: Loader<Json>(
         future: _future,
-        onRetry: () => setState(() => _future = api.get('/api/music/albums/${widget.id}')),
+        onRetry: () => setState(() {
+          _future = musicGet('/api/music/albums/${widget.id}');
+        }),
         builder: (context, a) {
           final tracks = tracksOf(a['items']);
-          return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+          return _trackPage(
             _header(context, cover: a['cover'] as String?, kind: 'Album', title: a['title'].toString(), sub: [a['artist'], a['year'], '${tracks.length} nummers', fmtLong(numOf(a['duration']))].where((x) => x != null).join(' · '), tracks: tracks, actions: [
               IconButton(tooltip: 'Aan playlist toevoegen', icon: const Icon(Icons.playlist_add_rounded), onPressed: () => addToPlaylist(context, tracks)),
               for (final extra in collectionExtras) extra(context, 'album', widget.id, tracks),
             ]),
-            for (var i = 0; i < tracks.length; i++) TrackTile(tracks[i], tracks, i, numbered: true),
-          ]);
+            tracks.length,
+            (_, i) => TrackTile(tracks[i], tracks, i, numbered: true),
+          );
         },
       ),
     );
@@ -469,14 +575,16 @@ class ArtistScreen extends StatefulWidget {
 }
 
 class _ArtistScreenState extends State<ArtistScreen> {
-  late Future<Json> _future = api.get('/api/music/artists/${widget.id}');
+  late Future<Json> _future = musicGet('/api/music/artists/${widget.id}');
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(),
       body: Loader<Json>(
         future: _future,
-        onRetry: () => setState(() => _future = api.get('/api/music/artists/${widget.id}')),
+        onRetry: () => setState(() {
+          _future = musicGet('/api/music/artists/${widget.id}');
+        }),
         builder: (context, a) {
           final top = tracksOf(a['topTracks']);
           final bio = (a['bio'] ?? '').toString();
@@ -484,7 +592,7 @@ class _ArtistScreenState extends State<ArtistScreen> {
             _header(context, cover: a['image'] as String?, kind: 'Artiest', title: a['name'].toString(), sub: bio.isEmpty ? '${listOf(a['albums']).length} albums' : bio, tracks: top, round: true, fallback: Icons.person_rounded, actions: [for (final extra in collectionExtras) extra(context, 'artist', widget.id, top)]),
             if (top.isNotEmpty) ...[_sectionTitle('Populair'), for (var i = 0; i < top.length && i < 5; i++) TrackTile(top[i], top, i)],
             _sectionTitle('Albums'),
-            _shelf([for (final al in listOf(a['albums'])) albumCard(context, al)]),
+            _shelf(context, [for (final al in listOf(a['albums'])) albumCard(context, al)]),
           ]);
         },
       ),
@@ -513,7 +621,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
 
   Future<void> _load() async {
     try {
-      final p = await api.get('/api/music/playlists/${widget.id}');
+      final p = await musicGet('/api/music/playlists/${widget.id}');
       if (mounted) {
         setState(() {
           _p = p;
@@ -589,7 +697,7 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
   Widget build(BuildContext context) {
     final p = _p;
     if (p == null) {
-      return Scaffold(appBar: AppBar(), body: Center(child: _error != null ? Text(_error!, style: const TextStyle(color: K.muted)) : const CircularProgressIndicator(color: K.orchid)));
+      return Scaffold(appBar: AppBar(), body: Center(child: _error != null ? Column(mainAxisSize: MainAxisSize.min, children: [Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: K.muted)), const SizedBox(height: 12), KButton('Opnieuw', onTap: _load)]) : const CircularProgressIndicator(color: K.orchid)));
     }
     final mine = p['mine'] == true, canEdit = p['canEdit'] == true;
     final header = _header(context,
@@ -613,8 +721,10 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
               await attempt(context, () async => api.put('/api/music/playlists/${widget.id}', {'name': name}));
               _load();
             } else {
-              await attempt(context, () async => api.delete('/api/music/playlists/${widget.id}'));
-              if (context.mounted) Navigator.pop(context);
+              final sure = await confirm(context, mine ? 'Playlist verwijderen?' : 'Playlist verlaten?', mine ? '"${p['name']}" is dan weg, ook voor wie hem met je deelt.' : 'Je ziet "${p['name']}" dan niet meer.', mine ? 'Verwijderen' : 'Verlaten');
+              if (!sure || !context.mounted) return;
+              final gone = await attempt(context, () async => api.delete('/api/music/playlists/${widget.id}'));
+              if (gone && context.mounted) Navigator.pop(context);
             }
           },
           itemBuilder: (_) => [if (mine) const PopupMenuItem(value: 'rename', child: Text('Hernoemen')), PopupMenuItem(value: 'delete', child: Text(mine ? 'Verwijderen' : 'Verlaten'))],
@@ -642,11 +752,17 @@ class _PlaylistScreenState extends State<PlaylistScreen> {
                 );
               },
             )
-          : ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+          : _trackPage(
+              Column(children: [
               header,
               if (_tracks.isEmpty) const Padding(padding: EdgeInsets.all(30), child: Text('Deze playlist is nog leeg.\nHoud een nummer ingedrukt en kies "Aan playlist toevoegen".', textAlign: TextAlign.center, style: TextStyle(color: K.muted))),
-              for (var i = 0; i < _tracks.length; i++) TrackTile(_tracks[i], _tracks, i, onRemove: canEdit ? () => _remove(_tracks[i]) : null),
-            ]),
+              ]),
+              _tracks.length,
+              (_, i) {
+                final t = _tracks[i];
+                return TrackTile(t, _tracks, i, onRemove: canEdit ? () => _remove(t) : null);
+              },
+            ),
     );
   }
 }
@@ -670,11 +786,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         for (final section in settingsExtras) section(context, () => setState(() {})),
         const SizedBox(height: 18),
         KButton('Uitloggen', icon: Icons.logout_rounded, expand: true, onTap: () async {
+          Account.instance.leaving = true;
           await audio.clear();
           await api.logout();
         }),
         const SizedBox(height: 10),
         KButton('Andere server', icon: Icons.dns_rounded, expand: true, onTap: () async {
+          Account.instance.leaving = true;
           await audio.clear();
           await api.logout(forgetServer: true);
         }),

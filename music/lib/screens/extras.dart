@@ -9,6 +9,7 @@ import 'package:kinoko_core/theme.dart';
 import 'package:kinoko_core/widgets.dart';
 
 import '../data/downloads.dart';
+import '../data/library.dart';
 import '../data/models.dart';
 import '../player/handler.dart';
 import '../widgets/common.dart';
@@ -19,9 +20,9 @@ import 'player.dart';
 /// Hooks the features of this file into the player, the album/playlist pages and the settings.
 void registerExtras() {
   playerExtras
-    ..add((context, t) => TextButton.icon(onPressed: () => Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(builder: (_) => LyricsScreen(t))), icon: const Icon(Icons.lyrics_outlined, color: K.lilac), label: const Text('Tekst', style: TextStyle(color: K.lilac))))
-    ..add((context, t) => TextButton.icon(onPressed: () => showDevices(context), icon: const Icon(Icons.speaker_group_outlined, color: K.lilac), label: const Text('Apparaten', style: TextStyle(color: K.lilac))));
-  playerExtras.add((context, t) => IconButton(tooltip: 'Afspelen op…', icon: const Icon(Icons.cast_rounded, color: K.lilac), onPressed: () => showCastSheet(context, {'trackId': t.id, 'position': audio.position.inMilliseconds / 1000}, onStarted: audio.pause)));
+    ..add((context, t, compact) => playerAction(Icons.lyrics_outlined, 'Tekst', () => Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(builder: (_) => const LyricsScreen())), compact))
+    ..add((context, t, compact) => playerAction(Icons.speaker_group_outlined, 'Apparaten', () => showDevices(context), compact))
+    ..add((context, t, _) => IconButton(tooltip: 'Afspelen op…', icon: const Icon(Icons.cast_rounded, color: K.lilac), onPressed: () => showCastSheet(context, {'trackId': t.id, 'position': audio.position.inMilliseconds / 1000}, onStarted: audio.pause)));
   collectionExtras
     ..add((context, kind, id, tracks) => kind == 'artist' ? const SizedBox.shrink() : _DownloadButton(kind, id, tracks))
     ..add((context, kind, id, tracks) => kind == 'playlist'
@@ -33,34 +34,50 @@ void registerExtras() {
 // ---------------------------------------------------------------------------
 // Lyrics
 // ---------------------------------------------------------------------------
+/// The words of what plays now; moves on with the music.
 class LyricsScreen extends StatefulWidget {
-  final Track track;
-  const LyricsScreen(this.track, {super.key});
+  const LyricsScreen({super.key});
   @override
   State<LyricsScreen> createState() => _LyricsScreenState();
 }
 
 class _LyricsScreenState extends State<LyricsScreen> {
-  late Future<Json> _future = api.get('/api/music/tracks/${widget.track.id}/lyrics');
+  Track? _track = audio.current;
+  late Future<Json> _future = _fetch();
   final _keys = <int, GlobalKey>{};
-  StreamSubscription<Duration>? _sub;
+  final _subs = <StreamSubscription<Object?>>[];
   List<Json> _lines = [];
   int _at = -1;
+
+  Future<Json> _fetch() async => _track == null ? {} : musicGet('/api/music/tracks/${_track!.id}/lyrics');
 
   @override
   void initState() {
     super.initState();
-    _sub = audio.positionStream.listen(_onPosition);
+    _subs.add(audio.positionStream.listen(_onPosition));
+    _subs.add(audio.mediaItem.listen((_) {
+      final now = audio.current;
+      if (now == null || now.id == _track?.id || !mounted) return;
+      setState(() {
+        _track = now;
+        _lines = [];
+        _keys.clear();
+        _at = -1;
+        _future = _fetch();
+      });
+    }));
   }
 
   @override
   void dispose() {
-    _sub?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
     super.dispose();
   }
 
   void _onPosition(Duration p) {
-    if (_lines.isEmpty || audio.current?.id != widget.track.id) return;
+    if (_lines.isEmpty || !mounted) return;
     final s = p.inMilliseconds / 1000 + 0.2;
     var i = -1;
     for (var k = 0; k < _lines.length && numOf(_lines[k]['t']) <= s; k++) {
@@ -76,10 +93,13 @@ class _LyricsScreenState extends State<LyricsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800))),
+      appBar: AppBar(title: Text(_track?.title ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800))),
       body: Loader<Json>(
+        key: ValueKey(_track?.id), // no old words under a new title while loading
         future: _future,
-        onRetry: () => setState(() => _future = api.get('/api/music/tracks/${widget.track.id}/lyrics')),
+        onRetry: () => setState(() {
+          _future = _fetch();
+        }),
         builder: (context, d) {
           _lines = listOf(d['lines']);
           final plain = (d['plain'] ?? '').toString();
@@ -172,14 +192,17 @@ class _DevicesState extends State<_Devices> {
     }
   }
 
-  Future<void> _send(Json d, Json body) => attempt(context, () async => api.post('/api/music/devices/${d['id']}/command', body));
+  Future<bool> _send(Json d, Json body) => attempt(context, () async => api.post('/api/music/devices/${d['id']}/command', body));
 
   /// Moves what plays here to the other device and pauses here.
   Future<void> _moveTo(Json d) async {
-    final tracks = audio.tracks;
+    final all = audio.tracks, at = audio.currentIndex ?? 0;
+    // The server passes on 2000 songs at most.
+    final from = all.length <= 2000 ? 0 : (at - 200).clamp(0, all.length - 2000), tracks = all.skip(from).take(2000).toList();
     if (tracks.isEmpty) return showMessage(context, 'Er speelt hier niets om over te zetten.');
-    await _send(d, {'cmd': 'load', 'trackIds': [for (final t in tracks) t.id], 'index': audio.currentIndex ?? 0, 'position': audio.position.inMilliseconds / 1000, 'play': true});
-    await audio.pause();
+    final sent = await _send(d, {'cmd': 'load', 'trackIds': [for (final t in tracks) t.id], 'index': at - from, 'position': audio.position.inMilliseconds / 1000, 'play': true});
+    // It keeps playing here when the other device did not take it.
+    if (sent) await audio.pause();
   }
 
   @override
@@ -243,7 +266,7 @@ class _DownloadButton extends StatelessWidget {
                       if (context.mounted) showMessage(context, 'Download verwijderd');
                     } else {
                       final first = tracks.first;
-                      await dl.add(kind, id, kind == 'album' ? first.album : 'Playlist', first.cover, tracks);
+                      if (!await attempt(context, () => dl.add(kind, id, kind == 'album' ? first.album : 'Playlist', first.cover, tracks))) return;
                       if (context.mounted) showMessage(context, MusicPrefs.downloadWifiOnly && !Net.onWifi ? 'Wordt gedownload zodra je op wifi zit' : 'Download gestart');
                       unawaited(dl.sync()); // picks up the real name of a playlist
                     }
@@ -262,7 +285,7 @@ class DownloadsTab extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: MusicDownloads.instance,
         builder: (context, _) {
-          final dl = MusicDownloads.instance, all = dl.allTracks;
+          final dl = MusicDownloads.instance;
           final likes = dl.has('likes', 0);
           return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
             Padding(
@@ -277,18 +300,17 @@ class DownloadsTab extends StatelessWidget {
               onChanged: (v) async {
                 if (!v) return dl.remove('likes', 0);
                 await attempt(context, () async {
-                  final tracks = tracksOf((await api.get('/api/music/likes?limit=200'))['items']);
+                  final tracks = tracksOf(await musicGetAll('/api/music/likes'));
                   await dl.add('likes', 0, 'Gelikete nummers', tracks.firstOrNull?.cover, tracks);
                 });
               },
             ),
-            if (all.isNotEmpty)
+            if (dl.count > 0)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                child: Row(children: [
-                  KButton('Alles afspelen', icon: Icons.play_arrow_rounded, primary: true, onTap: () => attempt(context, () => audio.playTracks(all))),
-                  const SizedBox(width: 10),
-                  KButton('Shuffle', icon: Icons.shuffle_rounded, onTap: () => attempt(context, () => audio.playTracks(List.of(all)..shuffle()))),
+                child: Wrap(spacing: 10, runSpacing: 6, children: [
+                  KButton('Alles afspelen', icon: Icons.play_arrow_rounded, primary: true, onTap: () => attempt(context, () => audio.playTracks(dl.allTracks, shuffle: false))),
+                  KButton('Shuffle', icon: Icons.shuffle_rounded, onTap: () => attempt(context, () => audio.playTracks(dl.allTracks, shuffle: true))),
                 ]),
               ),
             if (dl.collections.isEmpty) const Padding(padding: EdgeInsets.all(30), child: Text('Nog niets gedownload.\nOpen een album of playlist en tik op het download-icoon.', textAlign: TextAlign.center, style: TextStyle(color: K.muted))),
@@ -315,7 +337,7 @@ class _OfflineCollection extends StatelessWidget {
       appBar: AppBar(title: Text((collection['name'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w800))),
       body: tracks.isEmpty
           ? const Center(child: Text('Nog niets hiervan staat op dit apparaat.', style: TextStyle(color: K.muted)))
-          : ListView(padding: const EdgeInsets.only(bottom: 24), children: [for (var i = 0; i < tracks.length; i++) TrackTile(tracks[i], tracks, i)]),
+          : ListView.builder(padding: const EdgeInsets.only(bottom: 24), itemCount: tracks.length, itemBuilder: (_, i) => TrackTile(tracks[i], tracks, i)),
     );
   }
 }
@@ -341,6 +363,12 @@ class _SettingsState extends State<_Settings> {
     _loadScrobble();
   }
 
+  @override
+  void dispose() {
+    _lb.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadScrobble() async {
     try {
       final s = await api.get('/api/music/scrobble');
@@ -355,8 +383,16 @@ class _SettingsState extends State<_Settings> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(t, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)), if (sub != null) Text(sub, style: const TextStyle(color: K.muted, fontSize: 13))]),
       );
 
-  Widget _quality(String label, String value, ValueChanged<String> set) => Row(children: [
-        Expanded(child: Text(label)),
+  /// A name with a choice behind it; below each other when the text is large.
+  Widget _choice(String label, Widget choice) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: MediaQuery.textScalerOf(context).scale(1) > 1.25
+            ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label), choice])
+            : Row(children: [Expanded(child: Text(label)), const SizedBox(width: 8), choice]),
+      );
+
+  Widget _quality(String label, String value, ValueChanged<String> set) => _choice(
+        label,
         DropdownButton<String>(
           value: value,
           dropdownColor: K.surface2,
@@ -364,7 +400,7 @@ class _SettingsState extends State<_Settings> {
           items: [for (final e in MusicPrefs.qualities.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
           onChanged: (v) => setState(() => set(v ?? value)),
         ),
-      ]);
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -374,20 +410,23 @@ class _SettingsState extends State<_Settings> {
       _quality('Via wifi', MusicPrefs.qualityWifi, (v) => MusicPrefs.qualityWifi = v),
       _quality('Via mobiel netwerk', MusicPrefs.qualityMobile, (v) => MusicPrefs.qualityMobile = v),
       _title('Afspelen'),
-      Row(children: [
-        const Expanded(child: Text('Volume gelijktrekken')),
+      _choice(
+        'Volume gelijktrekken',
         DropdownButton<String>(
           value: MusicPrefs.normalize,
           dropdownColor: K.surface2,
           underline: const SizedBox.shrink(),
           items: const [DropdownMenuItem(value: 'track', child: Text('Per nummer')), DropdownMenuItem(value: 'album', child: Text('Per album')), DropdownMenuItem(value: 'off', child: Text('Uit'))],
-          onChanged: (v) => setState(() => MusicPrefs.normalize = v ?? 'track'),
+          onChanged: (v) {
+            setState(() => MusicPrefs.normalize = v ?? 'track');
+            audio.refreshVolume();
+          },
         ),
-      ]),
-      Row(children: [
-        Expanded(child: Text(MusicPrefs.crossfade == 0 ? 'Overvloeien: uit' : 'Overvloeien: ${MusicPrefs.crossfade} s')),
-        SizedBox(width: 190, child: Slider(value: MusicPrefs.crossfade.toDouble(), max: 12, divisions: 12, activeColor: K.orchid, onChanged: (v) => setState(() => MusicPrefs.crossfade = v.round()))),
-      ]),
+      ),
+      _choice(
+        MusicPrefs.crossfade == 0 ? 'Overvloeien: uit' : 'Overvloeien: ${MusicPrefs.crossfade} s',
+        SizedBox(width: 170, child: Slider(value: MusicPrefs.crossfade.toDouble(), max: 12, divisions: 12, activeColor: K.orchid, onChanged: (v) => setState(() => MusicPrefs.crossfade = v.round()))),
+      ),
       const Text('Opeenvolgende nummers van één album blijven naadloos, zonder overvloeien.', style: TextStyle(color: K.muted, fontSize: 12.5)),
       SwitchListTile(contentPadding: EdgeInsets.zero, value: MusicPrefs.autoplay, activeThumbColor: K.orchid, title: const Text('Doorspelen als de wachtrij op is'), subtitle: const Text('Met vergelijkbare muziek uit je bibliotheek', style: TextStyle(color: K.muted, fontSize: 12.5)), onChanged: (v) => setState(() => MusicPrefs.autoplay = v)),
       _title('Downloads', '${dl.count} nummers · ${_mb(dl.bytes)} op dit apparaat'),
@@ -402,8 +441,8 @@ class _SettingsState extends State<_Settings> {
           dl.retry();
         },
       ),
-      Row(children: [
-        const Expanded(child: Text('Opslaglimiet')),
+      _choice(
+        'Opslaglimiet',
         DropdownButton<int>(
           value: const [1024, 4096, 16384, 65536, 0].contains(MusicPrefs.downloadLimitMb) ? MusicPrefs.downloadLimitMb : 4096,
           dropdownColor: K.surface2,
@@ -414,10 +453,23 @@ class _SettingsState extends State<_Settings> {
             dl.retry();
           },
         ),
-      ]),
+      ),
+      if (dl.otherBytes > 0)
+        _choice(
+          'Van andere accounts op dit toestel: ${_mb(dl.otherBytes)}',
+          TextButton(
+            onPressed: () async {
+              if (!await confirm(context, 'Downloads van andere accounts verwijderen?', 'Wie hier met een ander account of op een andere server inlogt, moet opnieuw downloaden.', 'Verwijderen')) return;
+              await dl.clearOthers();
+              if (mounted) setState(() {});
+            },
+            child: const Text('Verwijderen', style: TextStyle(color: K.bad)),
+          ),
+        ),
       if (dl.count > 0)
         TextButton(
           onPressed: () async {
+            if (!await confirm(context, 'Alle downloads verwijderen?', 'De muziek blijft op de server staan.', 'Verwijderen')) return;
             await dl.clearAll();
             if (mounted) setState(() {});
           },
@@ -460,7 +512,7 @@ class _SettingsState extends State<_Settings> {
           else ...[
             const Text('Open deze link in je browser, geef Kinoko toestemming en kom hier terug:', style: TextStyle(color: K.muted, fontSize: 13)),
             SelectableText(_lastfmUrl!, style: const TextStyle(color: K.lilac, fontSize: 13)),
-            Row(children: [
+            Wrap(children: [
               TextButton(
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: _lastfmUrl!));
