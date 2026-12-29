@@ -13,6 +13,7 @@ import '../data/account.dart';
 import '../data/downloads.dart';
 import '../data/library.dart';
 import '../data/models.dart';
+import '../data/plays.dart';
 import '../widgets/cover.dart';
 import 'car.dart';
 import 'queue.dart';
@@ -47,6 +48,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
   int _busy = 0;
   bool _wantPlay = false;
   double _listened = 0, _steady = 0;
+  DateTime _heard = DateTime.now(); // the last moment something sounded
   Track? _playing;
   int? _playingUid;
   Duration _lastPosition = Duration.zero;
@@ -316,6 +318,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> restore() => _restoring ??= _restore().whenComplete(() => _restoring = null);
   Future<void>? _restoring;
   Future<void> _restore() async {
+    unawaited(PlayLog.instance.flush());
     if (!_queue.isEmpty || !api.signedIn) return;
     final wish = _wish, account = Account.key, kept = _kept;
     _kept = null;
@@ -497,6 +500,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
   void _onTick() {
     if (!_player.playing || _player.processingState != ProcessingState.ready || _busy > 0) return;
     _listened += 0.25;
+    _heard = PlayLog.instance.now();
     _lastPosition = _player.position;
     if ((_steady += 0.25) >= 20) {
       _steady = 0;
@@ -617,6 +621,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// Wifi or mobile came, went or changed.
   void _onNetwork() {
+    unawaited(PlayLog.instance.flush());
     if (_recovering) return _retryNow();
     // The songs still to come were asked for in the quality of the other network.
     _qualityTimer?.cancel();
@@ -812,6 +817,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   Future<void> _onRemote(Json m) async {
+    if (m['t'] == 'hello') unawaited(PlayLog.instance.flush()); // the server can be reached (again)
     if (m['t'] != 'control') return;
     try {
       switch (m['cmd']) {
@@ -841,8 +847,10 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
   void _report() {
     final id = _playing?.id, seconds = _listened;
     _listened = 0;
-    if (id == null || seconds < 5 || !api.signedIn || _account.isNotEmpty && _account != Account.key) return;
-    api.post('/api/music/plays', {'trackId': id, 'seconds': seconds.round()}).catchError((_) => <String, dynamic>{});
+    // Of the account the music was started with, also when its session just ended.
+    final account = _account.isNotEmpty ? _account : Account.key;
+    if (id == null || seconds < 5 || account.isEmpty) return;
+    PlayLog.instance.add(account: account, trackId: id, seconds: seconds, ended: _heard);
   }
 
   /// What the system is told. A failure is not "idle": that would end the
@@ -888,6 +896,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// The session is gone or another one: nothing of the old account may play on.
   Future<void> forget() async {
+    _report();
     if (!_queue.isEmpty && _account.isNotEmpty) _kept = (account: _account, tracks: tracks, index: _queue.index, position: position);
     _wish++;
     _wantPlay = _interrupted = _shuffle = false;
@@ -933,6 +942,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
     for (final t in [_tick, _saveTimer, _stateTimer, _fadeTimer, _qualityTimer]) {
       t?.cancel();
     }
+    PlayLog.instance.reset();
     _fader.stop();
     _player.stop();
   }

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:kinoko_core/api.dart';
 import 'package:kinoko_music/data/account.dart';
 import 'package:kinoko_music/data/models.dart';
+import 'package:kinoko_music/data/plays.dart';
 import 'package:kinoko_music/player/handler.dart';
 
 import 'support/fakes.dart';
@@ -279,6 +280,24 @@ void main() {
     await t.go(const Duration(seconds: 10));
     expect(server.count('PUT /api/music/queue'), 0);
     expect(server.count('POST /api/music/plays'), 0);
+  });
+
+  player('listening without a connection is sent later, with the moment it was heard', (t) async {
+    await t.run(() => audio.playTracks(songs(3)));
+    server.online = false;
+    PlayLog.instance.now = () => DateTime.fromMillisecondsSinceEpoch(1000000 * 1000);
+    await t.go(const Duration(seconds: 8));
+    await t.run(audio.pause);
+    PlayLog.instance.now = () => DateTime.fromMillisecondsSinceEpoch(1000050 * 1000);
+    await t.run(audio.skipToNext);
+    expect(PlayLog.instance.waiting.single, allOf(containsPair('trackId', 1), containsPair('at', 1000000))); // not when the next one came
+    server.online = true;
+    PlayLog.instance.now = () => DateTime.fromMillisecondsSinceEpoch(1000100 * 1000);
+    Net.changed.value++;
+    await t.go();
+    expect(server.bodiesOf('POST /api/music/plays').last, containsPair('at', 1000000));
+    expect(PlayLog.instance.waiting, isEmpty);
+    PlayLog.instance.now = DateTime.now;
   });
 
   player('a link that arrives after the account changed is not played', (t) async {

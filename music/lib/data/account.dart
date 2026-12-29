@@ -16,6 +16,15 @@ class Account {
   /// Server address and user of the current session; empty when signed out.
   static String get key => api.signedIn ? '${api.serverUrl}|${api.user?['id']}' : '';
 
+  /// Whether [other], an earlier [key], is who is signed in now; also when the
+  /// same server is reached at another address.
+  static bool isCurrent(String other) {
+    if (key.isEmpty || other.isEmpty) return false;
+    final ids = _ids(), at = other.lastIndexOf('|'), now = key.lastIndexOf('|');
+    String server(String url) => (ids[url] ?? url).toString();
+    return other.substring(at + 1) == key.substring(now + 1) && server(other.substring(0, at < 0 ? 0 : at)) == server(key.substring(0, now));
+  }
+
   String _key = '';
 
   /// Stops the music and forgets the queue. Set once the player exists.
