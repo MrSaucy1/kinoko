@@ -11,7 +11,19 @@ const here = new net.BlockList();   // this machine itself, or link-local
 for (const [a, n] of [['0.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16]]) here.addSubnet(a, n, 'ipv4');
 for (const [a, n] of [['::', 128], ['::1', 128], ['fe80::', 10]]) here.addSubnet(a, n, 'ipv6');
 
-const inList = (list, ip) => list.check(ip, net.isIPv6(ip) ? 'ipv6' : 'ipv4');
+/** The IPv4 address that NAT64 (64:ff9b::/96) or 6to4 (2002::/16) wraps in an IPv6 address: that is where it leads. */
+function wrapped(ip) {
+  const [head, tail] = new URL(`http://[${ip.split('%')[0]}]/`).hostname.slice(1, -1).split('::'), h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const w = (tail === undefined ? h : [...h, ...Array(8 - h.length - t.length).fill('0'), ...t]).map((x) => parseInt(x, 16));
+  const v4 = (a, b) => [a >> 8, a & 255, b >> 8, b & 255].join('.');
+  if (w[0] === 0x2002) return v4(w[1], w[2]);
+  return w[0] === 0x64 && w[1] === 0xff9b && !(w[2] | w[3] | w[4] | w[5]) ? v4(w[6], w[7]) : null;
+}
+function inList(list, ip) {
+  if (!net.isIPv6(ip)) return list.check(ip, 'ipv4');
+  const v4 = wrapped(ip);
+  return list.check(ip, 'ipv6') || (v4 !== null && list.check(v4, 'ipv4'));
+}
 export const isPrivateIp = (ip) => inList(blocked, ip);
 async function addresses(hostname) {
   const host = hostname.replace(/^\[|\]$/g, '');

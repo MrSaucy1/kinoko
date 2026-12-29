@@ -23,18 +23,18 @@ export function publicUrl(req = null) {
 }
 
 /**
- * A request to a linked server. A redirect is followed only to the same machine (a proxy that moves
- * http to https); a linked server cannot send this one on to some other address.
+ * A request to a linked server. A redirect is followed only to the same machine and port (or from http on
+ * port 80 to https on 443); a linked server cannot send this one on to some other address or service.
  */
 async function peerRequest(peer, path, opts = {}) {
-  const host = new URL(peer.url).hostname;
+  const { hostname, port } = new URL(peer.url);   // port is '' for the usual one of the protocol
   for (let hop = 0, at = peer.url + path; hop < 4; hop++) {
     const r = await fetch(at, { ...opts, redirect: 'manual' });
     const to = r.status >= 300 && r.status < 400 && r.status !== 304 && r.headers.get('location');
     if (!to) return r;
     await r.body?.cancel().catch(() => {});
     const u = new URL(to, at);
-    if (u.hostname !== host || !/^https?:$/.test(u.protocol) || (u.protocol === 'http:' && at.startsWith('https:'))) break;
+    if (u.hostname !== hostname || u.port !== port || !/^https?:$/.test(u.protocol) || (u.protocol === 'http:' && at.startsWith('https:'))) break;
     at = u.href;
   }
   throw new Error('redirect');

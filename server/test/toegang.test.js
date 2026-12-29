@@ -70,6 +70,21 @@ test('a linked server cannot name a file on this disk, or an address inside the 
   assert.ok(peerSays.hits.includes('/api/img/t/7/backdrop?v=0a1b2c3d'), 'its real pictures come from that server itself');
 });
 
+test('a linked server cannot send this one on to another port of its machine', async () => {
+  const from = inside.hits;
+  Object.assign(peerSays.media, { '/api/img/t/71/poster': { to: `${insideUrl}/geheim` }, '/api/img/t/72/poster': { to: '/api/img/t/73/poster' }, '/api/img/t/73/poster': { type: 'image/jpeg', body: JPEG } });
+  peerSays.titles = [theirs('Andere Poort', { poster: `${base}/api/img/t/71/poster` }), theirs('Zelfde Poort', { poster: `${base}/api/img/t/72/poster` }, { id: 2 })]; await syncPeer(peer);
+  const shown = async (name) => (await get(`/api/img/t/${titleOf(name).id}/poster`)).statusCode;
+  assert.equal(await shown('Zelfde Poort'), 200); assert.equal(await shown('Andere Poort'), 404); assert.equal(inside.hits, from, 'the other service heard nothing');
+});
+
+test('an IPv6 address that wraps a home address counts as that home address', async () => {
+  const { isPrivateIp, isLoopbackUrl } = await import('../src/outbound.js');
+  for (const ip of ['64:ff9b::7f00:1', '64:ff9b::192.168.1.10', '64:ff9b:0:0:0:0:a00:1', '2002:c0a8:10a::1', '2002:7f00:1::', '::ffff:10.0.0.1', '::1', 'fe80::1%eth0']) assert.equal(isPrivateIp(ip), true, ip);
+  for (const ip of ['64:ff9b::808:808', '2002:808:808::1', '2606:4700::1111', '8.8.8.8']) assert.equal(isPrivateIp(ip), false, ip);
+  assert.equal(await isLoopbackUrl('http://[64:ff9b::7f00:1]:8096'), true); assert.equal(await isLoopbackUrl('http://[2002:c0a8:10a::1]:8096'), false, 'a home network may be linked');
+});
+
 test('a file next to the media is served, any other file is not, even when the database says so', async () => {
   const dir = tmp('films-'); lib('Met posters', 'movies', dir);
   fs.writeFileSync(path.join(dir, 'poster.jpg'), JPEG); fs.writeFileSync(path.join(dir, 'tekst.jpg'), 'gewoon tekst');
