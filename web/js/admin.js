@@ -543,6 +543,19 @@ async function peersPage() {
 }
 
 async function iptvPage() {
+  async function sync(s, force = false) {
+    try { const r = await api(`/api/admin/iptv/${s.id}/sync`, { method: 'POST', body: { force } }); toast(`${r.channels} zenders`); } catch (e) {
+      // Far fewer channels than before: more often a fault at the provider than what they meant.
+      if (e.status !== 409 || force) { draw(); throw e; }
+      if (await confirmDialog('Veel minder zenders', `${e.message} Toch overnemen? Favorieten blijven bewaard.`, 'Overnemen')) return sync(s, true);
+    }
+    return draw();
+  }
+  function editGuide(s) {
+    const url = h('input.input', { value: s.epg_url || '', placeholder: s.epg_found || 'https://voorbeeld.nl/gids.xml.gz' });
+    const m = openModal(h('form.stack', { onsubmit: (e) => { e.preventDefault(); act(e.submitter, async () => { const r = await api(`/api/admin/iptv/${s.id}`, { method: 'PUT', body: { epgUrl: url.value } }); m.close(); toast(`${r.programs} programma's gevonden`); draw(); }); } },
+      h('h2', 'Programmagids'), h('p.muted', s.epg_found ? 'Leeg laten gebruikt de gids die de playlist zelf noemt.' : 'Het adres van een XMLTV-gids. Daarmee zie je wat er op is en kun je uit de gids opnemen.'), url, h('button.btn.primary', { type: 'submit' }, 'Opslaan en ophalen')), { small: true });
+  }
   async function draw() {
     const d = await api('/api/admin/iptv');
     let kind = 'xtream';
@@ -552,9 +565,10 @@ async function iptvPage() {
     const drawKind = () => { kinds.replaceChildren(['xtream', 'm3u'].map((k) => h(`button.chip${k === kind ? '.on' : ''}`, { onclick: () => { kind = k; drawKind(); } }, k === 'xtream' ? 'Xtream Codes' : 'M3U-playlist'))); creds.classList.toggle('hide', kind !== 'xtream'); url.placeholder = kind === 'xtream' ? 'http://provider.tv:8080' : 'https://voorbeeld.nl/playlist.m3u'; };
     drawKind();
     main.replaceChildren(h('h1', 'Live tv'), h('p.lead', 'Voeg je IPTV-abonnement één keer toe; daarna staan de zenders op elk apparaat in Kinoko.'),
-      h('div.section', d.sources.length ? h('div.list', d.sources.map((s) => h('div.list-item', h('div.grow', h('b', s.name), h('small', `${s.kind === 'xtream' ? 'Xtream' : 'M3U'} · ${s.channels} zenders · bijgewerkt ${fmtDate(s.last_sync)}`), s.last_error && h('small', { style: { color: 'var(--bad)' } }, s.last_error)),
+      h('div.section', d.sources.length ? h('div.list', d.sources.map((s) => h('div.list-item', h('div.grow', h('b', s.name), h('small', `${s.kind === 'xtream' ? 'Xtream' : 'M3U'} · ${s.channels} zenders · bijgewerkt ${fmtDate(s.last_sync)}`), s.programs > 0 && h('small', `${s.programs} programma's in de gids`), [s.last_error, s.epg_error].filter(Boolean).map((e) => h('small', { style: { color: 'var(--bad)' } }, e))),
         h('label.row', { title: 'Stream loopt via Kinoko; inloggegevens van de provider blijven op de server' }, h('span.switch', h('input', { type: 'checkbox', checked: s.proxy, onchange: (e) => api(`/api/admin/iptv/${s.id}`, { method: 'PUT', body: { proxy: e.target.checked } }) }), h('i')), h('small', 'via server')),
-        h('button.btn.sm', { onclick: (e) => act(e.currentTarget, async () => { const r = await api(`/api/admin/iptv/${s.id}/sync`, { method: 'POST' }); toast(`${r.channels} zenders`); draw(); }) }, icon('refresh')),
+        h('button.btn.sm', { onclick: (e) => act(e.currentTarget, () => sync(s)) }, icon('refresh')),
+        s.kind === 'm3u' && h('button.btn.sm', { onclick: () => editGuide(s) }, 'Gids'),
         h('button.btn.sm.danger', { onclick: async () => { if (await confirmDialog('Bron verwijderen?', `Alle zenders van "${s.name}" verdwijnen.`, 'Verwijderen')) { await api(`/api/admin/iptv/${s.id}`, { method: 'DELETE' }); draw(); } } }, icon('trash'))))) : h('p.muted', 'Nog geen bronnen.')),
       h('div.section', h('h2', 'Bron toevoegen'), h('div.card-box.stack', kinds, name, url, creds,
         h('label.row', h('span.switch', proxy, h('i')), h('span', 'Streams via deze server laten lopen (verbergt je inloggegevens voor kijkers)')),

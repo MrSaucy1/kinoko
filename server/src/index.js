@@ -142,7 +142,9 @@ every(10 * 60_000, 'scan', () => {
 });
 after(20_000, 'koppeling', () => syncAllPeers());
 every(30 * 60_000, 'koppeling', () => syncAllPeers());
-every(12 * 3600_000, 'iptv', () => syncAllSources());
+// By the age of the list, not of the process: a server that is restarted every day still gets new channels.
+after(90_000, 'iptv', () => syncAllSources({ hours: 12 }));
+every(3600_000, 'iptv', () => syncAllSources({ hours: 12 }));
 // New or removed files: scan about half a minute after the last change in a library folder.
 const rewatch = guarded('mapbewaking', () => watchLibraries(guarded('scan', () => { lastScan = Date.now(); return scanAll(); })));
 rewatch(); setLibrariesChanged(rewatch);

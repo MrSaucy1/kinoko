@@ -634,6 +634,7 @@ export const MIGRATIONS = [
         end_at INTEGER NOT NULL,
         title TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
+        run INTEGER NOT NULL,                  -- which download it came from; older ones are cleared away
         PRIMARY KEY (source_id, channel, start_at)
       ) WITHOUT ROWID;
     `);
