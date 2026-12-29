@@ -4,7 +4,7 @@ import 'package:kinoko_core/api.dart';
 
 /// One song, as the server describes it.
 class Track {
-  final int id, artistId, albumId, trackNo;
+  final int id, artistId, albumId, trackNo, discNo;
   final String title, artist, album;
   final double duration;
   final String? cover;
@@ -14,7 +14,7 @@ class Track {
   /// Present when the track was loaded as part of a playlist.
   final int? itemId;
 
-  const Track({required this.id, required this.title, required this.artist, required this.artistId, required this.album, required this.albumId, this.trackNo = 0, this.duration = 0, this.cover, this.explicit = false, this.gainTrack, this.gainAlbum, this.itemId});
+  const Track({required this.id, required this.title, required this.artist, required this.artistId, required this.album, required this.albumId, this.trackNo = 0, this.discNo = 1, this.duration = 0, this.cover, this.explicit = false, this.gainTrack, this.gainAlbum, this.itemId});
 
   factory Track.fromJson(Json j) => Track(
         id: (j['id'] as num).toInt(),
@@ -24,6 +24,7 @@ class Track {
         album: (j['album'] ?? '').toString(),
         albumId: (j['albumId'] as num?)?.toInt() ?? 0,
         trackNo: (j['trackNo'] as num?)?.toInt() ?? 0,
+        discNo: (j['discNo'] as num?)?.toInt() ?? 1,
         duration: numOf(j['duration']),
         cover: j['cover'] as String?,
         explicit: j['explicit'] == true,
@@ -32,7 +33,10 @@ class Track {
         itemId: (j['itemId'] as num?)?.toInt(),
       );
 
-  Json toJson() => {'id': id, 'title': title, 'artist': artist, 'artistId': artistId, 'album': album, 'albumId': albumId, 'trackNo': trackNo, 'duration': duration, 'cover': cover, 'explicit': explicit, 'gain': {'track': gainTrack, 'album': gainAlbum}};
+  /// Straight after [before] on the same album, also from one disc to the next.
+  bool follows(Track before) => albumId > 0 && albumId == before.albumId && (discNo == before.discNo ? trackNo == before.trackNo + 1 : discNo == before.discNo + 1 && trackNo == 1);
+
+  Json toJson() => {'id': id, 'title': title, 'artist': artist, 'artistId': artistId, 'album': album, 'albumId': albumId, 'trackNo': trackNo, 'discNo': discNo, 'duration': duration, 'cover': cover, 'explicit': explicit, 'gain': {'track': gainTrack, 'album': gainAlbum}};
 
   /// What the system (notification, lock screen, Android Auto) shows.
   MediaItem toMediaItem() => MediaItem(

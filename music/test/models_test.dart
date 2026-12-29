@@ -21,6 +21,11 @@ void main() {
     expect(Track.ofItem(null), isNull);
   });
 
+  test('gapless goes on from one disc to the next', () {
+    Track t(int disc, int no, [int album = 1]) => Track.fromJson({'id': 1, 'albumId': album, 'discNo': disc, 'trackNo': no});
+    expect([t(1, 2).follows(t(1, 1)), t(2, 1).follows(t(1, 9)), t(1, 3).follows(t(1, 1)), t(1, 2, 2).follows(t(1, 1))], [true, true, false, false]);
+  });
+
   test('a track with almost nothing still parses', () {
     final t = Track.fromJson({'id': 1});
     expect([t.title, t.artist, t.duration, t.cover], ['', '', 0.0, null]);

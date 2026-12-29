@@ -23,7 +23,7 @@ void player(String name, Future<void> Function(WidgetTester t) body, {Map<String
       await http.runWithClient(() async {
         await signIn(prefs: {'music_autoplay': false, ...prefs});
         audio = KinokoAudioHandler();
-        await t.pump();
+        await t.go();
         await body(t);
         audio.disposePlayer();
         await t.go(const Duration(seconds: 40));
@@ -34,8 +34,16 @@ extension on WidgetTester {
   /// Starts something and lets it finish.
   Future<void> run(Future<void> Function() f) async {
     Object? error;
-    unawaited(f().catchError((Object e) => error = e));
+    var ready = false;
+    unawaited(f().catchError((Object e) {
+      error = e;
+    }).whenComplete(() => ready = true));
     await go();
+    // On a busy machine it may take longer.
+    for (var i = 0; !ready && i < 40; i++) {
+      await _rest();
+    }
+    await _rest(5);
     if (error != null) throw error!;
   }
 

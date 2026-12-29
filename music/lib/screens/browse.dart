@@ -556,7 +556,12 @@ class _AlbumScreenState extends State<AlbumScreen> {
               for (final extra in collectionExtras) extra(context, 'album', widget.id, tracks),
             ]),
             tracks.length,
-            (_, i) => TrackTile(tracks[i], tracks, i, numbered: true),
+            (_, i) {
+              final tile = TrackTile(tracks[i], tracks, i, numbered: true), disc = tracks[i].discNo;
+              // More discs: every one counts from 1 again, so say which it is.
+              if (tracks.last.discNo == tracks.first.discNo || i > 0 && tracks[i - 1].discNo == disc) return tile;
+              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [_sectionTitle('Schijf $disc'), tile]);
+            },
           );
         },
       ),

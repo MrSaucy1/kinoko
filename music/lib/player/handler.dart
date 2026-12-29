@@ -703,7 +703,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
     if (left > Duration(seconds: seconds) || left < const Duration(milliseconds: 800) || d < Duration(seconds: seconds * 3)) return;
     final a = _queue.current!.track, next = _queue[n], b = next.track;
     // Consecutive tracks of one album belong together (live albums, classical): those stay gapless.
-    if (a.albumId > 0 && a.albumId == b.albumId && b.trackNo == a.trackNo + 1) return;
+    if (b.follows(a)) return;
     _fadeTo = next.uid;
     _startFade(a, next);
   }
