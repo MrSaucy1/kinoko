@@ -56,7 +56,8 @@ export const canSeeExtra = (scope, x) => scope.all || (libOk(scope, x) && ageOk(
 
 /** Ids of the titles this scope can see; null means "all of them". */
 export function visibleTitles(scope) {
-  if (scope.all) return null;
+  // Titles without any file only exist to hold viewing data (titles.js); nobody sees those.
+  if (scope.all && !db.prepare('SELECT 1 FROM titles t WHERE NOT EXISTS (SELECT 1 FROM files WHERE title_id = t.id) LIMIT 1').get()) return null;
   return new Set(db.prepare(`SELECT DISTINCT f.title_id id FROM files f WHERE ${fileSql(scope)}`).all().map((r) => r.id));
 }
 
@@ -67,9 +68,12 @@ export function requireFile(user, fileId, message = 'Deze versie bestaat niet me
   return file;
 }
 export function canSeeTitle(scope, titleId) {
-  if (scope.all) return !!db.prepare('SELECT 1 FROM titles WHERE id = ?').get(Number(titleId));
   return !!db.prepare(`SELECT 1 FROM files f WHERE f.title_id = ? AND ${fileSql(scope)} LIMIT 1`).get(Number(titleId));
 }
+/** Every file of this title (or episode) is away for now, e.g. because a network share is not mounted. */
+export const isUnavailable = (titleId) => !!db.prepare('SELECT 1 FROM files WHERE title_id = ? AND missing_since IS NOT NULL LIMIT 1').get(titleId)
+  && !db.prepare('SELECT 1 FROM files WHERE title_id = ? AND missing_since IS NULL LIMIT 1').get(titleId);
+export const unavailableTitles = () => new Set(db.prepare('SELECT DISTINCT title_id id FROM files f WHERE missing_since IS NOT NULL AND NOT EXISTS (SELECT 1 FROM files WHERE title_id = f.title_id AND missing_since IS NULL)').all().map((r) => r.id));
 export function requireTitle(user, titleId) {
   if (!canSeeTitle(scopeFor(user), titleId)) throw new HttpError(404, 'Titel niet gevonden.');
 }
@@ -77,15 +81,16 @@ export function requireTitle(user, titleId) {
 /**
  * SQL condition on a tracks row (alias `a`). Music follows the same library
  * and linked-server permissions as films. It has no age ratings, so an account
- * with an age limit gets everything except tracks tagged as explicit.
+ * with an age limit gets everything except tracks tagged as explicit. Tracks
+ * whose file is away are left out; they keep their place in playlists.
  */
 export function trackSql(scope, a = 't') {
-  if (scope.all) return '1';
+  if (scope.all) return `${a}.missing_since IS NULL`;
   let lib = '1';
   if (scope.libs) {
     const ids = [...scope.libs].filter(Number.isInteger).join(',');
     const local = ids ? `(${a}.peer_id IS NULL AND ${a}.library_id IN (${ids}))` : '0';
     lib = scope.peers ? `(${local} OR ${a}.peer_id IS NOT NULL)` : local;
   }
-  return scope.maxAge === null ? lib : `(${lib} AND ${a}.explicit = 0)`;
+  return `(${lib} AND ${a}.missing_since IS NULL${scope.maxAge === null ? '' : ` AND ${a}.explicit = 0`})`;
 }

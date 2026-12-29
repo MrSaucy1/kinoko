@@ -197,7 +197,7 @@ test('with ffmpeg: scan, browse, search, playlists, likes, queue, history, strea
   // A removed file disappears, and with it the album that is now empty.
   fs.rmSync(path.join(root, 'Queen/Jazz'), { recursive: true });
   await scanAll(); await idle();
-  assert.equal(db.prepare("SELECT COUNT(*) c FROM albums WHERE title = 'Jazz'").get().c, 0);
+  assert.ok(!(await call(app, ann, 'GET', '/api/music/albums')).json().items.some((a) => a.title === 'Jazz'));
   assert.equal((await call(app, ann, 'GET', `/api/music/playlists/${pl}`)).json().count, 1);
 });
 

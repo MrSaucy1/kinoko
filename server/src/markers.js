@@ -119,7 +119,7 @@ export const markerState = { running: false, done: 0, total: 0 };
 export async function detectPending() {
   if (markerState.running) return;
   const pending = db.prepare(`SELECT f.*, e.season, e.episode, t.kind FROM files f JOIN titles t ON t.id = f.title_id LEFT JOIN episodes e ON e.id = f.episode_id
-    WHERE f.peer_id IS NULL AND f.markers_done = 0 AND f.duration > 0 ORDER BY f.title_id, e.season, e.episode`).all();
+    WHERE f.peer_id IS NULL AND f.missing_since IS NULL AND f.markers_done = 0 AND f.duration > 0 ORDER BY f.title_id, e.season, e.episode`).all();
   Object.assign(markerState, { running: true, done: 0, total: pending.length });
   try {
     const hw = await detectHardware();
@@ -137,7 +137,7 @@ export async function detectPending() {
         const [titleId, season] = key.split(':').map(Number);
         // One file per episode (the best local one), the whole season so new episodes have neighbours.
         const all = db.prepare(`SELECT f.*, e.episode FROM files f JOIN episodes e ON e.id = f.episode_id
-          WHERE f.title_id = ? AND e.season = ? AND f.peer_id IS NULL AND f.duration > 120 GROUP BY e.id ORDER BY e.episode`).all(titleId, season);
+          WHERE f.title_id = ? AND e.season = ? AND f.peer_id IS NULL AND f.missing_since IS NULL AND f.duration > 120 GROUP BY e.id ORDER BY e.episode`).all(titleId, season);
         if (all.length < 2) continue;
         const todo = new Map(pending.map((p) => [p.id, p]));
         for (const f of all) { const p = todo.get(f.id); f.needIntro = p ? p.needIntro : false; f.needCredits = p ? p.needCredits : false; }
@@ -168,7 +168,7 @@ export default async function routes(app) {
   app.post('/api/admin/markers/redetect', { preHandler: requireAdmin }, async () => {
     db.prepare("DELETE FROM markers WHERE source != 'manual'").run();
     db.prepare('UPDATE files SET markers_done = 0 WHERE peer_id IS NULL').run();
-    detectPending();
+    detectPending().catch((e) => console.error('[markers]', e.message));
     return { started: true };
   });
   // Manual markers; with season=true the same times apply to every episode of that season.

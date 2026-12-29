@@ -88,7 +88,7 @@ export const myPlaylists = (user) => db.prepare('SELECT * FROM playlists WHERE o
 // ---------------------------------------------------------------------------
 function exportMusic(base) {
   const rows = db.prepare(`SELECT t.*, ar.name artist, al.title album, al.year album_year, al.cover, aa.name album_artist FROM tracks t JOIN libraries l ON l.id = t.library_id
-    JOIN artists ar ON ar.id = t.artist_id JOIN albums al ON al.id = t.album_id JOIN artists aa ON aa.id = al.artist_id WHERE t.peer_id IS NULL AND l.shared = 1`).all();
+    JOIN artists ar ON ar.id = t.artist_id JOIN albums al ON al.id = t.album_id JOIN artists aa ON aa.id = al.artist_id WHERE t.peer_id IS NULL AND t.missing_since IS NULL AND l.shared = 1`).all();
   return rows.map((t) => ({
     id: t.id, title: t.title, artist: t.artist, albumArtist: t.album_artist, album: t.album, year: t.album_year || t.year, trackNo: t.track_no, discNo: t.disc_no, duration: t.duration, codec: t.codec,
     container: t.container, bitrate: t.bitrate, sampleRate: t.sample_rate, explicit: !!t.explicit, size: t.size, gain: [t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak],

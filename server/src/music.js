@@ -7,6 +7,7 @@ import { db, now, json, sha256, randomToken, settings, HttpError } from './db.js
 import { config, dataPath } from './config.js';
 import { run } from './ffmpeg.js';
 import { registerScanner } from './library.js';
+import { settleRoot, under } from './vanish.js';
 
 export const AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.wav', '.wma', '.aiff', '.aif', '.ape', '.wv', '.dsf', '.alac']);
 const COVER_NAMES = ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'front.jpg', 'front.png', 'album.jpg', 'albumart.jpg', 'cover.jpeg', 'folder.jpeg'];
@@ -106,34 +107,55 @@ const afterMusicScan = [];
 /** Background work that follows a music scan (online metadata, loudness). */
 export const onMusicScanned = (fn) => afterMusicScan.push(fn);
 
-async function walk(dir, out) {
+async function walk(dir, out, failed, top = false) {
   let entries;
-  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+  // Unreadable is not the same as empty: see vanish.js.
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (e) { if (top || !['ENOENT', 'ENOTDIR'].includes(e.code)) failed.push(dir); return; }
   for (const e of entries) {
     if (e.name.startsWith('.') || /^(@eadir|#recycle|lost\+found)$/i.test(e.name)) continue;
     const full = path.join(dir, e.name);
     let isDir = e.isDirectory(), isFile = e.isFile();
-    if (e.isSymbolicLink()) { try { const st = await fs.promises.stat(full); isDir = st.isDirectory(); isFile = st.isFile(); } catch { continue; } }
-    if (isDir) await walk(full, out);
+    if (e.isSymbolicLink()) { try { const st = await fs.promises.stat(full); isDir = st.isDirectory(); isFile = st.isFile(); if (isDir && under(dir, await fs.promises.realpath(full))) continue; } catch { failed.push(full); continue; } }
+    if (isDir) await walk(full, out, failed);
     else if (isFile && AUDIO_EXT.has(path.extname(e.name).toLowerCase())) out.push(full);
   }
 }
 const coverIn = (dir) => { for (const n of COVER_NAMES) { const p = path.join(dir, n); if (fs.existsSync(p)) return `file:${p}`; } try { const any = fs.readdirSync(dir).find((n) => COVER_NAMES.includes(n.toLowerCase())); if (any) return `file:${path.join(dir, any)}`; } catch { /* unreadable */ } return null; };
 
+/**
+ * Which of the vanished tracks is this new file? By contents first (same size
+ * and time), then by MusicBrainz id, then by the same song in the same length:
+ * a tagger that renames files usually rewrites them too.
+ */
+function movedTrack(gone, c) {
+  const list = [...gone.values()], one = (l) => (l.length === 1 ? l[0] : l.find((r) => r.album_id === c.album_id) || null);
+  const base = (p) => path.basename(p);
+  const same = list.filter((r) => r.size === c.size && (r.mtime === c.mtime || base(r.path) === base(c.path)) && r.norm === c.norm);
+  if (same.length) return same.find((r) => base(r.path) === base(c.path)) || same[0];
+  const close = (r) => Math.abs(r.duration - c.duration) <= 1.5;
+  const byId = c.mb_track_id ? list.filter((r) => r.mb_track_id === c.mb_track_id && close(r)) : [];
+  if (byId.length) return one(byId);
+  return one(list.filter((r) => r.artist_id === c.artist_id && r.norm === c.norm && c.duration > 0 && close(r)));
+}
+
 export async function scanMusicLibrary(lib, only = null, state = null) {
-  const roots = json(lib.paths, []);
-  const found = [];
-  for (const root of roots) { if (only && only !== root && !only.startsWith(root + path.sep)) continue; await walk(only || root, found); }
-  const reachable = roots.filter((r) => { try { return fs.statSync(r).isDirectory(); } catch { return false; } });
+  // Folders inside one another hold the same files; the outermost is enough.
+  const roots = [...new Set(json(lib.paths, []))].filter((r, i, all) => !all.some((o) => o !== r && under(r, o)));
+  const found = [], failed = [];
+  for (const root of roots) { if (only && !under(only, root)) continue; await walk(only || root, found, failed, !only || only === root); }
   if (state) { state.library = lib.name; state.total += found.length; }
-  const existing = new Map(db.prepare('SELECT id, path, size, mtime FROM tracks WHERE peer_id IS NULL AND library_id = ?').all(lib.id).filter((r) => !only || r.path.startsWith(only + path.sep)).map((r) => [r.path, r]));
-  const seen = new Set(), dirCover = new Map();
+  const existing = new Map(db.prepare('SELECT id, path, size, mtime, missing_since, title, norm, artist_id, album_id, duration, mb_track_id, library_id FROM tracks WHERE peer_id IS NULL AND library_id = ?').all(lib.id).map((r) => [r.path, r]));
+  const seen = new Set(found), dirCover = new Map(), here = db.prepare('UPDATE tracks SET missing_since = NULL WHERE id = ?');
+  // Known tracks that are not where they were. A new file that is one of these takes its place, so likes, playlists and history stay.
+  const gone = new Map([...existing.values()].filter((r) => !seen.has(r.path)).map((r) => [r.id, r]));
+  const other = db.prepare('SELECT * FROM tracks WHERE path = ? AND peer_id IS NULL');
   for (const file of found) {
-    seen.add(file);
     if (state) state.done++;
     let st; try { st = await fs.promises.stat(file); } catch { continue; }
-    const prev = existing.get(file), mtime = Math.floor(st.mtimeMs / 1000);
-    if (prev && prev.size === st.size && prev.mtime === mtime) continue;
+    const mtime = Math.floor(st.mtimeMs / 1000);
+    let prev = existing.get(file) || other.get(file);
+    if (prev && prev.missing_since !== null) here.run(prev.id);
+    if (prev && prev.library_id === lib.id && prev.size === st.size && prev.mtime === mtime) continue;
     const t = await probeAudio(file);
     if (!t) continue;   // not audio after all, or unreadable
     const dir = path.dirname(file);
@@ -147,11 +169,12 @@ export async function scanMusicLibrary(lib, only = null, state = null) {
       rg_track_gain: t.rgTrackGain, rg_track_peak: t.rgTrackPeak, rg_album_gain: t.rgAlbumGain, rg_album_peak: t.rgAlbumPeak, has_cover: t.hasCover,
     };
     let id;
+    if (!prev) prev = movedTrack(gone, cols);
     if (prev) {
-      id = prev.id;
-      db.prepare(`UPDATE tracks SET album_id=@album_id, artist_id=@artist_id, title=@title, norm=@norm, track_no=@track_no, disc_no=@disc_no, duration=@duration, size=@size, mtime=@mtime, codec=@codec, container=@container,
+      id = prev.id; gone.delete(id);
+      db.prepare(`UPDATE tracks SET path=@path, library_id=@library_id, missing_since=NULL, album_id=@album_id, artist_id=@artist_id, title=@title, norm=@norm, track_no=@track_no, disc_no=@disc_no, duration=@duration, size=@size, mtime=@mtime, codec=@codec, container=@container,
         bitrate=@bitrate, sample_rate=@sample_rate, channels=@channels, year=@year, explicit=@explicit, mb_track_id=@mb_track_id, rg_track_gain=COALESCE(@rg_track_gain, rg_track_gain), rg_track_peak=COALESCE(@rg_track_peak, rg_track_peak),
-        rg_album_gain=COALESCE(@rg_album_gain, rg_album_gain), rg_album_peak=COALESCE(@rg_album_peak, rg_album_peak), has_cover=@has_cover WHERE id=@id`).run((({ library_id, path: _p, ...rest }) => ({ ...rest, id }))(cols));
+        rg_album_gain=COALESCE(@rg_album_gain, rg_album_gain), rg_album_peak=COALESCE(@rg_album_peak, rg_album_peak), has_cover=@has_cover WHERE id=@id`).run({ ...cols, id });
     } else {
       id = Number(db.prepare(`INSERT INTO tracks (library_id, album_id, artist_id, title, norm, track_no, disc_no, duration, path, size, mtime, codec, container, bitrate, sample_rate, channels, year, explicit, mb_track_id,
         rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, has_cover, added_at) VALUES (@library_id, @album_id, @artist_id, @title, @norm, @track_no, @disc_no, @duration, @path, @size, @mtime, @codec, @container, @bitrate,
@@ -160,10 +183,19 @@ export async function scanMusicLibrary(lib, only = null, state = null) {
     setGenres(id, t.genres);
     if (t.lyrics) embeddedLyrics.set(id, t.lyrics);
   }
-  for (const [p, row] of existing) {
-    if (seen.has(p)) continue;
-    // Same rule as for films: an unreachable share must not wipe what we know.
-    if (reachable.some((r) => p.startsWith(r + path.sep)) || !roots.some((r) => p.startsWith(r + path.sep))) db.prepare('DELETE FROM tracks WHERE id = ?').run(row.id);
+  const rows = db.prepare('SELECT id, path, missing_since FROM tracks WHERE peer_id IS NULL AND library_id = ?').all(lib.id);
+  for (const root of roots) {
+    if (only && !under(only, root)) continue;
+    const mine = rows.filter((r) => under(r.path, root));
+    settleRoot({ table: 'tracks', lib, root, rows: only ? mine.filter((r) => under(r.path, only)) : mine, found: new Set(found.filter((f) => under(f, root))), failed: failed.filter((d) => d !== root), ok: !failed.includes(root), partial: !!only && only !== root, total: mine.length });
+  }
+  // A folder taken out of the library: its tracks go, unless somebody liked, listed or played them.
+  if (!only) {
+    for (const r of rows) if (!roots.some((x) => under(r.path, x))) {
+      const gone = db.prepare('DELETE FROM tracks WHERE id = ? AND id NOT IN (SELECT track_id FROM music_likes) AND id NOT IN (SELECT track_id FROM playlist_items) AND id NOT IN (SELECT track_id FROM music_plays)').run(r.id).changes;
+      if (!gone) db.prepare('UPDATE tracks SET missing_since = COALESCE(missing_since, ?) WHERE id = ?').run(now(), r.id);
+    }
+    for (const g of db.prepare('SELECT root FROM scan_guards WHERE library_id = ?').all(lib.id)) if (!roots.includes(g.root)) db.prepare('DELETE FROM scan_guards WHERE library_id = ? AND root = ?').run(lib.id, g.root);
   }
   pruneMusic();
   for (const fn of afterMusicScan) { try { fn(lib); } catch (e) { console.error('[muziek]', e.message); } }
