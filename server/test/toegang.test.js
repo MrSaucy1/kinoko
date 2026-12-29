@@ -257,6 +257,23 @@ test('guests who never show up make room after a few minutes; who is watching st
   } finally { Date.now = real; here.ws.close(); }
 });
 
+test('watching together: a late request for what is already playing does not stop it for the others', async (t) => {
+  const one = mkFile({ title: 'Deel Een' }), two = mkFile({ title: 'Deel Twee' }), code = (await call(app, ann, 'POST', '/api/watch', { fileId: one.fileId })).json().code;
+  const a = await join(code, `token=${ann.token}`), b = await join(code, `token=${bob.token}`); t.after(() => { a.ws.terminate(); b.ws.terminate(); });
+  const state = async () => { const c = await join(code, `token=${ann.token}`); c.ws.close(); return c.got[0].state; };
+  const loads = (c) => c.got.filter((m) => m.t === 'load').length, real = Date.now;
+  a.send({ t: 'load', fileId: two.fileId }); assert.ok(await b.wait((m) => m.t === 'load'));
+  a.send({ t: 'play', position: 40 }); assert.ok(await b.wait((m) => m.t === 'state'));
+  b.send({ t: 'load', fileId: two.fileId }); assert.ok(await until(() => loads(b) === 2));
+  const mine = b.got.filter((m) => m.t === 'load')[1]; assert.equal(mine.state.playing, true); assert.ok(mine.state.position >= 40); assert.equal(mine.byId, ''); assert.equal(mine.room.fileId, two.fileId);
+  let s = await state(); assert.equal(s.playing, true); assert.ok(s.position >= 40); assert.equal(loads(a), 1, 'the others hear nothing');
+  // Another film, one that stands still, or one that is over, does start from the beginning.
+  try { Date.now = () => real() + 7000_000; b.send({ t: 'load', fileId: two.fileId }); assert.ok(await until(() => loads(a) === 2), 'over'); } finally { Date.now = real; }
+  a.send({ t: 'pause', position: 500 }); a.send({ t: 'load', fileId: two.fileId }); assert.ok(await until(() => loads(b) === 4));
+  a.send({ t: 'play', position: 9 }); a.send({ t: 'load', fileId: one.fileId }); assert.ok(await until(() => loads(b) === 5));
+  s = await state(); assert.deepEqual([s.playing, s.position, s.fileId], [false, 0, one.fileId]);
+});
+
 test('a removed account loses its place in a room, and a room goes with its host', async () => {
   const f = mkFile({ title: 'Kamerfilm' }), h = mkFile({ title: 'Volgende' }), gone = mkUser('user', 'Vertrokken'), host = mkUser('user', 'Gastheer');
   const code = (await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId })).json().code;

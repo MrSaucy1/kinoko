@@ -313,6 +313,13 @@ export default async function routes(app) {
           if (me.guest) return;
           const file = db.prepare('SELECT * FROM files WHERE id = ?').get(Number(m.fileId));
           if (!file || !canSeeFile(scopeFor(user), file)) return;
+          // At the end of an episode every player asks for the next one. Whoever is late joins what is already
+          // playing (byId is empty: nobody started anything) instead of stopping it for the others.
+          const state = currentState(room);
+          if (file.id === room.fileId && state.playing && !(file.duration > 0 && state.position >= file.duration)) {
+            socket.send(JSON.stringify({ t: 'load', by: me.name, byId: '', room: describe(room), state, now: Date.now() }));
+            break;
+          }
           Object.assign(room, { fileId: file.id, titleId: file.title_id, episodeId: file.episode_id || 0 });
           room.state = { playing: false, position: 0, at: Date.now() };
           // Whoever may not see the new file leaves the room before it is announced.
