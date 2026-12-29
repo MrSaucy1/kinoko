@@ -598,13 +598,16 @@ export const MIGRATIONS = [
       -- Everything the overviews ask about files, without reading the (large) rows themselves.
       CREATE INDEX IF NOT EXISTS files_overview ON files(title_id, added_at, peer_id, library_id, episode_id, height, width);
 
+      -- All tracks by name, a page at a time.
+      CREATE INDEX IF NOT EXISTS tracks_title ON tracks(title COLLATE NOCASE);
+
       -- Search. Trigrams find any part of a word, whatever accents it carries; the row id is the title's id.
       CREATE VIRTUAL TABLE IF NOT EXISTS titles_fts USING fts5(title, people, tokenize = 'trigram remove_diacritics 1');
     `);
-    // One name per line. A broken or odd list must never stop a title from being saved.
+    // One name per line, an empty line between cast and directors. A broken or odd list must never stop a title from being saved.
     const names = (row, col) => `(SELECT group_concat(CASE j.type WHEN 'object' THEN json_extract(j.value, '$.name') WHEN 'text' THEN j.value END, char(10))
       FROM json_each(CASE WHEN json_valid(${row}.${col}) THEN ${row}.${col} ELSE '[]' END) j)`;
-    const people = (row) => `COALESCE(${names(row, 'cast_json')}, '') || char(10) || COALESCE(${names(row, 'directors')}, '')`;
+    const people = (row) => `COALESCE(${names(row, 'cast_json')}, '') || char(10, 10) || COALESCE(${names(row, 'directors')}, '')`;
     d.exec(`
       CREATE TRIGGER IF NOT EXISTS titles_fts_insert AFTER INSERT ON titles BEGIN
         INSERT OR REPLACE INTO titles_fts (rowid, title, people) VALUES (new.id, new.title, ${people('new')});

@@ -221,9 +221,11 @@ export default async function routes(app) {
   // ---- tracks, genres ---------------------------------------------------------
   app.get('/api/music/tracks', { preHandler: requireUser }, async (req) => {
     const scope = scopeFor(req.user), { limit, offset } = page(req.query), TV = trackSql(scope);
-    const order = req.query.sort === 'recent' ? 't.added_at DESC, t.id DESC' : 't.title COLLATE NOCASE';
+    const order = req.query.sort === 'recent' ? 't.added_at DESC, t.id DESC' : 't.title COLLATE NOCASE, t.id';
     const liked = likedSet(req.user.id);
-    return { total: db.prepare(`SELECT COUNT(*) c FROM tracks t WHERE ${TV}`).get().c, items: db.prepare(`SELECT ${TRACK_COLS} FROM ${TRACK_FROM} WHERE ${TV} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset).map((t) => trackOut(t, liked)) };
+    // First which ones, along the index; artist and album only for those.
+    const ids = db.prepare(`SELECT t.id FROM tracks t WHERE ${TV} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset).map((t) => t.id);
+    return { total: db.prepare(`SELECT COUNT(*) c FROM tracks t WHERE ${TV}`).get().c, items: tracksByIds(ids, scope, liked) };
   });
   app.get('/api/music/genres', { preHandler: requireUser }, async (req) => ({
     items: db.prepare(`SELECT g.id, g.name, COUNT(*) n FROM genres g JOIN track_genres tg ON tg.genre_id = g.id JOIN tracks t ON t.id = tg.track_id WHERE ${trackSql(scopeFor(req.user))} GROUP BY g.id ORDER BY n DESC, g.name`).all().map((g) => ({ id: g.id, name: g.name, tracks: g.n })),
