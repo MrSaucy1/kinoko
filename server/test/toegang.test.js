@@ -404,6 +404,23 @@ test('live tv addresses belong to a session', async () => {
   assert.equal((await get(url)).statusCode, 403); provider.close();
 });
 
+test('live tv addresses stop when the account gets an age limit, also what is already running', async () => {
+  const provider = http.createServer((q, s) => { s.setHeader('content-type', 'video/mp2t'); s.write('beeld'); }); await new Promise((r) => provider.listen(0, '127.0.0.1', r));
+  const src = db.prepare("INSERT INTO iptv_sources (name, kind, url, proxy) VALUES ('L', 'm3u', 'x', 1)").run().lastInsertRowid;
+  db.prepare("INSERT INTO iptv_channels (source_id, ext_id, name, category, url) VALUES (?, 'l', 'Laat', 'Leeftijd', ?)").run(src, `http://127.0.0.1:${provider.address().port}/`);
+  const u = mkUser('user', 'Puber'), url = (await call(app, u, 'GET', '/api/iptv?category=Leeftijd')).json().channels[0].url, hls = `${url.replace('/stream/', '/live/')}/index.m3u8`;
+  const open = async (at) => { const r = await fetch(`http://127.0.0.1:${port}${at}`); return { status: r.status, reader: r.body.getReader() }; };
+  try {
+    const running = await open(url); assert.equal(running.status, 200); await running.reader.read();
+    const early = await open(hls); assert.equal(early.status, 404, 'a good address of a channel that is not running'); await early.reader.cancel();
+    assert.equal((await call(app, admin, 'PUT', `/api/admin/users/${u.id}`, { maxAge: 12 })).statusCode, 200);
+    assert.equal(await Promise.race([running.reader.read().then((r) => (r.done ? 'dicht' : 'data'), () => 'dicht'), new Promise((r) => setTimeout(r, 2000, 'loopt'))]), 'dicht');
+    for (const at of [url, hls]) { const r = await open(at); assert.equal(r.status, 403, at); await r.reader.cancel(); }
+    await call(app, admin, 'PUT', `/api/admin/users/${u.id}`, { maxAge: null });
+    const back = await open(url); assert.equal(back.status, 200, 'and it works again without the limit'); await back.reader.cancel();
+  } finally { provider.closeAllConnections(); provider.close(); }
+});
+
 test('only the real domains count as subtitle and poster source', async () => {
   const f = mkFile({ title: 'Bron' });
   const dl = async (url) => (await call(app, ann, 'POST', `/api/files/${f.fileId}/subtitles/download`, { url, lang: 'nl' })).statusCode;
