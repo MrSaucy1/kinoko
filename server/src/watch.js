@@ -36,6 +36,22 @@ export function guestsBlocked(room) {
   const limited = db.prepare("SELECT * FROM users WHERE role != 'admin' AND (all_libraries = 0 OR max_age IS NOT NULL)").all().map(scopeFor);
   return files.some((f) => limited.some((s) => !canSeeFile(s, f))) ? off : '';
 }
+const GUESTS = 20, GUEST_WAIT = 5 * 60_000;
+/**
+ * How many guests take up a place. Whoever signed up but never connected is forgotten after a few minutes. Somebody
+ * who was in and dropped out may come back with the same token, but does not keep others out in the meantime.
+ */
+function guestCount(room) {
+  const here = new Set([...room.clients.values()].map((c) => c.token)), away = [];
+  let n = 0;
+  for (const [token, g] of room.guests) {
+    if (here.has(token) || Date.now() - g.at < GUEST_WAIT) n++;
+    else if (g.joined) away.push(token);
+    else room.guests.delete(token);
+  }
+  for (const token of away.slice(0, -100)) room.guests.delete(token);
+  return n;
+}
 setGuestCheck((owner, ref) => {
   const room = rooms.get(owner.code);
   return room && room.guests.has(owner.guest) && ref.kind === 'file' && ref.id === room.fileId && !guestsBlocked(room) ? accountOf(room.hostId) : null;
@@ -157,12 +173,13 @@ function identify(room, req) {
   const user = userFromToken(tokenFromRequest(req) || req.query.token);
   if (user) return { id: `u${user.id}`, name: user.name, avatar: user.avatar, guest: false, session: user.session, user };
   const token = String(req.headers['x-guest'] || req.query.guest || ''), g = room.guests.get(token);
+  if (g) g.at = Date.now();
   if (g) return { id: `g${g.n}`, name: g.name, avatar: 'lilac', guest: true, token };
   return null;
 }
 
 setInterval(() => {
-  for (const [code, room] of rooms) if (!room.clients.size && Date.now() - room.emptySince > 30 * 60_000) { if (room.vote) clearTimeout(room.vote.timer); rooms.delete(code); }
+  for (const [code, room] of rooms) if (!room.clients.size && Date.now() - room.emptySince > 30 * 60_000) { if (room.vote) clearTimeout(room.vote.timer); rooms.delete(code); } else guestCount(room);
 }, 60_000).unref();
 
 export default async function routes(app) {
@@ -237,9 +254,9 @@ export default async function routes(app) {
     if (why) throw new HttpError(403, why);
     const name = String(req.body?.name || '').trim().slice(0, 24);
     if (name.length < 2) throw new HttpError(400, 'Vul een naam in van minstens 2 tekens.');
-    if (room.guests.size >= 20) throw new HttpError(429, 'Deze kijksessie zit vol.');
+    if (guestCount(room) >= GUESTS) throw new HttpError(429, 'Deze kijksessie zit vol.');
     const token = randomToken(18);
-    room.guests.set(token, { name, n: ++room.guestSeq });
+    room.guests.set(token, { name, n: ++room.guestSeq, at: Date.now(), joined: false });
     return { guest: token, name };
   });
 
@@ -269,6 +286,7 @@ export default async function routes(app) {
     if (!me) { socket.close(4001, 'unauthorized'); return; }
     try { if (me.guest && guestsBlocked(room)) throw new Error('guests'); allowedIn(room, me.user); } catch { socket.close(4003, 'forbidden'); return; }
     room.clients.set(socket, me);
+    if (me.guest) room.guests.get(me.token).joined = true;
     const limits = { chat: {}, react: {}, vote: {}, control: {} };
     socket.send(JSON.stringify({ t: 'hello', you: me.id, room: describe(room), state: currentState(room), chat: room.chat, now: Date.now() }));
     broadcast(room, { t: 'members', members: members(room), joined: me.name }, socket);
@@ -326,6 +344,7 @@ export default async function routes(app) {
     });
     socket.on('close', () => {
       room.clients.delete(socket);
+      if (me.guest && room.guests.has(me.token)) room.guests.get(me.token).at = Date.now();
       if (!room.clients.size) room.emptySince = Date.now();
       broadcast(room, { t: 'members', members: members(room), left: me.name });
     });

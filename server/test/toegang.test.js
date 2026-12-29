@@ -239,6 +239,24 @@ test('a guest gets no more than the host, takes nothing home, and comes in only 
   await call(app, admin, 'DELETE', `/api/admin/users/${kid.id}`);
 });
 
+test('guests who never show up make room after a few minutes; who is watching stays, and who dropped out may return', async () => {
+  const f = mkFile({ title: 'Volle Kamer' }), code = (await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId, guests: true })).json().code, real = Date.now;
+  const guest = () => app.inject({ method: 'POST', url: `/api/watch/${code}/guest`, payload: { name: 'Gast' } });
+  const play = async (token) => (await app.inject({ method: 'POST', url: `/api/watch/${code}/play`, headers: { 'x-guest': token }, payload: {} })).statusCode;
+  const tokens = []; for (let i = 0; i < 20; i++) tokens.push((await guest()).json().guest);
+  const here = await join(code, `guest=${tokens[0]}`), left = await join(code, `guest=${tokens[1]}`); left.ws.close(); await until(() => left.closed);
+  assert.equal((await guest()).statusCode, 429, 'full');
+  try {
+    Date.now = () => real() + 4 * 60_000; assert.equal((await guest()).statusCode, 429, 'too soon');
+    assert.equal(await play(tokens[2]), 200);   // no connection yet, but a sign of life
+    Date.now = () => real() + 6 * 60_000;
+    const again = []; for (let i = 0; i < 25; i++) again.push((await guest()).statusCode);
+    assert.equal(again.filter((c) => c === 200).length, 18, 'all places but those of the two who are there');
+    assert.equal(await play(tokens[0]), 200); assert.equal(await play(tokens[1]), 200, 'back after a dropped connection'); assert.equal(await play(tokens[3]), 401);
+    assert.equal(here.closed, null);
+  } finally { Date.now = real; here.ws.close(); }
+});
+
 test('a removed account loses its place in a room, and a room goes with its host', async () => {
   const f = mkFile({ title: 'Kamerfilm' }), h = mkFile({ title: 'Volgende' }), gone = mkUser('user', 'Vertrokken'), host = mkUser('user', 'Gastheer');
   const code = (await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId })).json().code;
