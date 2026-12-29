@@ -769,6 +769,7 @@ class PlaybackController extends ChangeNotifier {
       watched: watched,
       paused: paused && room == null && !isOffline,
       keep: isOffline,
+      fileId: isOffline ? null : fileId,
     );
   }
 

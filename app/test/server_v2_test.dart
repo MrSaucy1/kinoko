@@ -369,6 +369,10 @@ void main() {
       eps[1]['versions'] = [version(101)];
       await start(tester, server, const PlayRequest(titleId: 7, episodeId: 1), title: t);
       expect(c.nextEpisode!['id'], 3);
+      engine.at(60);
+      c.pause();
+      await tester.pump();
+      expect(server.to('POST /api/progress').last.body, allOf(containsPair('fileId', 101), isNot(contains('at')))); // now is the server's own clock
     });
 
     player('a title whose files are away says so', (tester, server) async {
