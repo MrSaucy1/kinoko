@@ -112,6 +112,11 @@ class _MyList extends StatefulWidget {
 
 class _MyListState extends State<_MyList> {
   late Future<Json> _future = api.get('/api/home');
+  void _reload() {
+    setState(() {
+      _future = api.get('/api/home');
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -119,9 +124,10 @@ class _MyListState extends State<_MyList> {
       appBar: AppBar(title: const Text('Mijn lijst', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
       body: Loader<Json>(
         future: _future,
+        onRetry: _reload,
         builder: (context, d) {
           final row = listOf(d['rows']).where((r) => r['id'] == 'mylist').firstOrNull;
-          return TitleGrid(listOf(row?['items']), onChanged: () => setState(() => _future = api.get('/api/home')));
+          return TitleGrid(listOf(row?['items']), onChanged: _reload);
         },
       ),
     );
@@ -169,7 +175,9 @@ class _DevicesState extends State<_Devices> {
       appBar: AppBar(title: const Text('Apparaten', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
       body: Loader<Json>(
         future: _future,
-        onRetry: () => setState(() => _future = api.get('/api/auth/sessions')),
+        onRetry: () => setState(() {
+          _future = api.get('/api/auth/sessions');
+        }),
         builder: (context, d) {
           final sessions = listOf(d['sessions']);
           return Center(

@@ -337,7 +337,8 @@ class Loader<T> extends StatelessWidget {
     return FutureBuilder<T>(
       future: future,
       builder: (context, snap) {
-        if (snap.hasError) {
+        // A retry keeps the old error until it is done; show that something happens.
+        if (snap.hasError && snap.connectionState == ConnectionState.done) {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(28),
@@ -350,7 +351,7 @@ class Loader<T> extends StatelessWidget {
             ),
           );
         }
-        if (!snap.hasData) return const Center(child: CircularProgressIndicator(color: K.orchid));
+        if (snap.hasError || !snap.hasData) return const Center(child: CircularProgressIndicator(color: K.orchid));
         return builder(context, snap.data as T);
       },
     );

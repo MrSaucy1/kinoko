@@ -31,7 +31,9 @@ class _BrowseScreenState extends State<BrowseScreen> {
       appBar: AppBar(title: Text(widget.title, style: const TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
       body: Loader<Json>(
         future: _future,
-        onRetry: () => setState(() => _future = api.get(widget.path)),
+        onRetry: () => setState(() {
+        _future = api.get(widget.path);
+      }),
         builder: (context, d) => TitleGrid(listOf(d['items']), onChanged: () {}),
       ),
     );
@@ -77,7 +79,9 @@ class _SearchScreenState extends State<SearchScreen> {
   void _changed(String v) {
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 350), () {
-      setState(() => _future = v.trim().isEmpty ? null : api.get('/api/browse?q=${Uri.encodeQueryComponent(v.trim())}'));
+      setState(() {
+        _future = v.trim().isEmpty ? null : api.get('/api/browse?q=${Uri.encodeQueryComponent(v.trim())}');
+      });
     });
   }
 

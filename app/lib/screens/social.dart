@@ -84,7 +84,11 @@ class _AddToListState extends State<_AddToList> {
               try {
                 final r = await api.post('/api/lists', {'name': name});
                 await api.put('/api/lists/${r['id']}/items/${widget.title['id']}');
-                if (mounted) setState(() => _future = _load());
+                if (mounted) {
+                  setState(() {
+                    _future = _load();
+                  });
+                }
               } catch (e) {
                 if (context.mounted) showMessage(context, e);
               }
@@ -105,7 +109,11 @@ class ListsScreen extends StatefulWidget {
 
 class _ListsScreenState extends State<ListsScreen> {
   late Future<Json> _future = api.get('/api/lists');
-  void _reload() => setState(() => _future = api.get('/api/lists'));
+  void _reload() {
+    setState(() {
+      _future = api.get('/api/lists');
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -175,7 +183,11 @@ class ListScreen extends StatefulWidget {
 
 class _ListScreenState extends State<ListScreen> {
   late Future<Json> _future = api.get('/api/lists/${widget.id}');
-  void _reload() => setState(() => _future = api.get('/api/lists/${widget.id}'));
+  void _reload() {
+    setState(() {
+      _future = api.get('/api/lists/${widget.id}');
+    });
+  }
 
   Future<void> _share(Json d) async {
     try {
@@ -449,7 +461,11 @@ class _WrappedScreenState extends State<WrappedScreen> {
   int? _year;
   late Future<Json> _future = _load();
   Future<Json> _load() => api.get('/api/wrapped${_year == null ? '' : '?year=$_year'}');
-  void _reload() => setState(() => _future = _load());
+  void _reload() {
+    setState(() {
+      _future = _load();
+    });
+  }
 
   static String _time(num sec) => sec >= 3600 ? '${(sec / 3600).toStringAsFixed(1).replaceAll('.', ',')} uur' : '${(sec / 60).round()} min';
 

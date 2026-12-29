@@ -62,7 +62,11 @@ class _HomeScreenState extends State<HomeScreen> {
       // The widget is a convenience; home works without it.
     }
   }
-  void _reload() => setState(() => _future = _fetch());
+  void _reload() {
+    setState(() {
+      _future = _fetch();
+    });
+  }
   void _setKind(String? k) {
     _kind = k;
     _reload();
@@ -88,7 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context, data) {
         final rows = listOf(data['rows']);
         final hero = listOf(data['hero']);
-        if (data['empty'] == true) {
+        if (data['empty'] == true && _kind == null) {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(32),
@@ -140,6 +144,12 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               if (i == 0 && _kind == null) _WatchNightTeaser(pad: pad),
             ],
+            // Nothing under this filter; the pills above stay, so there is a way back.
+            if (rows.isEmpty && hero.isEmpty)
+              Padding(
+                padding: EdgeInsets.fromLTRB(pad, 40, pad, 0),
+                child: Text(_kind == 'show' ? 'Er staan nog geen series op ${api.serverName}.' : 'Er staan nog geen films op ${api.serverName}.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)),
+              ),
             const SizedBox(height: 40),
           ]),
         );

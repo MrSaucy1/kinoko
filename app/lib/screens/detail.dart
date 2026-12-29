@@ -25,7 +25,11 @@ class _DetailScreenState extends State<DetailScreen> {
   String _quality = 'original';
   int? _season;
 
-  void _reload() => setState(() => _future = api.get('/api/titles/${widget.id}'));
+  void _reload() {
+    setState(() {
+      _future = api.get('/api/titles/${widget.id}');
+    });
+  }
 
   Future<void> _play(Json d, {Json? episode, double? resume}) async {
     await openPlayer(context, PlayRequest(titleId: widget.id, episodeId: (episode?['id'] as num?)?.toInt(), fileId: episode == null ? _fileId : null, quality: episode == null ? _quality : 'original', resume: resume));
