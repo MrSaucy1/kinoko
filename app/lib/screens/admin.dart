@@ -36,7 +36,7 @@ class _AdminScreenState extends State<AdminScreen> {
       ..setNavigationDelegate(NavigationDelegate(
         onPageFinished: _onPage,
         onWebResourceError: (e) {
-          if (e.isForMainFrame ?? true) setState(() => _error = 'De server is niet bereikbaar (${e.description}).');
+          if (mounted && (e.isForMainFrame ?? true)) setState(() => _error = 'De server is niet bereikbaar (${e.description}).');
         },
       ));
     _load();

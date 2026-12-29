@@ -197,7 +197,7 @@ test('with ffmpeg: scan, browse, search, playlists, likes, queue, history, strea
   // A removed file disappears, and with it the album that is now empty.
   fs.rmSync(path.join(root, 'Queen/Jazz'), { recursive: true });
   await scanAll(); await idle();
-  assert.equal(db.prepare("SELECT COUNT(*) c FROM albums WHERE title = 'Jazz'").get().c, 0);
+  assert.ok(!(await call(app, ann, 'GET', '/api/music/albums')).json().items.some((a) => a.title === 'Jazz'));
   assert.equal((await call(app, ann, 'GET', `/api/music/playlists/${pl}`)).json().count, 1);
 });
 
@@ -209,6 +209,13 @@ test('music from a linked server is imported, updated and removed with it', () =
   assert.deepEqual(rows.map((r) => [r.title, r.remote_id, r.library_id, r.rg_track_gain]), [['Eerste', 1, null, -7], ['Tweede', 2, null, -7]]);
   assert.equal(importMusic(peer, [t(2, 'Tweede (remaster)')]), 1);
   assert.deepEqual(db.prepare('SELECT title FROM tracks WHERE peer_id = ?').all(peer.id).map((r) => r.title), ['Tweede (remaster)']);
+  // Their disk is away for a while: a liked track is hidden, and comes back as the same one.
+  const liked = db.prepare('SELECT id FROM tracks WHERE peer_id = ?').get(peer.id).id;
+  db.prepare('INSERT INTO music_likes (user_id, track_id, at) VALUES (?,?,1)').run(ann.id, liked);
+  importMusic(peer, []);
+  assert.ok(db.prepare('SELECT missing_since m FROM tracks WHERE id = ?').get(liked).m > 0);
+  importMusic(peer, [t(2, 'Tweede (remaster)')]);
+  assert.deepEqual(db.prepare('SELECT id, missing_since FROM tracks WHERE peer_id = ?').all(peer.id), [{ id: liked, missing_since: null }]);
   db.prepare('DELETE FROM peers WHERE id = ?').run(peer.id);
   assert.equal(db.prepare("SELECT COUNT(*) c FROM tracks WHERE path LIKE 'peer:%'").get().c, 0);
 });

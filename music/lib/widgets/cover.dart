@@ -33,8 +33,10 @@ class CoverCache {
         _pending.remove(url); // try again next time it is shown
         return null;
       }
-      await file.writeAsBytes(r.bodyBytes, flush: true);
-      return file;
+      // Swapped in whole, so an app that is closed halfway leaves no broken picture.
+      final part = File('${file.path}.part');
+      await part.writeAsBytes(r.bodyBytes, flush: true);
+      return await part.rename(file.path);
     } catch (_) {
       _pending.remove(url);
       return null;
@@ -63,7 +65,7 @@ class Cover extends StatelessWidget {
             future: CoverCache.get(abs),
             builder: (_, snap) => snap.data == null
                 ? empty
-                : Image.file(snap.data!, fit: BoxFit.cover, gaplessPlayback: true, cacheWidth: size == null ? 600 : (size! * 3).round(), errorBuilder: (_, __, ___) => empty),
+                : Image.file(snap.data!, fit: BoxFit.cover, gaplessPlayback: true, cacheWidth: ((size ?? 320) * MediaQuery.devicePixelRatioOf(context)).ceil(), errorBuilder: (_, __, ___) => empty),
           );
     return SizedBox(
       width: size,

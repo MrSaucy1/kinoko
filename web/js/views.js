@@ -1,6 +1,7 @@
 // Browsing: shell, home, grids, title detail, Watch Night, Live TV.
 import { api, h, icon, state, go, setView, openModal, mountLayer, toast, act, setToken, fmtRuntime, fmtBitrate, fmtSize, fmtTime, fmtDate, copyText, qrSvg, confirmDialog } from './core.js';
 import { startPlayback, playChannel, playExtra } from './player.js';
+import { metadataDialog } from './library.js';
 
 // ---------------------------------------------------------------------------
 // Shell
@@ -131,8 +132,9 @@ export function tile(c, { wide = false } = {}) {
   const r = c.resume;
   const sub = r && r.episodeId ? `S${r.season} · A${r.episode}${r.name ? ' — ' + r.name : ''}` : [c.year, c.genres && c.genres[0]].filter(Boolean).join(' · ');
   const art = wide ? (c.backdrop || c.poster) : (c.poster || c.backdrop);
-  const el = h(`button.tile${wide ? '.wide' : ''}`, { onclick: () => (r ? startPlayback({ titleId: c.id, episodeId: r.episodeId || 0, resume: r.position }) : openDetail(c.id)), title: c.title },
+  const el = h(`button.tile${wide ? '.wide' : ''}${c.available === false ? '.unavailable' : ''}`, { onclick: () => (r && c.available !== false ? startPlayback({ titleId: c.id, episodeId: r.episodeId || 0, resume: r.position }) : openDetail(c.id)), title: c.title },
     h('div.art', h('div.fallback', c.title), art && lazyImg(art, c.title),
+      c.available === false && h('span.badge.warn.away', 'Niet beschikbaar'),
       h('div.cap', h('b', c.title), h('small', sub)),
       r && r.duration > 0 && h('div.bar', h('i', { style: { width: `${Math.min(100, (r.position / r.duration) * 100)}%` } }))));
   if (r) el.addEventListener('contextmenu', (e) => { e.preventDefault(); openDetail(c.id); });
@@ -255,9 +257,16 @@ export async function homeView(kind = null) {
       state.user.role === 'admin' && h('a.btn.primary', { href: '/beheer/bibliotheken' }, 'Bibliotheek toevoegen')));
     return off;
   }
+  // Everything is away: say so, above what is left of "continue" and the own list.
+  if (data.unavailable && data.rows.every((r) => r.style === 'collection' || r.items.every((c) => c.available === false))) {
+    main.replaceChildren(h('div.empty', h('h2', 'Nu niet beschikbaar'), h('p', 'De bestanden zijn niet gevonden op de server. Er is niets verwijderd: alles staat er weer zodra de schijf of netwerkmap terug is.'),
+      state.user.role === 'admin' && h('a.btn.primary', { href: '/beheer/bibliotheken' }, 'Naar bibliotheken')), data.rows.length > 0 && h('div.rows.flat', { style: { marginTop: 0 } }, data.rows.map((r) => shelf(r))));
+    return off;
+  }
   const hr = hero(data.hero);
   const chips = h('div.chips', h(`a.chip${!kind ? '.on' : ''}`, { href: '/' }, 'Alles'), h(`a.chip${kind === 'movie' ? '.on' : ''}`, { href: '/films' }, 'Films'), h(`a.chip${kind === 'show' ? '.on' : ''}`, { href: '/series' }, 'Series'),
-    data.genres.map((g) => h('a.chip', { href: `/genre/${encodeURIComponent(g)}${kind ? `?kind=${kind}` : ''}` }, g)));
+    data.genres.map((g) => h('a.chip', { href: `/genre/${encodeURIComponent(g)}${kind ? `?kind=${kind}` : ''}` }, g)),
+    h('a.chip', { href: `/bladeren${kind ? `?kind=${kind}` : ''}` }, 'Alles bekijken'));
   const rows = h(`div.rows${hr ? '' : '.flat'}`, chips);
   data.rows.forEach((row, i) => {
     rows.append(shelf(row));
@@ -271,15 +280,76 @@ export async function homeView(kind = null) {
 // ---------------------------------------------------------------------------
 // Grids: search, genre, my list, collection
 // ---------------------------------------------------------------------------
-export async function gridView({ active, title, load, lead }) {
+/** `load(offset)` gives one page of cards; the next one is fetched when the end of the grid comes near. */
+export async function gridView({ active, title, load, lead, controls }) {
   const off = shell(active, h('div.page-head', h('h1', title)), h('div.grid', Array.from({ length: 12 }, () => h('div.tile', h('div.art.skel')))));
-  let data; try { data = await load(); } catch (e) { toast(e.message, 'bad'); return off; }
+  let data; try { data = await load(0); } catch (e) { toast(e.message, 'bad'); return off; }
   const main = document.querySelector('main');
   const items = data.items || [];
+  const grid = h('div.grid', items.map((c) => tile(c)));
   main.replaceChildren(
-    h('div.page-head', h('h1', data.title || title), lead && h('span.muted', lead(data))),
-    items.length ? h('div.grid', items.map((c) => tile(c))) : h('div.empty', h('h2', 'Niets gevonden'), h('p', 'Probeer een andere zoekterm of bekijk alles op de startpagina.')));
-  return off;
+    h('div.page-head', h('h1', data.title || title), lead && h('span.muted', lead(data))), controls,
+    items.length ? grid : h('div.empty', h('h2', 'Niets gevonden'), h('p', 'Probeer een andere zoekterm of bekijk alles op de startpagina.')));
+  const stop = items.length ? loadMore(grid, items, data.total, load) : null;
+  return () => { if (stop) stop(); off(); };
+}
+
+/** Keeps adding pages to `grid` while its end is in sight. Returns a function that stops it. */
+function loadMore(grid, first, total, load) {
+  const shown = new Set(first.map((c) => c.id));
+  let offset = first.length, busy = false;
+  if (!(total > offset)) return () => {};
+  const end = h('div', { style: { height: '1px' } });
+  grid.after(end);
+  const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) next(); }, { rootMargin: '900px' });
+  const stop = () => { seen.disconnect(); end.remove(); };
+  async function next() {
+    if (busy) return; busy = true;
+    try {
+      const d = await load(offset), items = d.items || [];
+      if (!end.isConnected) return;
+      offset += items.length;
+      // A title that was added meanwhile shifts the pages; nothing is shown twice.
+      grid.append(items.filter((c) => !shown.has(c.id)).map((c) => { shown.add(c.id); return tile(c); }));
+      if (!items.length || offset >= d.total) return stop();
+      // Observing again reports at once when the end is still in sight.
+      seen.unobserve(end); seen.observe(end);
+    } catch (e) {
+      toast(e.message, 'bad'); seen.disconnect();
+      end.replaceWith(h('button.btn', { onclick: (ev) => { ev.currentTarget.replaceWith(end); seen.observe(end); } }, 'Meer laden'));
+    } finally { busy = false; }
+  }
+  seen.observe(end);
+  return stop;
+}
+
+const PAGE = 60, BROWSE_KEYS = ['kind', 'genre', 'q', 'sort', 'reverse', 'year', 'yearFrom', 'yearTo', 'minRating', 'resolution', 'library', 'unwatched'];
+/** One page of /api/browse; `params` may hold any of its filters. */
+export const browsePage = (params) => (offset) => {
+  const p = new URLSearchParams({ limit: PAGE, offset });
+  for (const k of BROWSE_KEYS) if (params[k]) p.set(k, params[k]);
+  return api(`/api/browse?${p}`);
+};
+
+/** Every title, a page at a time, with the filters of the address: /bladeren?kind=movie&sort=recent&unwatched=1 */
+export async function browseView(query) {
+  const params = Object.fromEntries(BROWSE_KEYS.map((k) => [k, query.get(k)]).filter(([, v]) => v));
+  let f = { genres: [], years: [], resolutions: [], libraries: [] };
+  try { f = await api(`/api/browse/filters${params.kind ? `?kind=${encodeURIComponent(params.kind)}` : ''}`); } catch { /* the grid works without */ }
+  const set = (key, value) => { const p = new URLSearchParams(params); if (value) p.set(key, value); else p.delete(key); go(`/bladeren?${p}`, { replace: true }); };
+  const choice = (key, label, options) => options.length > 0 && h('select.input', { 'aria-label': label, style: { width: 'auto' }, onchange: (e) => set(key, e.target.value) },
+    [['', label], ...options].map(([v, text]) => h('option', { value: v, selected: String(params[key] || '') === String(v) }, text)));
+  return gridView({
+    active: params.kind || 'home', title: params.kind === 'movie' ? 'Alle films' : params.kind === 'show' ? 'Alle series' : 'Alles', load: browsePage(params), lead: (d) => `${d.total} titels`,
+    controls: h('div.row.wrap', { style: { marginBottom: '18px' } },
+      choice('sort', 'Op titel', [['recent', 'Nieuwste eerst'], ['rating', 'Hoogste beoordeling'], ['year', 'Jaar']]),
+      choice('genre', 'Alle genres', f.genres.map((g) => [g.name, `${g.name} (${g.count})`])),
+      choice('year', 'Alle jaren', f.years.map((y) => [y, y])),
+      choice('minRating', 'Elke beoordeling', [6, 7, 8, 9].map((n) => [n, `${n} of hoger`])),
+      choice('resolution', 'Elke resolutie', f.resolutions.map((r) => [r, r === 'sd' ? 'SD' : r === '4k' ? '4K' : r])),
+      f.libraries.length > 1 && choice('library', 'Alle bibliotheken', f.libraries.map((l) => [l.id, l.name])),
+      choice('unwatched', 'Gezien en ongezien', [['1', 'Nog niet gezien']])),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -304,7 +374,8 @@ function versionPicker(versions, sel, onChange) {
 }
 
 export async function openDetail(id) {
-  let d; try { d = await api(`/api/titles/${id}`); } catch (e) { return toast(e.message, 'bad'); }
+  // A series comes with the season to continue in; the others follow when they are picked.
+  let d; try { d = await api(`/api/titles/${id}?season=next`); } catch (e) { return toast(e.message, 'bad'); }
   const sel = { fileId: null, quality: 'original' };
   const body = h('div');
   let trailer = null, trailerWait;
@@ -322,13 +393,16 @@ export async function openDetail(id) {
   if (d.trailer) trailerWait = setTimeout(() => { if (head.isConnected) trailer = playTrailer(d.trailer, head, { onDone: () => { trailer = null; } }); }, 1200);
 
   const meta = h('div.hero-meta', { style: { margin: '0 0 14px' } }, d.rating && h('span', h('span.star', '★ '), d.rating.toFixed(1)), d.year && h('span', d.year), d.age && h('span.age', { title: 'Kijkwijzer: minimumleeftijd' }, d.age),
-    d.kind === 'movie' ? d.runtime && h('span', fmtRuntime(d.runtime)) : h('span', `${d.seasons.length} seizoen${d.seasons.length === 1 ? '' : 'en'}`));
+    d.kind === 'movie' ? d.runtime && h('span', fmtRuntime(d.runtime)) : d.seasons.length > 0 && h('span', `${d.seasons.length} seizoen${d.seasons.length === 1 ? '' : 'en'}`));
   const side = h('div.side',
     d.cast.length ? h('div', h('b', 'Cast: '), d.cast.slice(0, 4).map((c) => c.name).join(', ')) : null,
     d.genres.length ? h('div', h('b', 'Genres: '), d.genres.join(', ')) : null,
     d.directors.length ? h('div', h('b', d.kind === 'show' ? 'Bedenkers: ' : 'Regie: '), d.directors.join(', ')) : null,
     d.collections.map((c) => h('a', { href: `/collectie/${c.id}`, onclick: () => m.close() }, icon('layers'), c.name)));
   body.append(head, h('div.d-body', h('div', meta, d.tagline && h('p', { style: { fontStyle: 'italic', color: 'var(--lilac)', marginBottom: '10px' } }, d.tagline), h('p', { style: { color: '#d9cfee' } }, d.overview || 'Geen beschrijving beschikbaar.')), side));
+
+  if (d.unavailable) body.querySelector('.d-body').prepend(h('div.note.warn', { style: { gridColumn: '1 / -1' } }, d.unavailable.message));
+  if (state.user.role === 'admin') actions.append(h('button.icon-btn', { title: 'Gegevens aanpassen', 'aria-label': 'Gegevens aanpassen', style: { order: 9 }, onclick: () => { m.close(); metadataDialog(d.id, (id) => openDetail(id || d.id)); } }, icon('gear')));
 
   const together = (fileId) => act(null, async () => {
     const r = await api('/api/watch', { method: 'POST', body: { fileId } });
@@ -341,7 +415,7 @@ export async function openDetail(id) {
   });
 
   if (d.kind === 'movie') {
-    if (!d.versions.length) { actions.append(h('span.badge.warn', 'Geen bestand beschikbaar')); return; }
+    if (!d.versions.length) { actions.append(h('span.badge.warn', 'Nu niet beschikbaar'), listBtn); return; }
     sel.fileId = d.versions[0].fileId;
     const p = d.progress;
     const resume = p && !p.watched && p.position > 30 ? p.position : 0;
@@ -362,10 +436,11 @@ export async function openDetail(id) {
     if (nu) actions.append(h('button.btn.white.lg', { onclick: () => playEp(nu) }, icon('play'), `${nu.progress && nu.progress.position > 0 ? 'Verder' : 'Afspelen'} · S${nu.season} A${nu.episode}`));
     actions.append(listBtn, nu && h('button.icon-btn', { title: 'Samen kijken', 'aria-label': 'Samen kijken', onclick: () => together(nu.versions[0].fileId) }, icon('users')));
     const eps = h('div.eps');
-    const seasonSel = h('select.input', { style: { width: 'auto', height: '38px' }, onchange: () => { season = Number(seasonSel.value); drawEps(); } },
-      d.seasons.map((s) => h('option', { value: s.season, selected: s.season === season }, `Seizoen ${s.season}`)));
+    const seasonSel = h('select.input', { style: { width: 'auto', height: '38px' }, onchange: () => { season = Number(seasonSel.value); pickSeason(season); } },
+      d.seasons.map((s) => h('option', { value: s.season, selected: s.season === season }, s.season === 0 ? 'Specials' : `Seizoen ${s.season}`)));
     function drawEps() {
       const s = d.seasons.find((x) => x.season === season);
+      if (!s) return;   // every episode is away for now
       eps.replaceChildren(s.episodes.map((e) => {
         const best = e.versions[0];
         const others = [...new Set(e.versions.map((v) => v.server.name))];
@@ -377,8 +452,16 @@ export async function openDetail(id) {
             best && h('button.icon-btn', { title: 'Downloaden', 'aria-label': 'Downloaden', style: { width: '34px', height: '34px' }, onclick: (ev) => { ev.stopPropagation(); download(best.fileId); } }, icon('download'))));
       }));
     }
+    async function pickSeason(n) {
+      const s = d.seasons.find((x) => x.season === n);
+      if (s.episodes.length < s.count) {
+        try { s.episodes = (await api(`/api/titles/${d.id}?season=${n}`)).seasons.find((x) => x.season === n)?.episodes || []; } catch (e) { toast(e.message, 'bad'); return; }
+      }
+      if (season === n) drawEps();   // another season may have been picked while this one was on its way
+    }
     drawEps();
-    body.append(h('div.d-section', h('h3', 'Afleveringen', h('span.spacer'), d.seasons.length > 1 ? seasonSel : h('span.muted', { style: { fontSize: '14px', fontWeight: 500 } }, `Seizoen ${season}`)), eps));
+    if (d.unavailableEpisodes) eps.after(h('p.muted', `Nu niet beschikbaar: ${d.unavailableEpisodes.map((e) => `S${e.season} A${e.episode}`).join(', ')}`));
+    if (d.seasons.length) body.append(h('div.d-section', h('h3', 'Afleveringen', h('span.spacer'), d.seasons.length > 1 ? seasonSel : h('span.muted', { style: { fontSize: '14px', fontWeight: 500 } }, `Seizoen ${season}`)), eps));
   }
 
   if (d.cast.length) body.append(h('div.d-section', h('h3', 'Cast'), h('div.cast', d.cast.slice(0, 16).map((c) => h('div', h('div.ph', c.photo ? h('img', { src: c.photo, alt: '', loading: 'lazy' }) : c.name[0]), h('b', c.name), c.role && h('small', c.role))))));

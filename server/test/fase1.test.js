@@ -15,7 +15,7 @@ const { default: catalogRoutes, titleDetail } = await import('../src/catalog.js'
 const { default: backupRoutes, createBackup, listBackups } = await import('../src/backup.js');
 const { default: webhookRoutes, payload, maskUrl, emit } = await import('../src/webhooks.js');
 const { register } = await import('../src/events.js');
-const { debounce, watchLibraries, stopWatching } = await import('../src/watcher.js');
+const { debounce, watchLibraries, checkRoots, stopWatching } = await import('../src/watcher.js');
 
 const app = await makeApp(authRoutes, libraryRoutes, streamRoutes, catalogRoutes, backupRoutes, webhookRoutes);
 const admin = mkUser('admin'), ann = mkUser(), bob = mkUser();
@@ -175,4 +175,16 @@ test('the watcher debounces and notices a new file', async () => {
   fs.mkdirSync(path.join(root, 'Nieuw (2024)')); fs.writeFileSync(path.join(root, 'Nieuw (2024)', 'Nieuw.mkv'), 'x');
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(hits, 1);
+
+  // The share goes away and another folder takes its name: the old watch is blind to it.
+  const hit = () => hits++, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await checkRoots(hit, { wait: 60 }); await wait(200);
+  assert.equal(hits, 1, 'nothing changed');
+  fs.renameSync(root, `${root}-weg`); await wait(300); hits = 0;
+  await checkRoots(hit, { wait: 60 }); await wait(200);
+  assert.equal(hits, 0, 'away');
+  fs.mkdirSync(root); await checkRoots(hit, { wait: 60 }); await wait(300);
+  assert.equal(hits, 1, 'back: look once');
+  fs.writeFileSync(path.join(root, 'Later.mkv'), 'x'); await wait(400);
+  assert.equal(hits, 2, 'and it is watched again');
 });

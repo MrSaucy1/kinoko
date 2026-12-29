@@ -124,7 +124,7 @@ setRemoteSubs({
 // ---------------------------------------------------------------------------
 function exportCatalog(base) {
   const abs = (p) => (p ? base + p : null);
-  const files = db.prepare(`SELECT f.* FROM files f JOIN libraries l ON l.id = f.library_id WHERE f.peer_id IS NULL AND l.shared = 1`).all();
+  const files = db.prepare(`SELECT f.* FROM files f JOIN libraries l ON l.id = f.library_id WHERE f.peer_id IS NULL AND l.shared = 1 AND f.missing_since IS NULL`).all();
   const titles = new Map();
   for (const f of files) {
     if (!titles.has(f.title_id)) {
@@ -156,7 +156,8 @@ export const importCatalog = db.transaction((peer, titles) => {
     if (!rt || !rt.files.length) continue;
     if (seen.size > LIMITS.files) break;
     const t = findOrCreateTitle({ kind: rt.kind, title: rt.title, year: rt.year, imdb_id: rt.imdb_id });
-    if (!t.meta_at) {
+    // What the admin corrected or matched by hand is not taken over from somebody else either.
+    if (!t.meta_at && !t.match_pinned && t.locked === '[]') {
       const local = !!db.prepare('SELECT 1 FROM files WHERE title_id = ? AND peer_id IS NULL').get(t.id);
       // No local metadata yet: adopt what the other server already worked out.
       db.prepare(`UPDATE titles SET imdb_id = COALESCE(imdb_id, ?), tmdb_id = COALESCE(tmdb_id, ?), overview = ?, tagline = ?, genres = ?, cast_json = ?, directors = ?,

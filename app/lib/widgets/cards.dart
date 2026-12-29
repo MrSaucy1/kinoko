@@ -10,13 +10,19 @@ double posterWidth(BuildContext context) {
   return (w / 3.3).clamp(104.0, 170.0);
 }
 
+double wideWidth(BuildContext context) {
+  final w = MediaQuery.sizeOf(context).width;
+  return Device.isTv ? (w / 4.2).clamp(220.0, 340.0) : (w * 0.66).clamp(210.0, 320.0);
+}
+
 class PosterCard extends StatelessWidget {
   final Json item;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool autofocus;
   final double? width;
   final ValueChanged<bool>? onFocus;
-  const PosterCard(this.item, {super.key, required this.onTap, this.autofocus = false, this.width, this.onFocus});
+  const PosterCard(this.item, {super.key, required this.onTap, this.onLongPress, this.autofocus = false, this.width, this.onFocus});
 
   @override
   Widget build(BuildContext context) {
@@ -25,6 +31,7 @@ class PosterCard extends StatelessWidget {
       width: w,
       child: Tappable(
         onTap: onTap,
+        onLongPress: onLongPress,
         autofocus: autofocus,
         onFocus: onFocus,
         radius: 12,
@@ -48,8 +55,7 @@ class WideCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final w = MediaQuery.sizeOf(context).width;
-    final width = Device.isTv ? (w / 4.2).clamp(220.0, 340.0) : (w * 0.66).clamp(210.0, 320.0);
+    final width = wideWidth(context);
     final r = item['resume'] as Json?;
     final sub = r != null && r['episodeId'] != null ? 'S${r['season']} · A${r['episode']}${(r['name'] ?? '') != '' ? ' — ${r['name']}' : ''}' : (item['year']?.toString() ?? '');
     final dur = numOf(r?['duration']), pos = numOf(r?['position']);
@@ -101,8 +107,7 @@ class CollectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final w = MediaQuery.sizeOf(context).width;
-    final width = Device.isTv ? (w / 4.2).clamp(220.0, 340.0) : (w * 0.66).clamp(210.0, 320.0);
+    final width = wideWidth(context);
     final posters = strings(item['posters']);
     return SizedBox(
       width: width,
@@ -154,12 +159,15 @@ class CollectionCard extends StatelessWidget {
   }
 }
 
-/// A titled horizontal row.
+/// A titled horizontal row. Cards are only built (and their pictures only
+/// fetched) when they come near the screen.
 class Shelf extends StatelessWidget {
   final String title;
-  final List<Widget> children;
+  final double height;
+  final List<Json> items;
+  final Widget Function(Json) builder;
   final VoidCallback? onMore;
-  const Shelf({super.key, required this.title, required this.children, this.onMore});
+  const Shelf({super.key, required this.title, required this.height, required this.items, required this.builder, this.onMore});
 
   @override
   Widget build(BuildContext context) {
@@ -174,13 +182,16 @@ class Shelf extends StatelessWidget {
             if (onMore != null && !Device.isTv) GestureDetector(onTap: onMore, child: const Text('Alles ›', style: TextStyle(color: K.orchid, fontWeight: FontWeight.w600))),
           ]),
         ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          clipBehavior: Clip.none,
-          padding: EdgeInsets.symmetric(horizontal: pad, vertical: 8),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            for (var i = 0; i < children.length; i++) Padding(padding: EdgeInsets.only(right: i == children.length - 1 ? 0 : 12), child: children[i]),
-          ]),
+        SizedBox(
+          height: height + 16,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            padding: EdgeInsets.symmetric(horizontal: pad, vertical: 8),
+            itemCount: items.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 12),
+            itemBuilder: (_, i) => builder(items[i]),
+          ),
         ),
       ]),
     );

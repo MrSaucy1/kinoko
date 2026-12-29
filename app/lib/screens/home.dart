@@ -1,13 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:kinoko_core/home_widget.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../core/api.dart';
 import '../core/theme.dart';
+import '../services/home_rows.dart';
 import '../widgets/cards.dart';
 import '../widgets/common.dart';
 import '../widgets/trailer.dart';
@@ -28,41 +25,20 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<Json> _fetch() async {
     final d = await api.get('/api/home${_kind != null ? '?kind=$_kind' : ''}');
-    if (_kind == null && !Device.isTv) unawaited(_feedWidget(d));
-    if (_kind == null && Device.isTv) unawaited(_feedTvHome(d));
+    if (_kind == null) unawaited(feedHomeRows(d));
     return d;
   }
 
-  /// Android TV: the rows "Verder kijken" and "Nieuw" on the TV's own home screen.
-  Future<void> _feedTvHome(Json d) async {
-    List<Json> cards(String id) => [
-          for (final c in listOf(listOf(d['rows']).where((r) => r['id'] == id).firstOrNull?['items']).take(12))
-            {'id': '${c['id']}', 'title': c['title'].toString(), 'subtitle': (c['resume'] as Json?)?['episodeId'] != null ? 'S${(c['resume'] as Json)['season']} · A${(c['resume'] as Json)['episode']}' : (c['year']?.toString() ?? ''), 'poster': api.abs(c['poster']) ?? ''}
-        ];
-    try {
-      await const MethodChannel('kinoko/tvhome').invokeMethod<void>('update', {'continue': cards('continue'), 'recent': cards('recent')});
-    } catch (_) {
-      // Not a TV with a home-screen provider: nothing to fill.
-    }
+  void _reload() {
+    setState(() {
+      _future = _fetch();
+    });
+  }
+  /// After another screen; that one may outlive this one (signed out meanwhile).
+  void _refresh() {
+    if (mounted) _reload();
   }
 
-  /// The home-screen widget shows what the "Verder kijken" row starts with.
-  Future<void> _feedWidget(Json d) async {
-    try {
-      final row = listOf(d['rows']).where((r) => r['id'] == 'continue').firstOrNull;
-      final c = listOf(row?['items']).firstOrNull;
-      if (c == null) return HomeWidget.update(const {'title': '', 'subtitle': '', 'cover': ''});
-      final r = c['resume'] as Json?;
-      final sub = r != null && r['episodeId'] != null ? 'S${r['season']} · A${r['episode']} — verder kijken' : 'Verder kijken';
-      final poster = api.abs(c['poster'] ?? c['backdrop']);
-      final dir = await getApplicationCacheDirectory();
-      final cover = await HomeWidget.picture(poster, File('${dir.path}/widget-${c['id']}.img'));
-      await HomeWidget.update({'title': c['title'].toString(), 'subtitle': sub, 'cover': cover});
-    } catch (_) {
-      // The widget is a convenience; home works without it.
-    }
-  }
-  void _reload() => setState(() => _future = _fetch());
   void _setKind(String? k) {
     _kind = k;
     _reload();
@@ -73,9 +49,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (c['kind'] == 'collection') {
       Navigator.push(context, MaterialPageRoute(builder: (_) => BrowseScreen.collection((c['id'] as num).toInt(), c['title'].toString())));
     } else if (r != null) {
-      openPlayer(context, PlayRequest(titleId: (c['id'] as num).toInt(), episodeId: (r['episodeId'] as num?)?.toInt(), resume: numOf(r['position']))).then((_) => _reload());
+      openPlayer(context, PlayRequest(titleId: (c['id'] as num).toInt(), episodeId: (r['episodeId'] as num?)?.toInt(), resume: numOf(r['position']))).then((_) => _refresh());
     } else {
-      openDetail(context, (c['id'] as num).toInt()).then((_) => _reload());
+      openDetail(context, (c['id'] as num).toInt()).then((_) => _refresh());
     }
   }
 
@@ -88,7 +64,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context, data) {
         final rows = listOf(data['rows']);
         final hero = listOf(data['hero']);
-        if (data['empty'] == true) {
+        if (data['empty'] == true && _kind == null) {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(32),
@@ -106,9 +82,12 @@ class _HomeScreenState extends State<HomeScreen> {
         }
         return RefreshIndicator(
           color: K.orchid,
-          onRefresh: () async => _reload(),
+          onRefresh: () async {
+            _reload();
+            await _future.then((_) {}, onError: (_) {});
+          },
           child: ListView(padding: EdgeInsets.zero, children: [
-            if (hero.isNotEmpty) _Hero(hero, onOpen: (t) => openDetail(context, (t['id'] as num).toInt()).then((_) => _reload()), onPlay: (t) => openPlayer(context, PlayRequest(titleId: (t['id'] as num).toInt())).then((_) => _reload())) else SizedBox(height: MediaQuery.paddingOf(context).top + 16),
+            if (hero.isNotEmpty) _Hero(hero, onOpen: (t) => openDetail(context, (t['id'] as num).toInt()).then((_) => _refresh()), onPlay: (t) => openPlayer(context, PlayRequest(titleId: (t['id'] as num).toInt())).then((_) => _refresh())) else SizedBox(height: MediaQuery.paddingOf(context).top + 16),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.fromLTRB(pad, 14, pad, 18),
@@ -128,18 +107,22 @@ class _HomeScreenState extends State<HomeScreen> {
               Shelf(
                 title: rows[i]['title'].toString(),
                 onMore: rows[i]['genre'] != null ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => BrowseScreen.genre(rows[i]['genre'].toString(), kind: _kind))) : null,
-                children: [
-                  for (final c in listOf(rows[i]['items']))
-                    if (c['kind'] == 'collection')
-                      CollectionCard(c, onTap: () => _openItem(c))
-                    else if (rows[i]['style'] == 'wide')
-                      WideCard(c, onTap: () => _openItem(c), onLongPress: () => openDetail(context, (c['id'] as num).toInt()).then((_) => _reload()))
-                    else
-                      PosterCard(c, onTap: () => _openItem(c)),
-                ],
+                height: rows[i]['style'] == 'wide' || rows[i]['style'] == 'collection' ? wideWidth(context) * 9 / 16 : posterWidth(context) * 1.5,
+                items: listOf(rows[i]['items']),
+                builder: (c) => c['kind'] == 'collection'
+                    ? CollectionCard(c, onTap: () => _openItem(c))
+                    : rows[i]['style'] == 'wide'
+                        ? WideCard(c, onTap: () => _openItem(c), onLongPress: () => openDetail(context, (c['id'] as num).toInt()).then((_) => _refresh()))
+                        : PosterCard(c, onTap: () => _openItem(c)),
               ),
               if (i == 0 && _kind == null) _WatchNightTeaser(pad: pad),
             ],
+            // Nothing under this filter; the pills above stay, so there is a way back.
+            if (rows.isEmpty && hero.isEmpty)
+              Padding(
+                padding: EdgeInsets.fromLTRB(pad, 40, pad, 0),
+                child: Text(_kind == 'show' ? 'Er staan nog geen series op ${api.serverName}.' : 'Er staan nog geen films op ${api.serverName}.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)),
+              ),
             const SizedBox(height: 40),
           ]),
         );
@@ -206,6 +189,8 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
   }
 
   void _next() {
+    // Under the player or on a hidden tab nobody sees it.
+    if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true) || !TickerMode.valuesOf(context).enabled) return;
     setState(() => _index = (_index + 1) % widget.items.length);
     _zoom.forward(from: 0);
   }
@@ -264,7 +249,7 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
         Positioned(
           left: pad,
           right: Device.isTv ? size.width * 0.45 : pad,
-          bottom: 14,
+          bottom: 14 + 50 + 16,
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 500),
             transitionBuilder: (c, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, 0.12), end: Offset.zero).animate(a), child: c)),
@@ -283,15 +268,20 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
                   const SizedBox(height: 12),
                   Text((t['overview'] ?? '').toString(), maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFFD9CFEE), fontSize: 16, height: 1.45)),
                 ],
-                const SizedBox(height: 16),
-                Row(mainAxisSize: MainAxisSize.min, children: [
-                  KButton('Afspelen', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => widget.onPlay(t)),
-                  const SizedBox(width: 10),
-                  KButton('Meer info', icon: Icons.info_outline_rounded, onTap: () => widget.onOpen(t)),
-                ]),
               ],
             ),
           ),
+        ),
+        // Outside the switcher: on a tv one of these has focus, and replacing it would lose that.
+        Positioned(
+          left: pad,
+          right: pad,
+          bottom: 14,
+          child: Row(mainAxisAlignment: Device.isTv ? MainAxisAlignment.start : MainAxisAlignment.center, children: [
+            Flexible(child: KButton('Afspelen', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => widget.onPlay(t))),
+            const SizedBox(width: 10),
+            Flexible(child: KButton('Meer info', icon: Icons.info_outline_rounded, onTap: () => widget.onOpen(t))),
+          ]),
         ),
       ]),
     );

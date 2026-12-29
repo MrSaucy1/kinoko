@@ -57,7 +57,7 @@ export function buildGroups(titles) {
 }
 
 export const rebuildCollections = db.transaction(() => {
-  const titles = db.prepare("SELECT id, title, year, tmdb_collection, series_json FROM titles WHERE kind = 'movie'").all();
+  const titles = db.prepare("SELECT id, title, year, tmdb_collection, series_json FROM titles WHERE kind = 'movie' AND id IN (SELECT title_id FROM files)").all();
   const years = new Map(titles.map((t) => [t.id, t.year || 9999]));
   const groups = buildGroups(titles);
   const keep = new Set(groups.map((g) => g.key));

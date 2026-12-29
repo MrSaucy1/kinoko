@@ -44,12 +44,12 @@ export async function generate(file) {
 /** Works through every file that still needs previews, one at a time. */
 export async function generatePending() {
   if (trickState.running || !(await ffmpegAvailable())) return;
-  const rows = db.prepare('SELECT f.* FROM files f JOIN libraries l ON l.id = f.library_id WHERE f.peer_id IS NULL AND l.trickplay = 1 AND f.trickplay IS NULL ORDER BY f.added_at DESC').all();
+  const rows = db.prepare('SELECT f.* FROM files f JOIN libraries l ON l.id = f.library_id WHERE f.peer_id IS NULL AND f.missing_since IS NULL AND l.trickplay = 1 AND f.trickplay IS NULL ORDER BY f.added_at DESC').all();
   Object.assign(trickState, { running: true, done: 0, total: rows.length });
   try {
     for (const f of rows) {
       // The library may have been switched off, or the file removed, while we were busy.
-      if (db.prepare('SELECT 1 FROM files f JOIN libraries l ON l.id = f.library_id WHERE f.id = ? AND l.trickplay = 1').get(f.id)) {
+      if (db.prepare('SELECT 1 FROM files f JOIN libraries l ON l.id = f.library_id WHERE f.id = ? AND f.missing_since IS NULL AND l.trickplay = 1').get(f.id)) {
         try { await generate(f); } catch (e) { console.error('[trickplay]', path.basename(f.path), e.message); }
       }
       trickState.done++;
