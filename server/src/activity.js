@@ -35,7 +35,7 @@ export function trackPlay(who, file, play, tickets = [], { transfer = false } = 
   const id = randomToken(9);
   plays.set(id, {
     id, viewer: viewerKey(who.owner), transfer, userId: who.user?.id || 0, user: who.name, session: who.owner.session?.slice(0, 12) || '', device: who.device ?? who.user?.device ?? '', titleId: file.title_id, episodeId: file.episode_id || 0,
-    title: t ? t.title : '', episode: e ? `S${e.season} A${e.episode}` : (file.extraName || ''), mode: transfer ? 'download' : play.mode, quality: play.quality, remote: !!file.peer_id,
+    title: t ? t.title : '', episode: e ? `S${e.season} A${e.episode}` : (file.extraName || ''), mode: transfer ? 'download' : play.mode, method: transfer ? null : play.method || null, reason: transfer ? '' : play.reason || '', quality: play.quality, remote: !!file.peer_id,
     height: file.height, bitrate: file.bitrate, hlsId: play.sessionId || null, tickets, position: 0, duration: file.duration || 0,
     paused: false, startedAt: Date.now(), lastSeen: Date.now(),
   });

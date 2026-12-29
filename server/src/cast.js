@@ -10,8 +10,8 @@ import { config } from './config.js';
 import { requireUser } from './auth.js';
 import { requireFile } from './access.js';
 import { playLocal, applyLimit, limitFor, stripOriginal } from './stream.js';
-import { issueTicket, sessionOwner } from './tickets.js';
-import { trackPlay } from './activity.js';
+import { issueTicket, revokeTicket, sessionOwner } from './tickets.js';
+import { trackPlay, stopStream } from './activity.js';
 
 // ---------------------------------------------------------------------------
 // Chromecast speaks protobuf over TLS. One message type, six fields: small enough to write out.
@@ -204,7 +204,18 @@ export function baseFor(deviceHost) {
 }
 const MIME = { mp4: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo', ts: 'video/mp2t', mov: 'video/quicktime' };
 
-const sessions = new Map();   // device id -> { link?, userId, title }
+const sessions = new Map();   // device id -> { link?, userId, title, playId?, tickets }
+/** Ends what was handed out for a cast: its conversion, its place and its links. */
+function endCast(c) {
+  if (c.playId) stopStream(c.playId);
+  for (const t of c.tickets) revokeTicket(t);
+}
+/** Notes what a device plays now; whatever it was playing before is over. */
+function nowPlays(id, cast) {
+  const old = sessions.get(id);
+  if (old) { if (old.link) old.link.close(); endCast(old); }
+  if (cast) sessions.set(id, cast); else sessions.delete(id);
+}
 
 export default async function routes(app) {
   app.get('/api/cast/devices', { preHandler: requireUser }, async () => ({
@@ -215,40 +226,47 @@ export default async function routes(app) {
     const device = devices.get(String(req.params.id));
     if (!device) throw new HttpError(404, 'Dit apparaat is niet (meer) gevonden. Zoek opnieuw.');
     const b = req.body || {}, base = baseFor(device.host), position = Math.max(0, Number(b.position) || 0);
+    const cast = { userId: req.user.id, title: '', playId: null, tickets: [] };
     let url, type, meta;
+    // Somebody's own previous cast makes room before the next one asks for a place. What another viewer has on this
+    // device only ends once the device has really taken over.
+    const makeRoom = () => { if (sessions.get(device.id)?.userId === req.user.id) nowPlays(device.id, null); };
     if (b.trackId) {
       const { requireTrack } = await import('./musicapi.js'); const { audioMime } = await import('./music.js');
       const t = requireTrack(req.user, b.trackId);
       if (t.peer_id) throw new HttpError(400, 'Nummers van een gekoppelde server kunnen nog niet gecast worden.');
+      makeRoom();
       // Chromecasts do not play every lossless format; 320 kbps AAC plays everywhere.
       const direct = ['mp3', 'aac', 'opus', 'vorbis', 'flac'].includes(t.codec);
-      url = `${base}/api/music/stream/${issueTicket(sessionOwner(req.user), { kind: 'track', id: t.id })}${direct ? '' : '?q=320&f=aac'}`; type = direct ? audioMime(t.path) : 'audio/mp4';
+      url = `${base}/api/music/stream/${issueTicket(sessionOwner(req.user), { kind: 'track', id: t.id }, 12, { list: cast.tickets })}${direct ? '' : '?q=320&f=aac'}`; type = direct ? audioMime(t.path) : 'audio/mp4';
       const m = db.prepare('SELECT ar.name artist, al.id album, al.cover FROM artists ar, albums al WHERE ar.id = ? AND al.id = ?').get(t.artist_id, t.album_id) || {};
       meta = { music: true, title: t.title, subtitle: m.artist, image: m.cover ? `${base}/api/music/cover/album/${m.album}` : null };
     } else {
       const file = requireFile(req.user, b.fileId);
       if (file.peer_id) throw new HttpError(400, 'Titels van een gekoppelde server kunnen nog niet gecast worden.');
       const lim = applyLimit(file, { quality: b.quality || 'original', caps: device.kind === 'chromecast' ? CHROMECAST_CAPS : 'any' }, limitFor(req.user));
-      const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, device: device.name, tickets: [] };
-      const play = stripOriginal(playLocal(file, lim.body, ctx), lim.capped);
+      const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, device: device.name, tickets: cast.tickets };
+      makeRoom();
+      const play = stripOriginal(await playLocal(file, lim.body, ctx), lim.capped);
       // Its own entry next to what this browser or phone is playing itself; it lasts as long as the device keeps fetching.
-      trackPlay(ctx, file, play, ctx.tickets, { transfer: true });
+      cast.playId = trackPlay(ctx, file, play, ctx.tickets, { transfer: true });
       url = base + play.url; type = play.mode === 'hls' ? 'application/x-mpegURL' : (MIME[file.container] || 'video/mp4');
       const t = db.prepare('SELECT id, title, poster FROM titles WHERE id = ?').get(file.title_id);
       meta = { title: t ? t.title : 'Kinoko', image: t && t.poster ? `${base}/api/img/t/${t.id}/poster` : null };
     }
-    const old = sessions.get(device.id); if (old && old.link) old.link.close();
+    cast.title = meta.title;
     if (device.kind === 'chromecast') {
-      const link = new CastLink(device.host, device.port);
+      const link = new CastLink(device.host, device.port), before = sessions.get(device.id);
+      if (before?.link) before.link.close();
       try { await link.connect(); await link.load(url, type, meta, position); }
-      catch { link.close(); throw new HttpError(502, `${device.name} kon dit niet afspelen of reageert niet.`); }
-      sessions.set(device.id, { link, userId: req.user.id, title: meta.title });
+      catch { link.close(); endCast(cast); throw new HttpError(502, `${device.name} kon dit niet afspelen of reageert niet.`); }
+      nowPlays(device.id, { ...cast, link });
     } else {
       const didl = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="0" parentID="-1" restricted="1"><dc:title>${xml(meta.title)}</dc:title><upnp:class>object.item.${meta.music ? 'audioItem.musicTrack' : 'videoItem'}</upnp:class><res protocolInfo="http-get:*:${type}:*">${xml(url)}</res></item></DIDL-Lite>`;
-      await dlna(device, 'SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: didl });
-      await dlna(device, 'Play', { Speed: '1' });
+      try { await dlna(device, 'SetAVTransportURI', { CurrentURI: url, CurrentURIMetaData: didl }); await dlna(device, 'Play', { Speed: '1' }); }
+      catch (e) { endCast(cast); throw e; }
       if (position > 5) await dlna(device, 'Seek', { Unit: 'REL_TIME', Target: hms(position) }).catch(() => {});
-      sessions.set(device.id, { userId: req.user.id, title: meta.title });
+      nowPlays(device.id, cast);
     }
     return { ok: true, device: device.name, title: meta.title };
   });
@@ -259,12 +277,16 @@ export default async function routes(app) {
     if (!device || !s || (s.userId !== req.user.id && req.user.role !== 'admin')) throw new HttpError(404, 'Hier speelt niets van jou.');
     const cmd = String(req.body?.cmd || ''), position = Math.max(0, Number(req.body?.position) || 0);
     if (!['play', 'pause', 'stop', 'seek'].includes(cmd)) throw new HttpError(400, 'Onbekende opdracht.');
-    if (device.kind === 'chromecast') s.link.control(cmd, position);
+    if (cmd === 'stop') {
+      // The place is free again whatever the device answers.
+      try { if (s.link) s.link.control('stop'); else await dlna(device, 'Stop'); }
+      finally { if (sessions.get(device.id) === s) nowPlays(device.id, null); }
+      return { ok: true };
+    }
+    if (s.link) s.link.control(cmd, position);
     else if (cmd === 'play') await dlna(device, 'Play', { Speed: '1' });
     else if (cmd === 'pause') await dlna(device, 'Pause');
-    else if (cmd === 'stop') await dlna(device, 'Stop');
     else await dlna(device, 'Seek', { Unit: 'REL_TIME', Target: hms(position) });
-    if (cmd === 'stop') { if (s.link) s.link.close(); sessions.delete(device.id); }
     return { ok: true };
   });
 }

@@ -71,19 +71,34 @@ export async function requirePeer(req) {
 // ---------------------------------------------------------------------------
 /**
  * The address on this server for media of a linked one. It carries a ticket of our own next to the linked
- * server's: only the viewer it was made for can use it, and only while that viewer may see the title.
+ * server's: only the viewer it was made for can use it, only while that viewer may see the title, and only for
+ * this one address (a playlist or a set of preview sheets: for what is in the same folder).
  */
-export const relay = (peer, path, owner, ref, opts = {}) => `/api/peer/${peer.id}/${issueTicket(owner, ref, 48, { ...opts, relay: peer.id })}/${path}`;
+const scopeOf = (path) => { const p = path.split('?')[0]; return /^hls\/|\/$/.test(p) ? p.replace(/[^/]*$/, '') : p; };
+const inScope = (scope, path) => (scope.endsWith('/') ? path.startsWith(scope) : path === scope);
+export const relay = (peer, path, owner, ref, opts = {}) => `/api/peer/${peer.id}/${issueTicket(owner, ref, 48, { ...opts, relay: peer.id, scope: scopeOf(path) })}/${path}`;
+
+// A conversion on a linked server takes up a place there. When its viewer is done, here or because the link was
+// withdrawn, that server is told at once; the next film from there waits for it, so it finds the place free.
+const closing = new Map();   // promise -> peer id
+function release(peerId, path) {
+  const peer = db.prepare('SELECT * FROM peers WHERE id = ?').get(peerId);
+  if (!peer?.out_key) return;
+  const job = peerFetch(peer, `/api/${path.replace(/\/index\.m3u8$/, '')}`, { method: 'DELETE', timeout: 5000 }).catch(() => {}).finally(() => closing.delete(job));
+  closing.set(job, peerId);
+}
 
 export async function remotePlay(file, body, ctx) {
   const peer = db.prepare('SELECT * FROM peers WHERE id = ?').get(file.peer_id);
   if (!peer || !peer.out_key) throw new HttpError(502, 'De koppeling met deze server bestaat niet meer.');
-  const r = cleanPlay(await peerFetch(peer, '/api/federation/play', { method: 'POST', body: { fileId: file.remote_id, quality: body.quality, audio: body.audio, caps: body.caps } }));
+  await Promise.all([...closing].filter(([, id]) => id === peer.id).map(([job]) => job));
+  const r = cleanPlay(await peerFetch(peer, '/api/federation/play', { method: 'POST', body: { fileId: file.remote_id, quality: body.quality, audio: body.audio, caps: body.caps, avoid: body.avoid, burnSub: body.burnSub, position: body.position, relay: 2, share: ctx.share } }));
   if (!r) throw new HttpError(502, `Server "${peer.name}" gaf een onbruikbaar antwoord.`);
   const ref = { kind: 'file', id: file.id }, via = (path, opts) => relay(peer, path, ctx.owner, ref, { list: ctx.tickets, ...opts });
   const { path, download, trickplay, subtitles, ...rest } = r;
+  const url = via(path, r.mode === 'direct' ? { original: true } : { onEnd: () => release(peer.id, path) });
   return {
-    ...rest, fileId: file.id, url: via(path, { original: r.mode === 'direct' }), ...(download && { download: via(download, { original: true }) }),
+    ...rest, fileId: file.id, url, ...(r.mode === 'hls' && { sessionId: ctx.tickets.at(-1) }), ...(download && { download: via(download, { original: true }) }),
     ...(trickplay && { trickplay: { ...trickplay, path: undefined, base: via(trickplay.path) } }),
     subtitles: subtitles.map(({ path: p, ...x }) => ({ ...x, url: via(p) })),
     via: peer.name,
@@ -325,7 +340,11 @@ export default async function routes(app) {
   app.post('/api/federation/play', { preHandler: requirePeer }, async (req) => {
     const file = sharedFile(Number(req.body?.fileId));
     const ctx = { owner: peerOwner(req.peer), name: `${req.peer.name} (gekoppelde server)`, tickets: [] };
-    const play = playLocal(file, req.body || {}, ctx);
+    const { quality, audio, caps, avoid, burnSub, position, relay: version, share } = req.body || {};
+    // People who watch together over there may share one conversion here.
+    if (typeof share === 'string' && /^[\w-]{12,64}$/.test(share)) ctx.share = `p${req.peer.id}:${share}`;
+    // An older server cannot pass a remux on, so its viewers get what that version knows: the file itself or a conversion.
+    const play = await playLocal(file, version >= 2 ? { quality, audio, caps, avoid, burnSub, position } : { quality, audio, caps: caps?.v ? { ...caps, v: undefined } : caps }, ctx);
     trackPlay(ctx, file, play, ctx.tickets, { transfer: play.mode === 'direct' });
     return play;
   });
@@ -348,8 +367,10 @@ export default async function routes(app) {
     const peer = use && use.entry.relay === Number(req.params.id) && db.prepare('SELECT * FROM peers WHERE id = ?').get(use.entry.relay);
     if (!peer) throw new HttpError(403, 'Deze link is verlopen.');
     if (!kind) throw new HttpError(404, 'Niet gevonden.');
+    if (!inScope(use.entry.scope, rest)) throw new HttpError(403, 'Deze link is niet voor dit bestand.');
     const download = kind === 'stream' && req.query.download === '1';
-    if (use.entry.original) {
+    // A stream is the original by definition, whatever the link was handed out as.
+    if (use.entry.original || kind === 'stream') {
       const file = db.prepare('SELECT * FROM files WHERE id = ?').get(use.id);
       if (!file || applyLimit(file, {}, limitFor(use.user)).capped || (download && use.owner.type === 'guest')) throw new HttpError(403, 'Het origineel is niet beschikbaar voor dit account.');
     }
@@ -380,7 +401,7 @@ export default async function routes(app) {
       if (sniff(buf) !== 'image/jpeg') throw new HttpError(404, 'Niet gevonden.');
       return reply.header('Content-Type', 'image/jpeg').header('Cache-Control', 'private, max-age=86400').send(buf);
     }
-    reply.code(r.status).header('Content-Type', kind === 'segment' ? 'video/mp2t' : streamType(r.headers.get('content-type')));
+    reply.code(r.status).header('Content-Type', kind === 'segment' ? (rest.endsWith('.ts') ? 'video/mp2t' : 'video/mp4') : streamType(r.headers.get('content-type')));
     for (const [h, re] of [['content-length', /^\d+$/], ['content-range', /^bytes \d+-\d+\/\d+$/], ['accept-ranges', /^bytes$/]]) { const v = r.headers.get(h); if (v && re.test(v)) reply.header(h, v); }
     if (kind === 'segment') reply.header('Cache-Control', 'no-store');
     if (download) { const name = /^attachment; filename\*=UTF-8''([\w%.!~*'()-]{1,600})$/.exec(r.headers.get('content-disposition') || ''); reply.header('Content-Disposition', name ? name[0] : 'attachment'); }

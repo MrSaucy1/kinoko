@@ -42,7 +42,8 @@ export function parsePeerImage(source) {
 
 const audioTrack = (a, i) => { const p = obj(a); return { index: int(p.index, 0, 200) ?? i, codec: word(p.codec), channels: int(p.channels, 1, 64) ?? 2, lang: word(p.lang, 8) || 'und', title: text(p.title, 100), default: p.default === true }; };
 const subTrack = (s, i) => { const p = obj(s); return { index: int(p.index, 0, 200) ?? i, codec: word(p.codec), text: p.text === true, lang: word(p.lang, 8) || 'und', title: text(p.title, 100), forced: p.forced === true }; };
-export const cleanStreams = (v) => ({ audio: list(obj(v).audio, 60, audioTrack), subs: list(obj(v).subs, 100, subTrack) });
+const videoInfo = (v) => { const p = obj(v), dv = obj(p.dv), profile = int(dv.profile, 0, 20); return { profile: text(p.profile, 40), level: int(p.level, 0, 1000) ?? 0, bits: int(p.bits, 0, 16) ?? 0, chroma: word(p.chroma, 4), transfer: word(p.transfer), start: num(p.start, -1e6, 1e6) ?? 0, interlaced: p.interlaced === true, ...(profile !== null && { dv: { profile, compat: int(dv.compat, 0, 20) ?? 0 } }) }; };
+export const cleanStreams = (v) => ({ audio: list(obj(v).audio, 60, audioTrack), subs: list(obj(v).subs, 100, subTrack), ...(obj(v).video && { video: videoInfo(v.video) }) });
 
 function cleanEpisode(v, peerId) {
   const p = obj(v), season = int(p.season, 0, 9999), episode = int(p.episode, 0, 99999);
@@ -83,7 +84,7 @@ export function cleanTrack(v, peerId) {
 // ---------------------------------------------------------------------------
 const T = '[\\w-]{8,100}';
 const MEDIA_PATHS = [
-  ['stream', new RegExp(`^stream/${T}$`)], ['playlist', new RegExp(`^hls/${T}/index\\.m3u8$`)], ['segment', new RegExp(`^hls/${T}/\\d{1,6}\\.ts$`)],
+  ['stream', new RegExp(`^stream/${T}$`)], ['playlist', new RegExp(`^hls/${T}/index\\.m3u8$`)], ['segment', new RegExp(`^hls/${T}/(?:\\d{1,6}\\.(?:ts|m4s)|init\\.mp4)$`)],
   ['subs', new RegExp(`^subs/\\d{1,12}/${T}\\.vtt$`)], ['sheet', new RegExp(`^trickplay/${T}/\\d{1,3}\\.jpg$`)], ['music', new RegExp(`^music/stream/${T}$`)],
 ];
 /** What kind of media a path (without "/api/") is, or null when it is not one we pass on. */
@@ -111,12 +112,23 @@ export const streamType = (v) => { const t = String(v || '').split(';')[0].trim(
 export function cleanPlaylist(body) {
   const lines = String(body).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines[0] !== '#EXTM3U') return null;
-  for (const l of lines) if (l.startsWith('#') ? !/^#EXT(?:M3U|INF:[\d.]+,|-X-(?:VERSION:\d+|TARGETDURATION:\d+|MEDIA-SEQUENCE:\d+|PLAYLIST-TYPE:VOD|INDEPENDENT-SEGMENTS|ENDLIST))$/.test(l) : !/^\d{1,6}\.ts$/.test(l)) return null;
+  for (const l of lines) if (l.startsWith('#') ? !/^#EXT(?:M3U|INF:[\d.]+,|-X-(?:VERSION:\d+|TARGETDURATION:\d+|MEDIA-SEQUENCE:\d+|PLAYLIST-TYPE:VOD|INDEPENDENT-SEGMENTS|MAP:URI="init\.mp4"|ENDLIST))$/.test(l) : !/^\d{1,6}\.(?:ts|m4s)$/.test(l)) return null;
   return lines.join('\n') + '\n';
 }
 
 const span = (m) => { const p = obj(m), start = num(p.start, 0, 1e7), end = num(p.end, 0, 1e7); return start !== null && end !== null && end > start ? { start, end, source: word(p.source) } : null; };
-export const cleanSubtitle = (v) => { const p = obj(v), path = mediaPath(p.url, ['subs']); return path ? { id: int(p.id, 1, Number.MAX_SAFE_INTEGER) ?? 0, lang: word(p.lang, 8) || 'und', label: text(p.label, 120), source: word(p.source), path } : null; };
+export const cleanSubtitle = (v) => { const p = obj(v), path = mediaPath(p.url, ['subs']); return path ? { id: int(p.id, 1, Number.MAX_SAFE_INTEGER) ?? 0, lang: word(p.lang, 8) || 'und', label: text(p.label, 120), source: word(p.source), forced: p.forced === true, path } : null; };
+/** How it is played and why. An older server says nothing about it; then these fields are left out. */
+function cleanHow(p) {
+  if (!['direct', 'remux', 'transcode'].includes(p.method)) return {};
+  const v = obj(p.video);
+  return {
+    method: p.method, reason: text(p.reason, 400), reasons: list(p.reasons, 12, (x) => word(x)), audioIndex: int(p.audioIndex, 0, 200) ?? 0, burnSub: int(p.burnSub, 0, 200), forcedSub: int(p.forcedSub, 1, Number.MAX_SAFE_INTEGER),
+    burnSubs: list(p.burnSubs, 100, (x) => { const s = obj(x), index = int(s.index, 0, 200); return index === null ? null : { index, lang: word(s.lang, 8) || 'und', title: text(s.title, 100), forced: s.forced === true }; }),
+    video: { codec: word(v.codec), bits: int(v.bits, 0, 16) ?? 0, range: word(v.range, 8), height: int(v.height, 0, 32768) ?? 0, bitrate: int(v.bitrate, 0, 1e10) ?? 0, container: word(v.container) }, audioOut: word(p.audioOut),
+    chapters: list(p.chapters, 300, (x) => { const c = obj(x), start = num(c.start, 0, 1e7), end = num(c.end, 0, 1e7); return start !== null && end !== null && end > start ? { start, end, title: text(c.title, 200) } : null; }),
+  };
+}
 /** The answer to "play this file": known fields only, with media addresses as paths still to be relayed. */
 export function cleanPlay(v) {
   const p = obj(v), mode = p.mode === 'hls' ? 'hls' : 'direct', path = mediaPath(p.url, [mode === 'hls' ? 'playlist' : 'stream']);
@@ -128,7 +140,7 @@ export function cleanPlay(v) {
   return {
     mode, quality: ['original', '1080', '720', '480', '360'].includes(String(p.quality)) ? String(p.quality) : 'original', path, download: mediaPath(p.download, ['stream']),
     duration: num(p.duration, 0, 1e7) ?? 0, hdr: p.hdr === true, markers: { ...(intro && { intro }), ...(credits && { credits }) }, audio: cleanStreams({ audio: p.audio }).audio,
-    subtitles: list(p.subtitles, 200, cleanSubtitle), ...(sheets && dims.every(([, n]) => n) && { trickplay: { ...Object.fromEntries(dims), path: sheets.slice(0, -5) } }),
+    subtitles: list(p.subtitles, 200, cleanSubtitle), ...cleanHow(p), ...(sheets && dims.every(([, n]) => n) && { trickplay: { ...Object.fromEntries(dims), path: sheets.slice(0, -5) } }),
   };
 }
 export const cleanSubSearch = (v) => ({ results: list(obj(v).results, 50, (r) => { const p = obj(r); return typeof p.url === 'string' && /^https:\/\/(?:[a-z0-9-]+\.)*strem\.io\//.test(p.url) ? { id: text(String(p.id ?? ''), 60), lang: word(p.lang, 8) || 'und', label: text(p.label, 120), url: p.url.slice(0, 500) } : null; }) });

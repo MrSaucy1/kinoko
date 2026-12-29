@@ -49,7 +49,10 @@ const tickets = new Map();     // ticket -> { owner, ref, expires, open, ... }
 const byOwner = new Map();     // owner key -> Set(ticket), so one owner cannot fill the memory
 const MAX_PER_OWNER = 20_000;
 
-/** `extra` may carry `relay` (a linked server's address), `original` (the untouched file) or `list` (collects what was issued). */
+/**
+ * `extra` may carry `relay` (a linked server's address), `original` (the untouched file), `list` (collects what was
+ * issued) or `onEnd` (runs once when the ticket stops being valid, for what is kept elsewhere on its behalf).
+ */
 export function issueTicket(owner, ref, hours = 12, { list = null, ...extra } = {}) {
   if (!owner) throw new Error('ticket zonder eigenaar');
   const t = randomToken(24), key = ownerKey(owner);
@@ -66,7 +69,10 @@ export function revokeTicket(t) {
   tickets.delete(t);
   const mine = byOwner.get(ownerKey(e.owner)); if (mine) { mine.delete(t); if (!mine.size) byOwner.delete(ownerKey(e.owner)); }
   for (const raw of e.open) raw.destroy();
+  if (e.onEnd) e.onEnd();
 }
+/** The viewer is done with this ticket: ends it when something is kept on its behalf. */
+export const finishTicket = (t) => { if (tickets.get(t)?.onEnd) revokeTicket(t); };
 /** What a ticket stands for, when it is of this kind and its owner still has access. Adds `user` (see `allowed`). */
 export function useTicket(t, kind, { relay = false } = {}) {
   const e = tickets.get(String(t));

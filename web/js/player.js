@@ -1,22 +1,21 @@
-// The web player: direct play or HLS, skip intro, next-episode countdown,
-// subtitles (incl. online search), version/quality switching, Watch Together.
+// The web player: subtitles (incl. online search), sound, versions and quality, chapters, episodes, skip intro,
+// next-episode countdown, sleep timer, statistics, Watch Together. Getting the film into the <video> element and
+// recovering from failures is in playback.js; looks are in css/player.css and app.css.
 import { api, h, svg, parseData, icon, state, go, toast, act, mountLayer, openModal, fmtTime, fmtBitrate } from './core.js';
 import { inviteDialog } from './views.js';
-
-function browserCaps() {
-  const v = document.createElement('video');
-  const can = (t) => v.canPlayType(t) !== '';
-  const vcodecs = ['h264'];
-  if (can('video/mp4; codecs="hvc1.1.6.L93.B0"')) vcodecs.push('hevc');
-  if (can('video/webm; codecs="vp9"')) vcodecs.push('vp9', 'vp8');
-  if (can('video/mp4; codecs="av01.0.05M.08"')) vcodecs.push('av1');
-  const acodecs = ['aac', 'mp3'];
-  if (can('audio/webm; codecs="opus"')) acodecs.push('opus', 'vorbis');
-  if (can('audio/flac')) acodecs.push('flac');
-  return { containers: ['mp4', 'webm', 'mov'], vcodecs, acodecs };
-}
+import { browserCaps, openMedia, afterFailure, reallyEnded, episodeAfter } from './playback.js';
 
 const Q_LABEL = { original: 'Origineel', 1080: '1080p', 720: '720p', 480: '480p', 360: '360p' };
+const METHOD = { direct: 'Origineel bestand', remux: 'Origineel beeld, andere verpakking', transcode: 'Omgezet door de server' };
+const RANGE = { sdr: 'SDR', hdr10: 'HDR10', hlg: 'HLG', dv: 'Dolby Vision' };
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const KEYS = [['Spatie of K', 'Afspelen of pauzeren'], ['← → of J L', '10 seconden terug of vooruit'], ['↑ ↓', 'Geluid harder of zachter'], ['M', 'Geluid uit of aan'], ['0 – 9', 'Naar 0% – 90% van de film'], ['PgUp PgDn', 'Vorig of volgend hoofdstuk'], ['< >', 'Langzamer of sneller'],
+  ['C', 'Ondertitels uit of aan'], ['A', 'Afleveringen'], ['N', 'Volgende aflevering'], ['S', 'Intro overslaan'], ['F', 'Volledig scherm'], ['I', 'Statistieken'], ['?', 'Dit overzicht'], ['Esc', 'Sluiten']];
+/** Subtitle looks and other habits; kept with the account, or in this browser for a guest. */
+const PREFS = { subSize: 'normal', subBackground: 'box', subColor: 'white', subPosition: 'low', forcedSubs: true, autoNext: true, stats: false };
+const LOOKS = [['subSize', 'Grootte', { small: 'Klein', normal: 'Normaal', large: 'Groot', huge: 'Heel groot' }], ['subBackground', 'Achtergrond', { box: 'Vlak', shadow: 'Schaduw', none: 'Geen' }], ['subColor', 'Kleur', { white: 'Wit', yellow: 'Geel' }], ['subPosition', 'Plaats', { low: 'Onderaan', high: 'Hoger' }]];
+const langLabel = (l) => { if (!l || l === 'und') return 'Onbekend'; try { const n = new Intl.DisplayNames('nl', { type: 'language' }).of(l); return n[0].toUpperCase() + n.slice(1); } catch { return l.toUpperCase(); } };
+const localPrefs = () => { try { return JSON.parse(localStorage.getItem('kinoko_player') || '{}') || {}; } catch { return {}; } };
 
 /**
  * opts: { titleId, episodeId?, fileId?, quality?, resume?, room?: { code, guest? } }
@@ -26,9 +25,14 @@ export async function startPlayback(opts) {
   const isGuest = !!(room && room.guest);
   let detail = null, episodes = [], episode = null, versions = [];
   let fileId = opts.fileId || null, quality = opts.quality || 'original', audio = 0;
-  let play = null, hls = null, ws = null, closed = false;
+  let play = null, media = null, ws = null, closed = false, loads = 0;
+  let avoid = [], tries = 0, retryTimer = null, goal = 0, wanted = true;   // recovering from failures: where, and whether it should play
+  let burnSub, burnLang = null, lastSub = '';                                 // picture subtitles; undefined = the server decides
+  let speed = 1, sleepAt = 0, sleepAtEnd = false, sleepTimer = null, statsTimer = null, chapterTicks = [];
   let subOffset = 0, offsetTimer = null, audioChosen = false, voting = null, voteEl = null, voteTick = null, myVote = null;
-  let suppress = false, upnextShown = false, upnextDismissed = false, countdown = null, idleTimer = null, progressTimer = null;
+  let suppress = false, upnextShown = false, upnextDismissed = false, countdown = null, idleTimer = null, progressTimer = null, waitTimer = null, slowTimer = null;
+  const prefs = { ...PREFS, ...localPrefs() };
+  const prefsReady = isGuest ? Promise.resolve() : api('/api/player/prefs').then((p) => { for (const k of Object.keys(PREFS)) if (p[k] !== undefined) prefs[k] = p[k]; drawPrefs(); }).catch(() => {});
 
   const video = h('video', { playsInline: true, preload: 'auto', crossOrigin: 'anonymous' });
   const title = h('h2'), sub = h('small');
@@ -36,31 +40,34 @@ export async function startPlayback(opts) {
   const thumbPic = h('i'), thumbTime = h('span');
   const thumb = h('div.p-thumb.hide', thumbPic, thumbTime);
   const seek = h('div.p-seek', rail, knob, thumb);
-  // Hovering the seek bar shows the time, and a preview picture when the server has made them.
+  // Hovering the seek bar shows the time, the chapter, and a preview picture when the server has made them.
   function showThumb(clientX) {
     const r = rail.getBoundingClientRect(), d = duration();
     if (!d || !r.width) return;
     const f = Math.max(0, Math.min(1, (clientX - r.left) / r.width)), t = f * d;
-    const tp = play && play.trickplay;
-    thumbTime.textContent = fmtTime(t);
+    const tp = play && play.trickplay, ch = chapterAt(t);
+    thumbTime.textContent = fmtTime(t) + (ch ? ` · ${ch.title}` : '');
     if (tp) {
       const per = tp.cols * tp.rows, idx = Math.min(tp.count - 1, Math.floor(t / tp.interval)), pos = idx % per;
       Object.assign(thumbPic.style, { display: 'block', width: `${tp.width}px`, height: `${tp.height}px`, backgroundImage: `url(${tp.base}${Math.floor(idx / per) + 1}.jpg)`, backgroundPosition: `-${(pos % tp.cols) * tp.width}px -${Math.floor(pos / tp.cols) * tp.height}px` });
     } else thumbPic.style.display = 'none';
-    const half = (tp ? tp.width : 60) / 2 + 6;
-    thumb.style.left = `${Math.max(half, Math.min(r.width - half, f * r.width))}px`;
     thumb.classList.remove('hide');
+    const half = Math.max(tp ? tp.width : 60, thumb.offsetWidth) / 2 + 6;
+    thumb.style.left = `${Math.max(half, Math.min(r.width - half, f * r.width))}px`;
   }
   seek.addEventListener('mousemove', (e) => showThumb(e.clientX));
   seek.addEventListener('mouseleave', () => thumb.classList.add('hide'));
   const time = h('span.time', '0:00 / 0:00');
   const playBtn = h('button', { 'aria-label': 'Afspelen/pauzeren', onclick: () => toggle() }, icon('play'));
   const nextBtn = h('button.hide', { 'aria-label': 'Volgende aflevering', title: 'Volgende aflevering', onclick: () => goNext() }, icon('next'));
+  const epsBtn = h('button.hide', { 'aria-label': 'Afleveringen', title: 'Afleveringen', onclick: () => panel('episodes') }, icon('layers'));
   const center = h('div.p-center');
-  const vol = h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: Number(localStorage.getItem('kinoko_vol') || 1), 'aria-label': 'Volume', oninput: () => { video.volume = Number(vol.value); video.muted = false; localStorage.setItem('kinoko_vol', vol.value); drawVol(); } });
+  const setVol = (v) => { video.volume = Math.max(0, Math.min(1, v)); video.muted = false; vol.value = String(video.volume); localStorage.setItem('kinoko_vol', vol.value); drawVol(); };
+  const vol = h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: Number(localStorage.getItem('kinoko_vol') || 1), 'aria-label': 'Volume', oninput: () => setVol(Number(vol.value)) });
   const muteBtn = h('button', { 'aria-label': 'Geluid', onclick: () => { video.muted = !video.muted; drawVol(); } }, icon('vol'));
   const drawVol = () => muteBtn.replaceChildren(icon(video.muted || video.volume === 0 ? 'mute' : 'vol'));
   const overlay = h('div'); // skip / upnext / panels / toasts live here
+  const statsBox = h('pre.p-stats.hide');
   const stage = h('div.stage', video,
     h('div.p-ui',
       h('div.p-top', h('button.icon-btn', { 'aria-label': 'Terug', onclick: () => close() }, icon('back')), h('div.grow', title, sub),
@@ -68,11 +75,11 @@ export async function startPlayback(opts) {
         !isGuest && h('button.btn.ghost.sm', { onclick: () => startRoom() }, icon('users'), room ? 'Uitnodigen' : 'Samen kijken')),
       h('div.p-bottom', seek, h('div.p-controls', playBtn,
         h('button', { 'aria-label': '10 seconden terug', onclick: () => jump(-10) }, icon('back10')), h('button', { 'aria-label': '10 seconden vooruit', onclick: () => jump(10) }, icon('fwd10')),
-        nextBtn, muteBtn, vol, time, h('span.spacer'),
-        h('button', { 'aria-label': 'Ondertitels', title: 'Ondertitels', onclick: () => panel('subs') }, icon('subs')),
-        h('button', { 'aria-label': 'Kwaliteit en versie', title: 'Kwaliteit en versie', onclick: () => panel('quality') }, icon('gear')),
-        h('button', { 'aria-label': 'Volledig scherm', onclick: () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen().catch(() => {})) }, icon('full'))))),
-    center, overlay,
+        nextBtn, muteBtn, vol, time, h('span.spacer'), epsBtn,
+        h('button', { 'aria-label': 'Ondertitels en geluid', title: 'Ondertitels en geluid', onclick: () => panel('subs') }, icon('subs')),
+        h('button', { 'aria-label': 'Kwaliteit, snelheid en meer', title: 'Kwaliteit, snelheid en meer', onclick: () => panel('quality') }, icon('gear')),
+        h('button', { 'aria-label': 'Volledig scherm', onclick: () => fullscreen() }, icon('full'))))),
+    center, statsBox, overlay,
     svg('svg', { width: 0, height: 0, style: 'position:absolute' }, svg('defs', {}, svg('linearGradient', { id: 'ringgrad' }, svg('stop', { offset: 0, 'stop-color': '#a855f7' }), svg('stop', { offset: 1, 'stop-color': '#e879f9' })))));
   const el = h('div.player', stage);
   const unmount = mountLayer(el);
@@ -80,23 +87,40 @@ export async function startPlayback(opts) {
 
   // ---- helpers -------------------------------------------------------------
   const duration = () => (play && play.duration) || video.duration || 0;
-  const spinner = (on) => center.replaceChildren(on ? h('div.spin') : '');
+  /** Waiting shows after half a second; a long wait says what for. */
+  function spinner(on) {
+    clearTimeout(waitTimer); clearTimeout(slowTimer);
+    if (!on) { if (center.querySelector('.spin')) center.replaceChildren(); return; }
+    waitTimer = setTimeout(() => center.replaceChildren(h('div.p-wait', h('div.spin'))), 500);
+    slowTimer = setTimeout(() => { const w = center.querySelector('.p-wait'); if (w) w.append(h('p', play && play.method === 'transcode' ? 'De server zet de film om, dit duurt even.' : 'Even wachten op de server…')); }, 4000);
+  }
   const flash = (name) => { const f = h('div.p-flash', icon(name)); center.replaceChildren(f); setTimeout(() => { if (f.isConnected) f.remove(); }, 500); };
-  const note = (text) => { const t = h('div.p-toast', text); overlay.append(t); setTimeout(() => t.remove(), 2600); };
-  function wake() { el.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!video.paused && !overlay.querySelector('.p-panel')) el.classList.add('idle'); }, 3200); }
+  const note = (text) => { const t = h('div.p-toast', { role: 'status' }, text); for (const o of overlay.querySelectorAll('.p-toast')) o.remove(); overlay.append(t); setTimeout(() => t.remove(), 2600); };
+  function wake() { el.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!video.paused && !overlay.querySelector('.p-panel') && !el.querySelector('.p-ui :focus-visible')) el.classList.add('idle'); }, 3200); }
   el.addEventListener('mousemove', wake); el.addEventListener('touchstart', wake, { passive: true });
+  const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen()).catch(() => {});
 
   function toggle() { if (video.paused) video.play().catch(() => {}); else video.pause(); }
   function jump(d) { video.currentTime = Math.max(0, Math.min(duration() - 1, video.currentTime + d)); wake(); }
-  video.addEventListener('click', toggle);
-  video.addEventListener('play', () => { playBtn.replaceChildren(icon('pause')); flash('play'); wake(); send('play'); });
-  video.addEventListener('pause', () => { playBtn.replaceChildren(icon('play')); if (!video.ended) flash('pause'); el.classList.remove('idle'); send('pause'); report(false, !video.ended && !video.seeking); });
+  function setSpeed(v) {
+    if (room) { note('Samen kijken gaat voor iedereen op gewone snelheid.'); return; }
+    speed = v; video.defaultPlaybackRate = v; video.playbackRate = v; note(v === 1 ? 'Gewone snelheid' : `Snelheid ${String(v).replace('.', ',')}×`);
+  }
+  video.addEventListener('click', () => { if (overlay.querySelector('.p-panel')) closePanel(); else toggle(); });
+  video.addEventListener('play', () => { wanted = true; playBtn.replaceChildren(icon('pause')); flash('play'); wake(); send('play'); });
+  video.addEventListener('pause', () => { if (media && !video.ended) wanted = false; playBtn.replaceChildren(icon('play')); if (!video.ended) flash('pause'); el.classList.remove('idle'); send('pause'); report(false, !video.ended && !video.seeking); });
+  video.addEventListener('seeking', () => { if (media) goal = video.currentTime; });
   video.addEventListener('seeked', () => { send('seek'); upnextCheckReset(); });
   video.addEventListener('waiting', () => spinner(true));
-  video.addEventListener('playing', () => spinner(false));
+  video.addEventListener('playing', () => { spinner(false); if (room) video.playbackRate = 1; });
   video.addEventListener('canplay', () => spinner(false));
-  video.addEventListener('ended', () => { report(true); if (nextEpisode()) goNext(); else close(); });
-  video.addEventListener('error', () => { if (!closed && !hls) toast('Deze versie kan hier niet direct afgespeeld worden. Kies een andere kwaliteit.', 'bad'); });
+  video.addEventListener('ended', () => {
+    // A connection that breaks off looks like the end too; then go on where we were.
+    if (!reallyEnded(video.currentTime, duration())) { failed('network'); return; }
+    report(true);
+    if (sleepAtEnd) { setSleep(0); note('De slaaptimer heeft het afspelen gestopt.'); return; }
+    if (nextEpisode()) { if (prefs.autoNext || upnextShown) goNext(); else showUpNext(nextEpisode()); } else close();
+  });
 
   // seek bar
   function seekTo(clientX) { const r = rail.getBoundingClientRect(); const f = Math.max(0, Math.min(1, (clientX - r.left) / r.width)); video.currentTime = f * duration(); draw(); }
@@ -106,12 +130,24 @@ export async function startPlayback(opts) {
     const d = duration(), t = video.currentTime;
     const pct = d ? (t / d) * 100 : 0;
     fill.style.width = `${pct}%`; knob.style.left = `${pct}%`;
-    if (video.buffered.length && d) buf.style.width = `${(video.buffered.end(video.buffered.length - 1) / d) * 100}%`;
+    let ahead = 0; for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= t + 0.5) ahead = video.buffered.end(i);
+    if (d) buf.style.width = `${(ahead / d) * 100}%`;
     time.textContent = `${fmtTime(t)} / ${fmtTime(d)}`;
     markers(t, d);
   }
-  video.addEventListener('timeupdate', draw);
+  video.addEventListener('timeupdate', () => { if (video.readyState >= 2 && !video.seeking && media) { goal = video.currentTime; if (!video.paused) tries = 0; } draw(); });
   video.addEventListener('progress', draw);
+
+  // ---- chapters ---------------------------------------------------------------
+  const chapters = () => (play && play.chapters && play.chapters.length > 1 ? play.chapters : []);
+  const chapterAt = (t) => chapters().find((c) => t >= c.start && t < c.end) || null;
+  function goChapter(step) {
+    const list = chapters(); if (!list.length) return;
+    const t = video.currentTime, i = list.findLastIndex((c) => c.start <= t + 0.5);
+    // Back goes to the beginning of this chapter first, unless we have only just entered it.
+    const to = step > 0 ? list[i + 1] : list[t - (list[i]?.start || 0) > 4 ? i : i - 1] || list[0];
+    if (to) { video.currentTime = to.start; note(to.title); }
+  }
 
   // ---- intro skip + next episode -------------------------------------------
   let skipEl = null;
@@ -124,7 +160,7 @@ export async function startPlayback(opts) {
     } else if (!inIntro && skipEl) { skipEl.remove(); skipEl = null; }
     const next = nextEpisode();
     const creditsAt = m.credits ? m.credits.start : d - 20;
-    if (next && d > 60 && t >= creditsAt && !upnextShown && !upnextDismissed && !video.paused) showUpNext(next);
+    if (next && d > 60 && t >= creditsAt && !upnextShown && !upnextDismissed && !video.paused && !sleepAtEnd) showUpNext(next);
   }
   function upnextCheckReset() {
     const m = (play && play.markers) || {};
@@ -133,160 +169,282 @@ export async function startPlayback(opts) {
   }
   function hideUpNext() { clearInterval(countdown); const u = overlay.querySelector('.upnext'); if (u) u.remove(); upnextShown = false; }
   function showUpNext(next) {
-    upnextShown = true;
+    hideUpNext(); upnextShown = true;
     let left = 8;
     const C = 2 * Math.PI * 27;
-    const fg = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    const ringSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    ringSvg.setAttribute('viewBox', '0 0 62 62');
-    ringSvg.append(svg('circle', { class: 'bg', cx: 31, cy: 31, r: 27 }));
-    for (const [k, v] of Object.entries({ class: 'fg', cx: 31, cy: 31, r: 27, 'stroke-dasharray': C, 'stroke-dashoffset': 0 })) fg.setAttribute(k, v);
-    ringSvg.append(fg);
-    const num = h('span', String(left));
+    const fg = svg('circle', { class: 'fg', cx: 31, cy: 31, r: 27, 'stroke-dasharray': C, 'stroke-dashoffset': 0 });
+    const ringSvg = svg('svg', { viewBox: '0 0 62 62' }, svg('circle', { class: 'bg', cx: 31, cy: 31, r: 27 }), fg);
+    const num = h('span', prefs.autoNext ? String(left) : icon('play'));
     const card = h('div.upnext',
       h('div.thumb', { style: next.still ? { backgroundImage: `url(${next.still})` } : {} }),
-      h('div.body', h('div.ring', { title: 'Nu afspelen', onclick: () => goNext() }, ringSvg, num),
+      h('div.body', h('button.ring', { title: 'Nu afspelen', 'aria-label': 'Volgende aflevering nu afspelen', onclick: () => goNext() }, ringSvg, num),
         h('div.grow', h('small', 'Volgende aflevering'), h('b', `S${next.season} · A${next.episode} — ${next.name}`),
           h('button.btn.sm', { style: { marginTop: '8px' }, onclick: () => { upnextDismissed = true; hideUpNext(); } }, 'Aftiteling bekijken'))));
     overlay.append(card);
+    if (!prefs.autoNext) return;
     requestAnimationFrame(() => fg.setAttribute('stroke-dashoffset', String(C / left)));
     countdown = setInterval(() => {
-      if (video.paused) return;
+      if (video.paused && !video.ended) return;
       left--; num.textContent = String(Math.max(0, left));
       fg.setAttribute('stroke-dashoffset', String(C * ((8 - left + 1) / 8)));
       if (left <= 0) { clearInterval(countdown); goNext(); }
     }, 1000);
   }
-  function nextEpisode() { if (!episode) return null; const i = episodes.findIndex((e) => e.id === episode.id); return i >= 0 ? episodes[i + 1] || null : null; }
-  async function goNext() {
-    const next = nextEpisode(); if (!next) return;
-    report(true); hideUpNext(); upnextDismissed = false;
-    episode = next; versions = next.versions; fileId = versions[0].fileId; audio = 0; audioChosen = false; if (quality !== 'original' && !versions[0].qualities.includes(quality)) quality = 'original';
+  const nextEpisode = () => (episode ? episodeAfter(episodes, episode.id, fileId) : null);
+  function goNext() { const next = nextEpisode(); if (next) { report(true); playEpisode(next); } }
+  async function playEpisode(next, position = 0) {
+    hideUpNext(); upnextDismissed = false;
+    episode = next; versions = next.versions; fileId = versions[0].fileId; audio = 0; audioChosen = false; burnSub = undefined; avoid = [];
+    if (quality !== 'original' && !versions[0].qualities.includes(quality)) quality = 'original';
     if (ws) ws.send(JSON.stringify({ t: 'load', fileId })); // room follows through the 'load' broadcast
-    else await load(0);
+    else await load(position);
   }
 
   // ---- loading a file --------------------------------------------------------
   function describe() {
     title.textContent = detail ? detail.title : '';
     sub.textContent = episode ? `S${episode.season} · A${episode.episode} — ${episode.name}` : (detail && detail.year ? String(detail.year) : '');
-    nextBtn.classList.toggle('hide', !nextEpisode());
+    nextBtn.classList.toggle('hide', !nextEpisode()); epsBtn.classList.toggle('hide', isGuest || episodes.length < 2);
   }
 
+  /** The current film can go no further like this: try the next way of playing it, at the same place. */
+  function failed(kind) {
+    if (closed) return;
+    if (media) { media.close(); media = null; }
+    const next = afterFailure(play, kind, tries++, avoid);
+    if (next.action === 'avoid') { avoid.push(next.step); tries = 0; load(goal, wanted); return; }
+    clearTimeout(retryTimer);
+    if (next.action === 'again') { spinner(true); retryTimer = setTimeout(() => load(goal, wanted), next.wait); return; }
+    trouble(next.busy ? 'De server is nu te druk met andere films om deze om te zetten. Je plek in de film is bewaard; probeer het over een paar minuten opnieuw.' : 'Deze film kan hier nu niet worden afgespeeld.');
+  }
+  function trouble(text) {
+    spinner(false);
+    for (const x of overlay.querySelectorAll('.p-trouble')) x.remove();
+    const box = h('div.p-trouble', { role: 'alert' }, h('p', text), h('div.row', h('button.btn.primary', { onclick: () => { box.remove(); tries = 0; avoid = []; load(goal); } }, icon('refresh'), 'Opnieuw proberen'), h('button.btn', { onclick: () => close() }, 'Terug')));
+    overlay.append(box); el.classList.remove('idle');
+  }
+  const endSession = () => { if (play && play.sessionId) fetch(`/api/hls/${play.sessionId}`, { method: 'DELETE', keepalive: true }).catch(() => {}); };
+
   async function load(position = 0, autoplay = true) {
+    const mine = ++loads;   // a newer choice overtakes this one
+    clearTimeout(retryTimer); goal = position; wanted = autoplay;
     spinner(true); hideUpNext(); if (skipEl) { skipEl.remove(); skipEl = null; }
-    if (hls) { hls.destroy(); hls = null; }
-    if (play && play.sessionId && !room) api(`/api/hls/${play.sessionId}`, { method: 'DELETE' }).catch(() => {});
-    // A series remembers the audio language the user picked; the browser needs a conversion for a non-default track.
+    for (const x of overlay.querySelectorAll('.p-trouble')) x.remove();
+    if (media) { media.close(); media = null; }
+    endSession();
+    // A series remembers the audio language somebody picked.
     const pref = detail && detail.prefs, ver = versions.find((v) => v.fileId === fileId);
     if (!audioChosen && pref && pref.audioLang && ver && ver.audio.length > 1) {
       const a = ver.audio.find((x) => x.lang === pref.audioLang);
-      if (a && a.index !== audio) { audio = a.index; if (audio !== 0 && quality === 'original') quality = ver.qualities[1] || 'original'; }
+      if (a) audio = a.index;
     }
-    const body = { fileId, quality, audio, caps: browserCaps() };
+    const ask = () => {
+      const body = { fileId, quality, audio, caps: browserCaps(), avoid, burnSub, position };
+      return room ? api(`/api/watch/${room.code}/play`, { method: 'POST', body, headers: room.guest ? { 'x-guest': room.guest } : {} }) : api('/api/play', { method: 'POST', body });
+    };
+    let got;
     try {
-      play = room
-        ? await api(`/api/watch/${room.code}/play`, { method: 'POST', body, headers: room.guest ? { 'x-guest': room.guest } : {} })
-        : await api('/api/play', { method: 'POST', body });
-    } catch (e) { toast(e.message, 'bad'); spinner(false); return; }
-    fileId = play.fileId;
+      got = await ask();
+      // A linked server of an older version leaves another sound track to us; a conversion gets it there.
+      if (got.mode === 'direct' && !got.method && audio > 0 && quality === 'original' && ver && ver.qualities[1]) { quality = ver.qualities[1]; got = await ask(); }
+      // The picture subtitles somebody chose, in the next episode too.
+      const again = burnLang && burnSub === undefined && (got.burnSubs || []).find((s) => s.lang === burnLang);
+      if (again && got.burnSub !== again.index) { burnSub = again.index; got = await ask(); }
+      await prefsReady;
+    } catch (e) { if (mine === loads && !closed) { play = null; trouble(e.message); } return; }
+    if (mine !== loads || closed) { if (got.sessionId) fetch(`/api/hls/${got.sessionId}`, { method: 'DELETE' }).catch(() => {}); return; }
+    play = got; fileId = play.fileId;
+    // In a room the others may be further on already.
+    if (room && play.state && play.state.position > 1 && !position) goal = position = play.state.position;
     for (const t of [...video.querySelectorAll('track')]) t.remove();
     subOffset = Number(play.subOffsetMs) || 0;
-    const want = pref && pref.subLang ? (pref.subLang === 'off' ? '' : pref.subLang) : (localStorage.getItem('kinoko_sub') || '');
-    let shown = false;
-    for (const s of play.subtitles) { const on = !shown && s.lang === want; addTrack(s, on); shown = shown || on; }
-    // markers on the seek bar
-    for (const m of rail.querySelectorAll('.mark')) m.remove();
-    if (play.markers.intro && play.duration) rail.append(h('div.mark', { style: { left: `${(play.markers.intro.start / play.duration) * 100}%`, width: `${((play.markers.intro.end - play.markers.intro.start) / play.duration) * 100}%` } }));
-    const begin = () => { if (position > 1) video.currentTime = position; if (autoplay) video.play().catch(() => { playBtn.replaceChildren(icon('play')); }); };
-    if (play.mode === 'hls' && window.Hls && window.Hls.isSupported()) {
-      hls = new window.Hls({ startPosition: position > 1 ? position : -1, maxBufferLength: 30 });
-      hls.loadSource(play.url); hls.attachMedia(video);
-      hls.on(window.Hls.Events.MANIFEST_PARSED, () => { if (autoplay) video.play().catch(() => {}); });
-      hls.on(window.Hls.Events.ERROR, (_, data) => { if (data.fatal) { if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError(); else toast('Afspelen is onderbroken. Probeer het opnieuw.', 'bad'); } });
-    } else {
-      video.src = play.url;
-      video.addEventListener('loadedmetadata', begin, { once: true });
-    }
+    for (const s of play.subtitles) addTrack(s, false);
+    pickTrack();
+    drawMarks();
+    media = openMedia(video, play, { position, autoplay, onFail: failed, onBlocked: () => { spinner(false); playBtn.replaceChildren(icon('play')); } });
+    video.defaultPlaybackRate = speed; video.playbackRate = speed;
     describe();
   }
+  /** Intro, credits and chapters on the seek bar. */
+  function drawMarks() {
+    for (const m of [...rail.querySelectorAll('.mark'), ...chapterTicks]) m.remove();
+    const d = play.duration; chapterTicks = []; if (!d) return;
+    for (const k of ['intro', 'credits']) { const m = play.markers[k]; if (m) rail.append(h('div.mark', { style: { left: `${(m.start / d) * 100}%`, width: `${((Math.min(m.end, d) - m.start) / d) * 100}%` } })); }
+    chapterTicks = chapters().slice(1).map((c) => h('div.tick', { style: { left: `${(c.start / d) * 100}%` } })); rail.append(chapterTicks);
+  }
 
+  // ---- subtitles ---------------------------------------------------------------
+  const tracks = () => [...video.querySelectorAll('track')];
+  const infoOf = (t) => (play.subtitles.find((s) => String(s.id) === t.dataset.id) || {});
+  const show = (t) => { for (const x of tracks()) x.track.mode = x === t ? 'showing' : 'disabled'; setTimeout(syncCues, 300); };
+  /** The language that is wanted, whole subtitles first. Off, or not there: only the lines for foreign parts. */
+  function pickTrack() {
+    const pref = detail && detail.prefs, want = pref && pref.subLang ? (pref.subLang === 'off' ? '' : pref.subLang) : (localStorage.getItem('kinoko_sub') || '');
+    const mine = tracks().filter((t) => infoOf(t).lang === want), forced = prefs.forcedSubs && play.forcedSub ? tracks().find((t) => t.dataset.id === String(play.forcedSub)) : null;
+    show(play.burnSub != null && burnLang ? null : mine.find((t) => !infoOf(t).forced) || forced || null);
+  }
+  function chooseSub(t, lang) {
+    burnLang = null; if (lang) lastSub = lang; localStorage.setItem('kinoko_sub', lang); savePref({ subLang: lang || 'off' });
+    if (play.burnSub != null) { burnSub = null; load(video.currentTime, !video.paused); return; }   // the picture without them
+    if (t) show(t); else pickTrack();
+  }
+  function chooseBurn(s) { burnSub = s.index; burnLang = s.lang; localStorage.setItem('kinoko_sub', ''); load(video.currentTime, !video.paused); }
+  function toggleSubs() {
+    const on = tracks().find((t) => t.track.mode === 'showing' && !infoOf(t).forced);
+    if (on || (play.burnSub != null && burnLang)) { chooseSub(null, ''); note('Ondertitels uit'); return; }
+    const last = tracks().find((t) => !infoOf(t).forced && t.srclang === (lastSub || (navigator.language || 'nl').slice(0, 2))) || tracks().find((t) => !infoOf(t).forced);
+    if (last) { chooseSub(last, last.srclang); note(last.label); } else note('Deze versie heeft geen ondertitels.');
+  }
   function addTrack(s, on) {
     const t = h('track', { kind: 'subtitles', label: s.label, srclang: s.lang, src: s.url });
     t.dataset.id = s.id;
     video.append(t);
     t.track.mode = on ? 'showing' : 'disabled';
-    t.addEventListener('load', syncOffset);
+    t.addEventListener('load', syncCues);
     return t;
   }
-  // Subtitle timing: cues are moved in place; each track remembers how far it was already moved.
-  function syncOffset() {
-    for (const el of video.querySelectorAll('track')) {
+  // Timing and height: cues are changed in place; each track remembers how far it was already moved.
+  function syncCues() {
+    for (const el of tracks()) {
       const tr = el.track, diff = (subOffset - (el._moved || 0)) / 1000;
-      if (!diff || !tr.cues || !tr.cues.length) continue;
+      if (!tr.cues || !tr.cues.length) continue;
+      const lift = prefs.subPosition === 'high' ? -4 : 'auto';
+      if ((el._lift || 'auto') !== lift) { for (const c of [...tr.cues]) if (c.line === 'auto' || c.line === -4) c.line = lift; el._lift = lift; }
+      if (!diff) continue;
       for (const c of [...tr.cues]) { c.startTime = Math.max(0, c.startTime + diff); c.endTime = Math.max(0.01, c.endTime + diff); }
       el._moved = subOffset;
     }
   }
   function shiftSubs(ms) {
     subOffset = ms === 0 ? 0 : Math.max(-600000, Math.min(600000, subOffset + ms));
-    syncOffset();
+    syncCues();
     clearTimeout(offsetTimer);
     if (!isGuest) offsetTimer = setTimeout(() => api(`/api/files/${fileId}/sub-offset`, { method: 'PUT', body: { offsetMs: subOffset } }).catch(() => {}), 800);
   }
   const savePref = (body) => { if (!isGuest && detail && detail.kind === 'show') { detail.prefs = { ...(detail.prefs || {}), ...body }; api(`/api/titles/${detail.id}/prefs`, { method: 'PUT', body }).catch(() => {}); } };
+  /** Habits are visible as data-attributes; css/player.css does the rest. */
+  function drawPrefs() { for (const [k] of LOOKS) el.dataset[k] = prefs[k]; syncCues(); drawStats(); }
+  function setPref(k, v) {
+    prefs[k] = v; drawPrefs();
+    if (isGuest) localStorage.setItem('kinoko_player', JSON.stringify(prefs)); else api('/api/player/prefs', { method: 'PUT', body: { [k]: v } }).catch((e) => toast(e.message, 'bad'));
+  }
+  drawPrefs();
+
+  // ---- sleep timer ---------------------------------------------------------------
+  function setSleep(minutes) {
+    clearTimeout(sleepTimer); sleepAt = 0; sleepAtEnd = minutes === 'end';
+    if (sleepAtEnd) { hideUpNext(); note(episode ? 'Stopt na deze aflevering' : 'Stopt na deze film'); return; }
+    if (!minutes) return;
+    sleepAt = Date.now() + minutes * 60_000; note(`Stopt over ${minutes} minuten`);
+    sleepTimer = setTimeout(() => {
+      sleepAt = 0; if (video.paused) return;
+      // Fade out instead of falling silent all at once.
+      const was = video.volume; let n = 20;
+      const fade = setInterval(() => { video.volume = Math.max(0, was * (--n / 20)); if (n > 0 && !closed) return; clearInterval(fade); video.pause(); video.volume = was; note('De slaaptimer heeft het afspelen gestopt.'); }, 150);
+    }, minutes * 60_000);
+  }
+
+  // ---- statistics ------------------------------------------------------------------
+  function statsText() {
+    if (!play) return '';
+    const v = play.video || {}, q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null, track = (play.audio || [])[play.audioIndex || 0], hls = media && media.hls;
+    let ahead = 0; for (let i = 0; i < video.buffered.length; i++) if (video.buffered.start(i) <= video.currentTime + 0.5) ahead = Math.max(0, video.buffered.end(i) - video.currentTime);
+    const rows = [['Afspelen', METHOD[play.method] || (play.mode === 'hls' ? METHOD.transcode : METHOD.direct)], ['Reden', play.reason],
+      ['Bron', [v.codec && v.codec.toUpperCase(), v.bits && `${v.bits}-bits`, RANGE[v.range], v.height && `${v.height}p`, v.bitrate && fmtBitrate(v.bitrate), v.container && v.container.toUpperCase()].filter(Boolean).join(' · ')],
+      ['Geluid', track ? `${track.codec.toUpperCase()} ${track.channels} kan.${play.audioOut && play.audioOut !== track.codec ? ` → ${play.audioOut.toUpperCase()}` : ''}` : ''],
+      ['Beeld', video.videoWidth ? `${video.videoWidth}×${video.videoHeight}` : ''], ['Buffer', `${ahead.toFixed(0)} s`], ['Beelden gemist', q ? `${q.droppedVideoFrames} van ${q.totalVideoFrames}` : ''],
+      ['Verbinding', hls && hls.bandwidthEstimate ? `± ${fmtBitrate(hls.bandwidthEstimate)}` : ''], ['Server', play.via || '']];
+    return rows.filter(([, x]) => x).map(([k, x]) => `${k.padEnd(15)}${x}`).join('\n');
+  }
+  function drawStats() {
+    clearInterval(statsTimer); statsBox.classList.toggle('hide', !prefs.stats);
+    if (!prefs.stats) return;
+    statsBox.textContent = statsText(); statsTimer = setInterval(() => { statsBox.textContent = statsText(); }, 1000);
+  }
 
   // ---- panels ----------------------------------------------------------------
-  function panel(kind) {
+  const closePanel = () => { const p = overlay.querySelector('.p-panel'); if (p) p.remove(); return !!p; };
+  function panel(kind, again = false) {
     const open = overlay.querySelector('.p-panel');
-    if (open) { const same = open.dataset.kind === kind; open.remove(); if (same) return; }
-    const p = h('div.p-panel', { 'data-kind': kind });
-    const opt = (label, on, fn, small) => h(`button.opt${on ? '.on' : ''}`, { onclick: () => { fn(); p.remove(); } }, label, small && h('small', small));
-    if (kind === 'subs') {
-      const tracks = [...video.querySelectorAll('track')];
-      const active = tracks.find((t) => t.track.mode === 'showing');
-      const choose = (t) => { for (const x of tracks) x.track.mode = x === t ? 'showing' : 'disabled'; localStorage.setItem('kinoko_sub', t ? t.srclang : ''); savePref({ subLang: t ? t.srclang : 'off' }); setTimeout(syncOffset, 300); };
-      p.append(h('h4', 'Ondertitels'), opt('Uit', !active, () => choose(null)), tracks.map((t) => opt(t.label, t === active, () => choose(t))));
-      const offLabel = h('b', { style: { minWidth: '82px', textAlign: 'center' } });
-      const drawOff = () => { offLabel.textContent = subOffset ? `${subOffset > 0 ? '+' : '−'}${(Math.abs(subOffset) / 1000).toFixed(1).replace('.', ',')} s` : 'Gelijk'; };
-      const step = (ms) => h('button.btn.sm', { 'aria-label': ms < 0 ? 'Ondertitels eerder' : 'Ondertitels later', onclick: () => { shiftSubs(ms); drawOff(); } }, ms < 0 ? '−0,1 s' : '+0,1 s');
-      drawOff();
-      if (tracks.length) p.append(h('h4', 'Timing'), h('div.row', { style: { padding: '4px 10px 8px', gap: '8px' } }, step(-100), offLabel, step(100), h('button.btn.sm.ghost', { onclick: () => { shiftSubs(0); drawOff(); } }, 'Herstel')),
-        h('p.faint', { style: { padding: '0 10px 6px', fontSize: '12.5px' } }, 'Komen de ondertitels te vroeg? Kies +. Te laat? Kies −.'));
-      const results = h('div');
-      p.append(h('h4', 'Online zoeken'), h('button.opt', { onclick: async (e) => {
-        e.currentTarget.disabled = true; results.replaceChildren(h('p.muted', { style: { padding: '8px 10px' } }, 'Zoeken…'));
-        try {
-          const r = await api(`/api/files/${fileId}/subtitles/search?langs=nl,en`);
-          results.replaceChildren(r.results.length ? r.results.map((s) => h('button.opt', { onclick: async () => {
-            try { const d = await api(`/api/files/${fileId}/subtitles/download`, { method: 'POST', body: { url: s.url, lang: s.lang } }); const t = addTrack(d.subtitle, false); for (const x of video.querySelectorAll('track')) x.track.mode = x === t ? 'showing' : 'disabled'; localStorage.setItem('kinoko_sub', s.lang); note('Ondertitel toegevoegd'); p.remove(); }
-            catch (err) { toast(err.message, 'bad'); }
-          } }, icon('download'), s.label)) : h('p.muted', { style: { padding: '8px 10px' } }, 'Niets gevonden voor deze titel.'));
-        } catch (err) { results.replaceChildren(h('p.muted', { style: { padding: '8px 10px' } }, err.message)); }
-      } }, icon('search'), 'Zoek Nederlands & Engels'), results);
-    } else {
-      const cur = versions.find((v) => v.fileId === fileId) || versions[0];
-      if (versions.length > 1 && !isGuest) {
-        p.append(h('h4', 'Versie'), versions.map((v) => opt(`${v.resolution} · ${fmtBitrate(v.bitrate)}${v.best ? ' ★' : ''}`, v.fileId === fileId, () => {
-          fileId = v.fileId; quality = 'original';
-          if (ws) ws.send(JSON.stringify({ t: 'load', fileId })); else load(video.currentTime);
-        }, v.server.name)));
-      }
-      if (cur) {
-        p.append(h('h4', 'Kwaliteit'), cur.qualities.map((q) => opt(Q_LABEL[q] || q, String(q) === String(play.mode === 'direct' ? 'original' : play.quality), () => { quality = q; load(video.currentTime); }, q === 'original' ? fmtBitrate(cur.bitrate) : 'omgezet')));
-        if (cur.audio.length > 1) p.append(h('h4', 'Audio'), cur.audio.map((a) => opt(`${(a.lang || 'und').toUpperCase()} · ${a.codec.toUpperCase()}${a.title ? ' · ' + a.title : ''}`, a.index === audio, () => {
-          // The browser can't switch tracks inside a file, so another track means a server-side conversion.
-          audio = a.index; audioChosen = true; savePref({ audioLang: a.lang && a.lang !== 'und' ? a.lang : '' }); if (quality === 'original') quality = cur.qualities[1] || 'original'; load(video.currentTime);
-        })));
-        p.append(h('p.faint', { style: { padding: '8px 10px', fontSize: '12.5px' } }, `Bron: ${cur.server.name}${play.mode === 'hls' ? ' · wordt live omgezet' : ' · direct'}`));
-      }
-    }
-    overlay.append(p);
+    if (open) { const same = open.dataset.kind === kind; open.remove(); if (same && !again) return; }
+    if (!play && kind !== 'keys') return;
+    const p = h('div.p-panel', { 'data-kind': kind, role: 'dialog' });
+    // A choice works at once; the panel is drawn again so that it shows what is on now.
+    const opt = (label, on, fn, small, stay = false) => h(`button.opt${on ? '.on' : ''}`, { 'aria-pressed': on ? 'true' : 'false', onclick: () => { fn(); if (stay) panel(kind, true); else p.remove(); } }, label, small && h('small', small));
+    const chips = (label, options, now, fn) => h('div.p-chips', h('span', label), h('div', options.map(([v, name]) => h(`button${now === v ? '.on' : ''}`, { 'aria-pressed': now === v ? 'true' : 'false', onclick: () => { fn(v); panel(kind, true); } }, name))));
+    const check = (label, on, fn) => h('label.p-check', h('span', label), h('span.switch', h('input', { type: 'checkbox', checked: on, onchange: (e) => fn(e.currentTarget.checked) }), h('i')));
+    const cur = versions.find((v) => v.fileId === fileId) || versions[0];
+    if (kind === 'subs') drawSubs(p, opt, chips, check, cur); else if (kind === 'quality') drawQuality(p, opt, chips, check, cur); else if (kind === 'episodes') drawEpisodes(p); else drawKeys(p);
+    overlay.append(p); wake();
+    const on = p.querySelector('.ep.on'); if (on) on.scrollIntoView({ block: 'center' });
   }
+
+  function drawSubs(p, opt, chips, check, cur) {
+    const list = tracks(), active = list.find((t) => t.track.mode === 'showing' && !(infoOf(t).forced && t.dataset.id === String(play.forcedSub))), pictures = play.burnSubs || [];
+    p.append(h('h4', 'Ondertitels'), opt('Uit', !active && !(play.burnSub != null && burnLang), () => chooseSub(null, ''), null, true),
+      list.map((t) => opt(t.label, t === active, () => chooseSub(t, t.srclang), null, play.burnSub == null)),
+      pictures.map((s) => opt(`${langLabel(s.lang)}${s.forced ? ' (geforceerd)' : ''}${s.title ? ` · ${s.title}` : ''}`, play.burnSub === s.index, () => chooseBurn(s), 'plaatjes, server zet om')));
+    if ((play.audio || []).length > 1) p.append(h('h4', 'Geluid'), play.audio.map((a) => opt(`${langLabel(a.lang)}${a.title ? ` · ${a.title}` : ''}`, a.index === (play.audioIndex ?? audio), () => {
+      audio = a.index; audioChosen = true; savePref({ audioLang: a.lang && a.lang !== 'und' ? a.lang : '' }); load(video.currentTime, !video.paused);
+    }, `${a.codec.toUpperCase()}${a.channels > 2 ? ` ${a.channels - 1}.1` : ''}`)));
+    const offLabel = h('b');
+    const drawOff = () => { offLabel.textContent = subOffset ? `${(Math.abs(subOffset) / 1000).toFixed(1).replace('.', ',')} s ${subOffset > 0 ? 'later' : 'eerder'}` : 'Loopt gelijk'; };
+    const step = (ms) => h('button.btn.sm', { 'aria-label': ms < 0 ? 'Ondertitels eerder' : 'Ondertitels later', onclick: () => { shiftSubs(ms); drawOff(); } }, ms < 0 ? '−0,1 s' : '+0,1 s');
+    drawOff();
+    if (list.length) p.append(h('h4', 'Timing'), h('div.p-timing', step(-100), offLabel, step(100), h('button.btn.sm.ghost', { onclick: () => { shiftSubs(0); drawOff(); } }, 'Herstel')),
+      h('h4', 'Uiterlijk'), LOOKS.map(([k, label, names]) => chips(label, Object.entries(names), prefs[k], (v) => setPref(k, v))));
+    p.append(check('Vertaal anderstalige stukken, ook als ondertitels uit staan', prefs.forcedSubs, (v) => { setPref('forcedSubs', v); if (!active) pickTrack(); }));
+    if (isGuest) return;
+    const results = h('div');
+    p.append(h('h4', 'Online zoeken'), h('button.opt', { onclick: async (e) => {
+      e.currentTarget.disabled = true; results.replaceChildren(h('p.p-hint', 'Zoeken…'));
+      try {
+        const r = await api(`/api/files/${fileId}/subtitles/search?langs=nl,en`);
+        results.replaceChildren(r.results.length ? r.results.map((s) => h('button.opt', { onclick: async () => {
+          try { const d = await api(`/api/files/${fileId}/subtitles/download`, { method: 'POST', body: { url: s.url, lang: s.lang } }); play.subtitles.push(d.subtitle); const t = addTrack(d.subtitle, false); chooseSub(t, s.lang); note('Ondertitel toegevoegd'); p.remove(); }
+          catch (err) { toast(err.message, 'bad'); }
+        } }, icon('download'), s.label)) : h('p.p-hint', 'Niets gevonden voor deze titel.'));
+      } catch (err) { results.replaceChildren(h('p.p-hint', err.message)); }
+    } }, icon('search'), 'Zoek Nederlands & Engels'), results);
+  }
+
+  function drawQuality(p, opt, chips, check, cur) {
+    if (versions.length > 1 && !isGuest) {
+      p.append(h('h4', 'Versie'), versions.map((v) => opt(`${v.resolution} · ${fmtBitrate(v.bitrate)}${v.best ? ' ★' : ''}`, v.fileId === fileId, () => {
+        fileId = v.fileId; quality = 'original'; avoid = []; audio = 0; audioChosen = false; burnSub = undefined;
+        if (ws) ws.send(JSON.stringify({ t: 'load', fileId })); else load(video.currentTime, !video.paused);
+      }, v.server.name)));
+    }
+    if (cur) {
+      const now = quality === 'original' && !play.limited ? 'original' : String(play.quality);
+      p.append(h('h4', 'Kwaliteit'), cur.qualities.map((q) => opt(Q_LABEL[q] || q, String(q) === now, () => { quality = q; avoid = []; load(video.currentTime, !video.paused); }, q === 'original' ? fmtBitrate(cur.bitrate) : 'server zet om')));
+      p.append(h('p.p-hint', `${play.reason || (play.mode === 'hls' ? 'De server zet de film om.' : 'Het bestand wordt ongewijzigd afgespeeld.')} Bron: ${cur.server.name}.`));
+    }
+    if (chapters().length) p.append(h('h4', 'Hoofdstukken'), chapters().map((c) => opt(c.title, c === chapterAt(video.currentTime), () => { video.currentTime = c.start; }, fmtTime(c.start))));
+    if (!room) p.append(h('h4', 'Snelheid'), chips('', SPEEDS.map((s) => [s, s === 1 ? 'Gewoon' : `${String(s).replace('.', ',')}×`]), speed, setSpeed));
+    const left = sleepAt ? ` (nog ${Math.max(1, Math.round((sleepAt - Date.now()) / 60_000))} min)` : '';
+    p.append(h('h4', `Slaaptimer${left}`), chips('', [[0, 'Uit'], ...[15, 30, 45, 60].map((m) => [m, `${m} min`]), ['end', episode ? 'Na deze aflevering' : 'Na deze film']], sleepAtEnd ? 'end' : sleepAt ? null : 0, setSleep));
+    if (episodes.length > 1) p.append(check('Volgende aflevering vanzelf starten', prefs.autoNext, (v) => setPref('autoNext', v)));
+    p.append(check('Statistieken in beeld', prefs.stats, (v) => setPref('stats', v)), h('button.opt', { onclick: () => panel('keys') }, 'Sneltoetsen', h('small', '?')));
+  }
+
+  function drawEpisodes(p) {
+    const seasons = [...new Set(episodes.map((e) => e.season))]; let shown = episode ? episode.season : seasons[0];
+    const list = h('div'), pickSeason = h('select.input', { 'aria-label': 'Seizoen', onchange: () => { shown = Number(pickSeason.value); draw(); } }, seasons.map((s) => h('option', { value: String(s), selected: s === shown }, s === 0 ? 'Specials' : `Seizoen ${s}`)));
+    function draw() {
+      list.replaceChildren(episodes.filter((e) => e.season === shown).map((e) => {
+        const pr = e.progress, seen = pr && pr.watched, part = pr && !seen && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
+        return h(`button.ep${episode && e.id === episode.id ? '.on' : ''}`, { disabled: !e.versions.length, onclick: () => { p.remove(); if (episode && e.id === episode.id) return; report(); playEpisode(e, part ? pr.position : 0); } },
+          h('i', { style: e.still ? { backgroundImage: `url(${e.still})` } : {} }, part > 0 && h('span', { style: { width: `${part}%` } })), h('div.grow', h('b', `${e.episode}. ${e.name}`), h('small', e.versions.length ? [fmtTime(e.duration), seen && 'gezien'].filter(Boolean).join(' · ') : 'niet beschikbaar')));
+      }));
+    }
+    p.append(h('div.p-seasons', h('h4', 'Afleveringen'), seasons.length > 1 && pickSeason), list); draw();
+  }
+  const drawKeys = (p) => p.append(h('h4', 'Sneltoetsen'), h('dl.p-keys', KEYS.map(([k, what]) => [h('dt', k), h('dd', what)])));
 
   // ---- progress --------------------------------------------------------------
   function report(finished = false, paused = false) {
-    if (isGuest || !detail || !video.currentTime) return;
+    if (isGuest || !detail || !play || !video.currentTime) return;
     api('/api/progress', { method: 'POST', body: { titleId: detail.id, episodeId: episode ? episode.id : 0, position: video.currentTime, duration: duration(), ...(finished ? { watched: true } : {}), ...(paused && !room ? { paused: true } : {}) } }).catch(() => {});
   }
   progressTimer = setInterval(() => { if (!video.paused) report(); }, 10_000);
@@ -333,7 +491,7 @@ export async function startPlayback(opts) {
         if (m.byId !== me) { applyState(m.state); note(`${m.by} ${m.action === 'play' ? 'speelt af' : m.action === 'pause' ? 'pauzeert' : 'spoelt naar ' + fmtTime(m.state.position)}`); }
       } else if (m.t === 'load') {
         drawGuests(m.room);
-        fileId = m.room.fileId; quality = 'original';
+        fileId = m.room.fileId; quality = 'original'; avoid = []; audio = 0; audioChosen = false; burnSub = undefined;
         if (voting) { endVote(); note(`Gekozen: ${m.winner || m.room.title?.title || ''}`); if (!isGuest && m.room.title) { try { await loadDetail(m.room.title.id); } catch { /* room info is enough */ } } }
         if (m.room.title) { detail = { ...(detail || {}), id: m.room.title.id, title: m.room.title.title, year: m.room.title.year }; }
         if (m.room.episode) { episode = episodes.find((e) => e.id === m.room.episode.id) || m.room.episode; if (episode.versions) versions = episode.versions; }
@@ -388,28 +546,41 @@ export async function startPlayback(opts) {
   }
 
   // ---- keyboard / close --------------------------------------------------------
+  const ACTIONS = {
+    k: toggle, j: () => jump(-10), l: () => jump(10), ArrowLeft: () => jump(-10), ArrowRight: () => jump(10), ArrowUp: () => setVol(video.volume + 0.05), ArrowDown: () => setVol(video.volume - 0.05),
+    f: fullscreen, m: () => { video.muted = !video.muted; drawVol(); }, c: toggleSubs, n: () => goNext(), a: () => { if (!epsBtn.classList.contains('hide')) panel('episodes'); }, s: () => { if (skipEl) skipEl.querySelector('button').click(); },
+    i: () => setPref('stats', !prefs.stats), '?': () => panel('keys'), PageUp: () => goChapter(-1), PageDown: () => goChapter(1),
+    '<': () => setSpeed(SPEEDS[Math.max(0, SPEEDS.indexOf(speed) - 1)]), '>': () => setSpeed(SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speed) + 1)]),
+    Escape: () => { if (!closePanel() && !document.fullscreenElement) close(); },
+  };
   function onKey(e) {
-    if (e.target.tagName === 'INPUT') return;
-    if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
-    else if (e.key === 'ArrowLeft') jump(-10); else if (e.key === 'ArrowRight') jump(10);
-    else if (e.key === 'f') { if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen().catch(() => {}); }
-    else if (e.key === 'm') { video.muted = !video.muted; drawVol(); }
-    else if (e.key === 's' && skipEl) skipEl.querySelector('button').click();
-    else if (e.key === 'Escape') { const p = overlay.querySelector('.p-panel'); if (p) p.remove(); else if (!document.fullscreenElement) close(); }
-    wake();
+    // Shortcuts of the browser stay the browser's; typing, and pressing the button that has the focus, too.
+    if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.key !== 'Escape') return;
+    if (e.key === ' ' && e.target.tagName === 'BUTTON') { wake(); return; }
+    const key = e.key === ' ' ? 'k' : e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (/^[0-9]$/.test(key)) { if (duration()) video.currentTime = duration() * Number(key) / 10; }
+    else if (Object.hasOwn(ACTIONS, key)) ACTIONS[key](); else return;
+    e.preventDefault(); wake();
   }
+  // Closing the tab: the place in the film is kept, and the server need not go on converting.
+  function onLeave() {
+    if (!isGuest && detail && play && video.currentTime) fetch('/api/progress', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ titleId: detail.id, episodeId: episode ? episode.id : 0, position: video.currentTime, duration: duration() }) }).catch(() => {});
+    endSession();
+  }
+  window.addEventListener('pagehide', onLeave);
   document.addEventListener('keydown', onKey);
   // The admin ended this stream: say so and leave the player.
   const onServer = (e) => { if (e.detail && e.detail.t === 'stopped' && !room) { toast(e.detail.message || 'De beheerder heeft deze stream gestopt.', 'bad'); closed = true; cleanup(); } };
   window.addEventListener('kinoko:event', onServer);
   function cleanup() {
-    window.removeEventListener('kinoko:event', onServer);
+    window.removeEventListener('kinoko:event', onServer); window.removeEventListener('pagehide', onLeave);
     clearInterval(progressTimer); clearInterval(countdown); clearInterval(voteTick); clearTimeout(idleTimer); clearTimeout(offsetTimer);
+    clearTimeout(retryTimer); clearTimeout(waitTimer); clearTimeout(slowTimer); clearTimeout(sleepTimer); clearInterval(statsTimer);
     document.removeEventListener('keydown', onKey);
     if (ws) { ws.onclose = null; ws.close(); }
-    if (hls) hls.destroy();
+    if (media) { media.close(); media = null; }
     video.removeAttribute('src'); video.load();
-    if (play && play.sessionId && !room) api(`/api/hls/${play.sessionId}`, { method: 'DELETE' }).catch(() => {});
+    endSession();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     unmount();
   }
@@ -492,19 +663,27 @@ export async function joinRoomView({ code }) {
 // ---------------------------------------------------------------------------
 export function playExtra(x) {
   const video = h('video', { autoplay: true, controls: true, playsInline: true });
-  let hls = null, session = null;
+  let media = null, session = null, closed = false, tries = 0; const avoid = [];
   const el = h('div.player', h('div.stage', video, h('div.p-top', { style: { position: 'absolute', top: 0, left: 0, right: 0, background: 'linear-gradient(#000b, transparent)' } },
     h('button.icon-btn', { 'aria-label': 'Terug', onclick: () => close() }, icon('back')), h('div.grow', h('h2', x.name), h('small', x.label)))));
   const unmount = mountLayer(el);
   const onKey = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
-  function close() { if (hls) hls.destroy(); video.removeAttribute('src'); video.load(); document.removeEventListener('keydown', onKey); if (session) api(`/api/hls/${session}`, { method: 'DELETE' }).catch(() => {}); unmount(); }
+  const drop = () => { if (media) media.close(); media = null; if (session) api(`/api/hls/${session}`, { method: 'DELETE' }).catch(() => {}); session = null; };
+  function close() { if (closed) return; closed = true; drop(); video.removeAttribute('src'); video.load(); document.removeEventListener('keydown', onKey); unmount(); }
   video.addEventListener('ended', close);
-  api(`/api/extras/${x.id}/play`, { method: 'POST', body: { caps: browserCaps() } }).then((r) => {
-    session = r.sessionId || null;
-    if (r.mode === 'hls' && window.Hls && window.Hls.isSupported()) { hls = new window.Hls(); hls.loadSource(r.url); hls.attachMedia(video); hls.on(window.Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {})); }
-    else video.src = r.url;
-  }).catch((e) => { toast(e.message, 'bad'); close(); });
+  function load(position) {
+    drop();
+    api(`/api/extras/${x.id}/play`, { method: 'POST', body: { caps: browserCaps(), avoid, position } }).then((r) => {
+      session = r.sessionId || null; if (closed) { drop(); return; }
+      media = openMedia(video, r, { position, onFail: (kind) => {
+        const next = afterFailure(r, kind, tries++, avoid), at = video.currentTime || position;
+        if (next.action === 'avoid') avoid.push(next.step); else if (next.action === 'stop') { toast(next.busy ? 'De server is nu te druk om deze video om te zetten. Probeer het over een paar minuten opnieuw.' : 'Deze video kan hier niet worden afgespeeld.', 'bad'); close(); return; }
+        setTimeout(() => { if (!closed) load(at); }, next.wait || 0);
+      } });
+    }).catch((e) => { toast(e.message, 'bad'); close(); });
+  }
+  load(0);
 }
 
 // ---------------------------------------------------------------------------

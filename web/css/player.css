@@ -1,0 +1,64 @@
+/* The film player's extras: subtitle looks, panels, episodes, statistics. Colours come from the variables in app.css. */
+
+/* ---- subtitles: chosen by the viewer, as data-attributes on .player ---- */
+.player[data-sub-size=small] video::cue { font-size: .75em; }
+.player[data-sub-size=normal] video::cue { font-size: 1.05em; }
+.player[data-sub-size=large] video::cue { font-size: 1.4em; }
+.player[data-sub-size=huge] video::cue { font-size: 1.8em; }
+.player[data-sub-background=shadow] video::cue { background: transparent; text-shadow: 0 0 4px #000, 0 0 3px #000, 0 2px 4px #000; }
+.player[data-sub-background=none] video::cue { background: transparent; }
+.player[data-sub-color=yellow] video::cue { color: #ffe35c; }
+
+/* ---- panels ---- */
+.p-chips { display: flex; align-items: center; gap: 10px; padding: 4px 10px; }
+.p-chips > span { flex: none; width: 84px; color: var(--muted); font-size: 13.5px; }
+.p-chips > span:empty { display: none; }
+.p-chips > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.p-chips button { min-height: 32px; padding: 0 11px; border-radius: 8px; background: rgba(255, 255, 255, .07); font-size: 13px; }
+.p-chips button:hover { background: rgba(255, 255, 255, .14); }
+.p-chips button.on { background: var(--orchid); color: #150b28; font-weight: 650; }
+.p-check { display: flex; align-items: center; gap: 12px; padding: 10px; font-size: 13.5px; cursor: pointer; }
+.p-check > span:first-child { flex: 1; }
+.p-panel { overflow-x: hidden; }
+.p-timing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 10px 8px; }
+.p-timing b { flex: 1; min-width: 92px; text-align: center; font-size: 13.5px; }
+.p-panel button.opt.on:has(small)::after { margin-left: 0; }
+.p-hint { padding: 8px 10px; color: var(--faint); font-size: 12.5px; }
+.p-seasons { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.p-seasons select { width: auto; height: 36px; }
+.p-panel .ep { display: flex; width: 100%; align-items: center; gap: 12px; padding: 8px; border-radius: 10px; text-align: left; }
+.p-panel .ep:hover:not(:disabled) { background: rgba(192, 132, 252, .14); }
+.p-panel .ep:disabled { opacity: .5; }
+.p-panel .ep.on { background: rgba(192, 132, 252, .2); }
+.p-panel .ep i { position: relative; flex: none; width: 104px; aspect-ratio: 16/9; border-radius: 7px; background: var(--surface-2) center/cover; overflow: hidden; }
+.p-panel .ep i span { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--orchid); }
+.p-panel .ep .grow { min-width: 0; }
+.p-panel .ep b { display: block; font-size: 14px; }
+.p-panel .ep small { color: var(--faint); }
+.p-keys { display: grid; grid-template-columns: auto 1fr; gap: 7px 14px; padding: 4px 10px 10px; font-size: 13.5px; }
+.p-keys dt { font-weight: 650; white-space: nowrap; }
+.p-keys dd { margin: 0; color: var(--muted); }
+
+/* ---- on the picture ---- */
+.p-seek .tick { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #000c; }
+.p-stats { position: absolute; left: 22px; top: 84px; z-index: 3; margin: 0; max-width: min(560px, calc(100% - 44px)); padding: 12px 14px; border-radius: 10px; background: rgba(7, 5, 12, .82); font: 12.5px/1.55 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; }
+.p-wait { display: grid; justify-items: center; gap: 14px; }
+.p-wait p { padding: 6px 12px; border-radius: 8px; background: rgba(7, 5, 12, .7); font-size: 14px; }
+.p-trouble { position: absolute; inset: 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; text-align: center; background: rgba(7, 5, 12, .72); }
+.upnext button.ring { padding: 0; cursor: pointer; }
+.p-seek .hide, .p-stats.hide { display: none; }
+
+.p-controls .time { white-space: nowrap; }
+
+/* A phone held upright: icons only at the top, and no volume slider (the phone has buttons for that). */
+@media (max-width: 600px) {
+  .p-top { gap: 8px; padding: 12px; }
+  .p-top .icon-btn { flex: none; }
+  .p-top .grow { min-width: 0; }
+  .p-top h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .p-top .btn.ghost { width: 44px; height: 44px; padding: 0; gap: 0; justify-content: center; font-size: 0; }
+  .p-bottom { padding: 0 12px 12px; }
+  .p-controls { gap: 0; }
+  .p-controls input[type=range] { display: none; }
+  .p-controls .time { margin: 0 6px; font-size: 12px; }
+}

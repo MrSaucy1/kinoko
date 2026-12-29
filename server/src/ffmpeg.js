@@ -56,6 +56,13 @@ function containerName(format, file) {
   return format.split(',')[0] || ext;
 }
 
+/** "yuv420p10le" → { bits: 10, chroma: '420' }. */
+export function pixelFormat(name) {
+  const s = String(name || ''), m = /^(?:yuv[aj]?|p0|nv)(4[0-9]{2})?/.exec(s);
+  const bits = /^p0(\d\d)/.exec(s) || /p(\d{2})(?:le|be)?$/.exec(s);
+  return { bits: !s ? 0 : bits ? Number(bits[1]) : 8, chroma: !s ? '' : /^(?:nv12|nv21|p0)/.test(s) ? '420' : m?.[1] || (/^(?:gbr|rgb|bgr)/.test(s) ? '444' : /^gray/.test(s) ? '400' : '') };
+}
+
 /** Probes one file. Returns null when ffprobe cannot read it. */
 export async function probe(file) {
   const r = await run(config.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', '-show_chapters', file], { timeout: 45_000 });
@@ -78,6 +85,7 @@ export async function probe(file) {
   let bitrate = Number(j.format?.bit_rate) || 0;
   if (!bitrate && duration > 0) { try { bitrate = Math.round(fs.statSync(file).size * 8 / duration); } catch { /* keep 0 */ } }
   const transfer = v.color_transfer || '';
+  const pix = pixelFormat(v.pix_fmt), dovi = (v.side_data_list || []).find((d) => d.dv_profile !== undefined);
   let fps = 0;
   if (v.avg_frame_rate && v.avg_frame_rate.includes('/')) { const [a, b] = v.avg_frame_rate.split('/').map(Number); if (b) fps = a / b; }
   return {
@@ -87,7 +95,11 @@ export async function probe(file) {
     container: containerName(j.format?.format_name || '', file),
     hdr: transfer === 'smpte2084' || transfer === 'arib-std-b67' ? 1 : 0,
     pixFmt: v.pix_fmt || '', fps,
-    streams: { audio, subs },
+    // Travels along in files.streams, so it needs no columns of its own. `start`: the file's own clock at its beginning.
+    streams: { audio, subs, video: {
+      profile: v.profile || '', level: v.level > 0 ? v.level : 0, bits: pix.bits, chroma: pix.chroma, transfer, start: Number(j.format?.start_time) || 0,
+      interlaced: ['tt', 'bb', 'tb', 'bt'].includes(v.field_order), ...(dovi && { dv: { profile: dovi.dv_profile, compat: dovi.dv_bl_signal_compatibility_id ?? 0 } }),
+    } },
     chapters: (j.chapters || []).map((c) => ({ start: Number(c.start_time), end: Number(c.end_time), title: (c.tags && c.tags.title) || '' })),
     tags: j.format?.tags || {},
   };

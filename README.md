@@ -22,6 +22,7 @@ install/  Proxmox-helperscript, installer en de root-beheerhulp
 | **Slimme collecties** | Films die bij elkaar horen (MCU, Spider-Man, Toy Story…) worden automatisch gegroepeerd. |
 | **Home** | Uitgelicht, verder kijken, aanbevelingen, rijen per genre, collecties. |
 | **Versies** | Staat een film op meerdere (gekoppelde) servers, dan kiest Kinoko de hoogste bitrate; je ziet per versie van welke server hij komt en kunt zelf wisselen. |
+| **Afspelen** | Kan het apparaat het bestand aan, dan speelt het origineel. Past alleen de verpakking of het geluid niet, dan blijft het beeld onaangeroerd en gaat het zonder omzetten van beeld naar HLS. Pas daarna wordt omgezet. De reden staat in de speler (Statistieken) en in Activiteit. De webspeler kent hoofdstukken, snelheid, slaaptimer, ondertitelstijl en sneltoetsen (`?`). |
 | **Transcoderen** | Lagere kwaliteit wordt live omgezet (HLS) met VA-API, Quick Sync, NVENC of V4L2; valt terug op software. HDR wordt daarbij omgezet naar SDR. |
 | **Samen kijken** | Uitnodigen via link of code; afspelen, pauzeren en spoelen is voor iedereen gelijk. Chat en emoji-reacties, ook voor gasten zonder account. |
 | **Servers koppelen** | Koppellink maken, bij de ander plakken: elkaars bibliotheken verschijnen als eigen titels. |
@@ -216,7 +217,7 @@ logboek van de service.
 - Afspeel- en downloadlinks horen bij de sessie waarvoor ze zijn gemaakt. Ze stoppen meteen als je dat apparaat uitlogt, het account verdwijnt of de toegang tot de titel vervalt.
 - Streams en afbeeldingen van een gekoppelde server lopen via je eigen server. Wat die server aanlevert wordt gecontroleerd; twee servers in hetzelfde thuisnetwerk koppelen kan gewoon, maar niet met `localhost` als adres.
 - **Gasten bij Samen kijken** zien nooit meer dan wie de kijksessie begon en kunnen niets downloaden. Mag iemand met een account op je server een titel niet zien (kindermodus, afgeschermde bibliotheek), dan staan gasten voor die titel uit tot de host ze in het zijpaneel toelaat. Helemaal uitzetten kan in Beheer → Overzicht.
-- **Omzettingen** hebben een maximum: standaard de helft van het aantal processorkernen (minstens 2), met een videokaart het aantal kernen (minstens 4), en hooguit 3 per gebruiker. Muziek wacht in een rij. Aanpassen kan in Beheer → Transcoderen, stoppen in Beheer → Activiteit.
+- **Omzettingen** hebben een maximum: standaard de helft van het aantal processorkernen (minstens 2), met een videokaart het aantal kernen (minstens 4), en hooguit 3 per gebruiker. Muziek wacht in een rij. Aanpassen kan in Beheer → Transcoderen, stoppen in Beheer → Activiteit. Alleen de verpakking aanpassen telt voor een kwart mee, en wie samen kijkt in dezelfde kwaliteit deelt één omzetting.
 - HDR (PQ/HLG) wordt bij transcoderen omgezet naar SDR: op VA-API met `tonemap_vaapi`, anders in software met `zscale`+`tonemap` (ffmpeg met libzimg, standaard op Debian/Ubuntu). Kan dat op jouw ffmpeg niet, dan valt Kinoko terug op omzetten zonder tonemapping. Direct afspelen blijft HDR.
 - Live tv in de browser werkt alleen bij providers die HLS aanbieden; in de apps speelt alles.
 - Bronnen: This product uses the TMDB API but is not endorsed or certified by TMDB. Verder Cinemeta, Wikidata, MusicBrainz en OpenSubtitles.
