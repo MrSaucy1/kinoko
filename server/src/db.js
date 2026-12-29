@@ -1,10 +1,13 @@
 import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import { dataPath } from './config.js';
+import { text, peerImage, cleanCast, cleanSeries, cleanCollection, cleanTrailer, cleanStreams } from './peerdata.js';
 
 export const db = new Database(dataPath('kinoko.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+// Deleted and replaced values are overwritten, so an old session or key does not linger in free pages.
+db.pragma('secure_delete = ON');
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -573,6 +576,35 @@ export const MIGRATIONS = [
       );
     `);
   },
+  // 10 — sessions are stored as a hash of the token, and what linked servers sent earlier gets the
+  // same treatment as what they send from now on (see peerdata.js). Sessions stay signed in: the token
+  // a client holds still leads to its (now hashed) row.
+  (d) => {
+    const hash = d.prepare('UPDATE sessions SET token = ? WHERE token = ?');
+    for (const { token } of d.prepare('SELECT token FROM sessions').all()) hash.run(crypto.createHash('sha256').update(token).digest('hex'), token);
+
+    const parse = (v, fallback) => { try { return JSON.parse(v); } catch { return fallback; } };
+    const peers = d.prepare('SELECT id, url FROM peers').all();
+    // A picture address belongs to the linked server it starts with; any other address is dropped.
+    const fromPeer = (url) => { const p = typeof url === 'string' && peers.find((x) => url.startsWith(`${x.url.replace(/\/+$/, '')}/api/`)); return p ? peerImage(p.id, url) : null; };
+    const strings = (v, max) => JSON.stringify((Array.isArray(v) ? v : []).map((x) => text(x, max)).filter(Boolean));
+    const upT = d.prepare(`UPDATE titles SET overview = ?, tagline = ?, genres = ?, cast_json = ?, directors = ?, poster = ?, backdrop = ?, trailer = ?, tmdb_collection = ?, series_json = ?, meta_at = NULL WHERE id = ?`);
+    for (const t of d.prepare("SELECT * FROM titles WHERE meta_source = 'peer'").all()) {
+      const col = cleanCollection(parse(t.tmdb_collection, null));
+      // meta_at is emptied, so the next sync fills in whatever was dropped here.
+      upT.run(text(t.overview, 8000), text(t.tagline, 500), strings(parse(t.genres, []), 60), JSON.stringify(cleanCast(parse(t.cast_json, []))), strings(parse(t.directors, []), 120), fromPeer(t.poster), fromPeer(t.backdrop),
+        cleanTrailer(t.trailer), col ? JSON.stringify(col) : null, JSON.stringify(cleanSeries(parse(t.series_json, []))), t.id);
+    }
+    const still = d.prepare('UPDATE episodes SET still = ? WHERE id = ?');
+    for (const e of d.prepare("SELECT e.id, e.still, t.meta_source FROM episodes e JOIN titles t ON t.id = e.title_id WHERE e.still IS NOT NULL").all()) {
+      const p = fromPeer(e.still);
+      if (p || e.meta_source === 'peer' || !/^https?:\/\//.test(e.still)) still.run(p, e.id);
+    }
+    const cover = d.prepare('UPDATE albums SET cover = ? WHERE id = ?');
+    for (const a of d.prepare("SELECT id, cover FROM albums WHERE cover LIKE 'http%'").all()) { const p = fromPeer(a.cover); if (p) cover.run(p, a.id); }
+    const streams = d.prepare('UPDATE files SET streams = ? WHERE id = ?');
+    for (const f of d.prepare('SELECT id, streams FROM files WHERE peer_id IS NOT NULL').all()) streams.run(JSON.stringify(cleanStreams(parse(f.streams, {}))), f.id);
+  },
 ];
 
 export function migrate(database = db, steps = MIGRATIONS) {
@@ -593,7 +625,9 @@ export function migrate(database = db, steps = MIGRATIONS) {
   }
   return database.pragma('user_version', { simple: true });
 }
-migrate();
+const before = db.pragma('user_version', { simple: true });
+// After an upgrade the write-ahead log is folded in and emptied: it still holds the rows as they were.
+if (migrate() !== before) { try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* another process is reading; the next checkpoint does it */ } }
 
 const getStmt = db.prepare('SELECT value FROM settings WHERE key = ?');
 const setStmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');

@@ -34,8 +34,9 @@ export function createUser({ name, password, role = 'user' }) {
 
 export function createSession(userId, device = '') {
   const token = randomToken(32);
+  // Only a hash is kept: whoever reads the database (or a backup of it) cannot sign in with what is there.
   db.prepare('INSERT INTO sessions (token, user_id, device, created_at, last_seen) VALUES (?,?,?,?,?)')
-    .run(token, userId, String(device).slice(0, 80), now(), now());
+    .run(sha256(token), userId, String(device).slice(0, 80), now(), now());
   return token;
 }
 
@@ -55,24 +56,55 @@ export function checkSecondFactor(u, code) {
   return true;
 }
 
-// Failed-login throttle, per client address. Small and in-memory on purpose:
-// it only has to make online guessing impractical.
-const fails = new Map();
-function throttle(ip) {
-  const f = fails.get(ip);
-  if (f && f.count >= 8 && Date.now() - f.at < 5 * 60_000) throw new HttpError(429, 'Te veel pogingen. Probeer het over een paar minuten opnieuw.');
+// Failed sign-ins are counted per client address and per account name. Small and in-memory on
+// purpose: it only has to make online guessing impractical. A good sign-in clears what was counted
+// for that name and nothing else, so signing in to one account does not buy tries on another.
+const WINDOW = 5 * 60_000, PER_IP = 8, PER_NAME = 25, MAX_KEYS = 5000;
+const byIp = new Map(), byName = new Map();   // key -> { at, count, names?: Map(name -> count) }
+const known = new Set();                      // "name|address" that signed in before; the per-name limit does not lock its owner out
+const nameKey = (name) => String(name || '').trim().toLowerCase().slice(0, 64);
+/** An IPv6 user owns a whole /64, so that is what counts as one address. */
+export function ipKey(ip) {
+  const s = String(ip || '').toLowerCase().replace(/^::ffff:(?=\d+\.)/, '').split('%')[0];
+  if (!s.includes(':')) return s;
+  const [head, tail] = s.split('::'), h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const full = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
 }
-function failed(ip) {
-  const f = fails.get(ip);
-  if (!f || Date.now() - f.at > 5 * 60_000) fails.set(ip, { count: 1, at: Date.now() });
-  else f.count++;
+const live = (map, key) => { const f = map.get(key); if (f && Date.now() - f.at >= WINDOW) { map.delete(key); return undefined; } return f; };
+function throttle(ip, name = '') {
+  const addr = ipKey(ip), n = nameKey(name);
+  if ((live(byIp, addr)?.count || 0) >= PER_IP || (n && (live(byName, n)?.count || 0) >= PER_NAME && !known.has(`${n}|${addr}`))) throw new HttpError(429, 'Te veel pogingen. Probeer het over een paar minuten opnieuw.');
+}
+function count(map, key) {
+  if (!live(map, key)) {
+    if (map.size >= MAX_KEYS) { for (const k of [...map.keys()]) live(map, k); if (map.size >= MAX_KEYS) map.delete(map.keys().next().value); }
+    map.set(key, { at: Date.now(), count: 0, names: new Map() });
+  }
+  const f = map.get(key); f.count++; return f;
+}
+function failed(ip, name = '') {
+  const n = nameKey(name), f = count(byIp, ipKey(ip));
+  f.names.set(n, (f.names.get(n) || 0) + 1);
+  if (n) count(byName, n);
+}
+function succeeded(ip, name) {
+  const addr = ipKey(ip), n = nameKey(name), f = live(byIp, addr);
+  if (f) { f.count -= f.names.get(n) || 0; f.names.delete(n); if (f.count <= 0) byIp.delete(addr); }
+  byName.delete(n);
+  known.delete(`${n}|${addr}`); known.add(`${n}|${addr}`);
+  if (known.size > 2000) known.delete(known.values().next().value);
 }
 
+// Checked against when a name does not exist, so the answer takes as long as for one that does.
+const NOBODY = hashPassword(randomToken(12));
+
 export function login(name, password, device, ip, code = '') {
-  try { throttle(ip); } catch (e) { logAuthFailure(ip, 'throttled'); throw e; }
+  try { throttle(ip, name); } catch (e) { logAuthFailure(ip, 'throttled'); throw e; }
   const u = db.prepare('SELECT * FROM users WHERE name = ?').get(String(name || '').trim());
-  if (!u || !verifyPassword(String(password || ''), u.pass)) {
-    failed(ip); logAuthFailure(ip, 'password');
+  const good = verifyPassword(String(password || ''), u ? u.pass : NOBODY);
+  if (!u || !good) {
+    failed(ip, name); logAuthFailure(ip, 'password');
     audit('login.fail', { ip, detail: `Naam: ${String(name || '').trim().slice(0, 40)}` });
     throw new HttpError(401, 'Naam of wachtwoord klopt niet.');
   }
@@ -80,17 +112,17 @@ export function login(name, password, device, ip, code = '') {
     // The password alone is not enough; the client asks for the code and sends both again.
     if (!String(code || '').trim()) return { totpRequired: true };
     if (!checkSecondFactor(u, code)) {
-      failed(ip); logAuthFailure(ip, 'totp');
+      failed(ip, name); logAuthFailure(ip, 'totp');
       audit('login.fail', { user: u, ip, detail: 'Verkeerde code bij tweestapsverificatie' });
       throw new HttpError(401, 'De code klopt niet. Probeer de volgende code uit je app.');
     }
   }
-  fails.delete(ip);
+  succeeded(ip, name);
   audit('login.ok', { user: u, ip, detail: String(device || '').slice(0, 40) });
   return { token: createSession(u.id, device), user: publicUser(u) };
 }
 
-const sessionStmt = db.prepare('SELECT u.*, s.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?');
+const sessionStmt = db.prepare('SELECT u.*, s.last_seen, s.token AS session, s.device AS device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?');
 const touchStmt = db.prepare('UPDATE sessions SET last_seen = ? WHERE token = ?');
 const dropStmt = db.prepare('DELETE FROM sessions WHERE token = ?');
 
@@ -103,33 +135,49 @@ export function sessionIdleSeconds() {
 /** Removes every session that has been idle for too long. */
 export const purgeSessions = () => db.prepare('DELETE FROM sessions WHERE last_seen < ?').run(now() - sessionIdleSeconds()).changes;
 
+/** How a session is stored and referred to inside the server. */
+export const sessionHash = (token) => sha256(String(token || ''));
 /** What the client sees instead of the token: enough to tell sessions apart, useless for signing in. */
-export const sessionId = (token) => sha256(token).slice(0, 12);
+export const sessionId = (token) => sessionHash(token).slice(0, 12);
+
+const watchers = [];
+/** Called after anything that may take access away: signing out, a removed account, other permissions. */
+export const onAccessChange = (fn) => watchers.push(fn);
+export function accessChanged() { for (const fn of watchers) { try { fn(); } catch (e) { console.error('[toegang]', e.message); } } }
 
 export function listSessions(userId, currentToken) {
-  return db.prepare('SELECT token, device, created_at, last_seen FROM sessions WHERE user_id = ? ORDER BY last_seen DESC').all(userId)
+  const current = sessionHash(currentToken);
+  return db.prepare('SELECT token AS hash, device, created_at, last_seen FROM sessions WHERE user_id = ? ORDER BY last_seen DESC').all(userId)
     .filter((s) => now() - s.last_seen <= sessionIdleSeconds())
-    .map((s) => ({ id: sessionId(s.token), device: s.device, created_at: s.created_at, last_seen: s.last_seen, current: s.token === currentToken }));
+    .map((s) => ({ id: s.hash.slice(0, 12), device: s.device, created_at: s.created_at, last_seen: s.last_seen, current: s.hash === current }));
 }
 
 /** Signs out one of the user's own sessions; false when there is no such session. */
 export function revokeSession(userId, id) {
   let n = 0;
-  for (const s of db.prepare('SELECT token FROM sessions WHERE user_id = ?').all(userId)) {
-    if (sessionId(s.token) === id) n += dropStmt.run(s.token).changes;
-  }
+  for (const s of db.prepare('SELECT token AS hash FROM sessions WHERE user_id = ?').all(userId)) if (s.hash.slice(0, 12) === id) n += dropStmt.run(s.hash).changes;
+  if (n) accessChanged();
   return n > 0;
 }
 
-export const revokeOtherSessions = (userId, keepToken) =>
-  db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(userId, keepToken || '').changes;
+export function revokeOtherSessions(userId, keepToken) {
+  const n = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(userId, sessionHash(keepToken)).changes;
+  if (n) accessChanged();
+  return n;
+}
+
+/** The user behind a stored session, or null when it ended. Does not count as use of the session. */
+export function sessionUser(hash) {
+  const u = hash ? sessionStmt.get(hash) : null;
+  return u && now() - u.last_seen <= sessionIdleSeconds() ? u : null;
+}
 
 export function userFromToken(token) {
   if (!token) return null;
-  const u = sessionStmt.get(token);
+  const hash = sessionHash(token), u = sessionStmt.get(hash);
   if (!u) return null;
-  if (now() - u.last_seen > sessionIdleSeconds()) { dropStmt.run(token); return null; }
-  if (now() - u.last_seen > 300) touchStmt.run(now(), token);
+  if (now() - u.last_seen > sessionIdleSeconds()) { dropStmt.run(hash); return null; }
+  if (now() - u.last_seen > 300) touchStmt.run(now(), hash);
   return u;
 }
 
@@ -168,7 +216,8 @@ export default async function routes(app) {
   });
 
   app.post('/api/auth/logout', { preHandler: requireUser }, async (req) => {
-    db.prepare('DELETE FROM sessions WHERE token = ?').run(tokenFromRequest(req));
+    dropStmt.run(req.user.session);
+    accessChanged();
     return { ok: true };
   });
 
@@ -192,7 +241,8 @@ export default async function routes(app) {
 
   app.post('/api/auth/password', { preHandler: requireUser }, async (req) => {
     const { current, next } = req.body || {};
-    if (!verifyPassword(String(current || ''), req.user.pass)) throw new HttpError(403, 'Huidig wachtwoord klopt niet.');
+    throttle(req.ip, req.user.name);
+    if (!verifyPassword(String(current || ''), req.user.pass)) { failed(req.ip, req.user.name); throw new HttpError(403, 'Huidig wachtwoord klopt niet.'); }
     if (String(next || '').length < 6) throw new HttpError(400, 'Wachtwoord moet minstens 6 tekens zijn.');
     db.prepare('UPDATE users SET pass = ? WHERE id = ?').run(hashPassword(next), req.user.id);
     revokeOtherSessions(req.user.id, tokenFromRequest(req));
@@ -209,21 +259,21 @@ export default async function routes(app) {
     return { secret, url: otpauthUrl(secret, req.user.name, settings.get('server_name') || 'Kinoko') };
   });
   app.post('/api/auth/2fa/enable', { preHandler: requireUser }, async (req) => {
-    throttle(req.ip);
+    throttle(req.ip, req.user.name);
     if (req.user.totp_enabled) throw new HttpError(400, 'Tweestapsverificatie staat al aan.');
     const step = verifyCode(req.user.totp_secret, req.body?.code);
-    if (!step) { failed(req.ip); throw new HttpError(400, 'De code klopt niet. Controleer de tijd op je telefoon en probeer het opnieuw.'); }
+    if (!step) { failed(req.ip, req.user.name); throw new HttpError(400, 'De code klopt niet. Controleer de tijd op je telefoon en probeer het opnieuw.'); }
     const codes = newRecoveryCodes();
     db.prepare('UPDATE users SET totp_enabled = 1, totp_last = ?, recovery_codes = ? WHERE id = ?').run(step, JSON.stringify(codes.map((c) => sha256(normalizeRecovery(c)))), req.user.id);
     audit('2fa.enable', { user: req.user, ip: req.ip });
     return { ok: true, recoveryCodes: codes };
   });
   app.post('/api/auth/2fa/disable', { preHandler: requireUser }, async (req) => {
-    throttle(req.ip);
+    throttle(req.ip, req.user.name);
     if (!req.user.totp_enabled) return { ok: true };
     if (req.user.role === 'admin' && settings.get('require_2fa_admins', false) === true) throw new HttpError(403, 'Tweestapsverificatie is verplicht voor beheerders.');
     const { password, code } = req.body || {};
-    if (!verifyPassword(String(password || ''), req.user.pass) || !checkSecondFactor(req.user, code)) { failed(req.ip); logAuthFailure(req.ip, 'totp'); throw new HttpError(403, 'Wachtwoord of code klopt niet.'); }
+    if (!verifyPassword(String(password || ''), req.user.pass) || !checkSecondFactor(req.user, code)) { failed(req.ip, req.user.name); logAuthFailure(req.ip, 'totp'); throw new HttpError(403, 'Wachtwoord of code klopt niet.'); }
     db.prepare("UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_last = 0, recovery_codes = '[]' WHERE id = ?").run(req.user.id);
     audit('2fa.disable', { user: req.user, ip: req.ip });
     return { ok: true };
@@ -297,6 +347,7 @@ export default async function routes(app) {
       audit('2fa.reset', { user: req.user, ip: req.ip, detail: target.name });
     }
     if (maxAge !== undefined || typeof hideUnrated === 'boolean' || maxQuality !== undefined || typeof allLibraries === 'boolean' || typeof allowPeers === 'boolean' || Array.isArray(libraries)) audit('user.update', { user: req.user, ip: req.ip, detail: `${target.name}: rechten of limiet aangepast` });
+    accessChanged();
     return { ok: true };
   });
   app.delete('/api/admin/users/:id', { preHandler: requireAdmin }, async (req) => {
@@ -305,6 +356,7 @@ export default async function routes(app) {
     const gone = db.prepare('SELECT name FROM users WHERE id = ?').get(id);
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
     if (gone) audit('user.delete', { user: req.user, ip: req.ip, detail: gone.name });
+    accessChanged();
     return { ok: true };
   });
   app.post('/api/admin/users/invite', { preHandler: requireAdmin }, async () => {
