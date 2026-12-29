@@ -23,7 +23,8 @@ class BrowseScreen extends StatefulWidget {
 }
 
 class _BrowseScreenState extends State<BrowseScreen> {
-  late Future<Json> _future = api.get(widget.path);
+  late Future<Json> _future = _load();
+  Future<Json> _load() => api.get(widget.path);
 
   @override
   Widget build(BuildContext context) {
@@ -32,18 +33,80 @@ class _BrowseScreenState extends State<BrowseScreen> {
       body: Loader<Json>(
         future: _future,
         onRetry: () => setState(() {
-        _future = api.get(widget.path);
-      }),
-        builder: (context, d) => TitleGrid(listOf(d['items']), onChanged: () {}),
+          _future = _load();
+        }),
+        builder: (context, d) => PagedTitles(widget.path, d),
       ),
     );
   }
 }
 
+/// A grid that fetches the next part when the end comes near. Servers that
+/// don't know about parts send the first one again: then this says how many
+/// titles are not shown, instead of pretending that is all.
+class PagedTitles extends StatefulWidget {
+  final String path;
+  final Json first;
+  const PagedTitles(this.path, this.first, {super.key});
+  @override
+  State<PagedTitles> createState() => _PagedTitlesState();
+}
+
+class _PagedTitlesState extends State<PagedTitles> {
+  late List<Json> _items = listOf(widget.first['items']);
+  late int _total = (widget.first['total'] as num?)?.toInt() ?? _items.length;
+  bool _busy = false, _done = false;
+
+  @override
+  void didUpdateWidget(PagedTitles old) {
+    super.didUpdateWidget(old);
+    if (old.first == widget.first) return;
+    _items = listOf(widget.first['items']);
+    _total = (widget.first['total'] as num?)?.toInt() ?? _items.length;
+    _done = false;
+  }
+
+  Future<void> _more() async {
+    if (_busy || _done || _items.length >= _total) return;
+    _busy = true;
+    final before = _items;
+    try {
+      final next = listOf((await api.get('${widget.path}${widget.path.contains('?') ? '&' : '?'}offset=${before.length}'))['items']);
+      if (!mounted || _items != before) return;
+      final known = {for (final t in before) t['id']};
+      final fresh = [for (final t in next) if (!known.contains(t['id'])) t];
+      setState(() {
+        _items = [...before, ...fresh];
+        _done = fresh.isEmpty;
+      });
+    } catch (_) {
+      // Scrolling on tries again.
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(children: [
+        if (_done && _items.length < _total)
+          Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 4), child: Text('${_items.length} van de $_total titels. Zoek op naam om de rest te vinden.', style: const TextStyle(color: K.muted, fontSize: 13))),
+        Expanded(
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (n) {
+              if (n.metrics.extentAfter < 1200) _more();
+              return false;
+            },
+            child: TitleGrid(_items, onChanged: () {}),
+          ),
+        ),
+      ]);
+}
+
 class TitleGrid extends StatelessWidget {
   final List<Json> items;
   final VoidCallback onChanged;
-  const TitleGrid(this.items, {super.key, required this.onChanged});
+  final bool autofocus;
+  const TitleGrid(this.items, {super.key, required this.onChanged, this.autofocus = true});
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +116,7 @@ class TitleGrid extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(pad, 12, pad, 40),
       gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: Device.isTv ? 190 : 140, childAspectRatio: 2 / 3, crossAxisSpacing: 12, mainAxisSpacing: 14),
       itemCount: items.length,
-      itemBuilder: (context, i) => PosterCard(items[i], width: double.infinity, autofocus: Device.isTv && i == 0, onTap: () => openDetail(context, (items[i]['id'] as num).toInt()).then((_) => onChanged())),
+      itemBuilder: (context, i) => PosterCard(items[i], width: double.infinity, autofocus: Device.isTv && i == 0 && autofocus, onTap: () => openDetail(context, (items[i]['id'] as num).toInt()).then((_) => onChanged())),
     );
   }
 }
@@ -78,10 +141,13 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _changed(String v) {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 350), () {
-      setState(() {
-        _future = v.trim().isEmpty ? null : api.get('/api/browse?q=${Uri.encodeQueryComponent(v.trim())}');
-      });
+    _debounce = Timer(const Duration(milliseconds: 350), _search);
+  }
+
+  void _search() {
+    final q = _q.text.trim();
+    setState(() {
+      _future = q.isEmpty ? null : api.get('/api/browse?q=${Uri.encodeQueryComponent(q)}');
     });
   }
 
@@ -102,7 +168,7 @@ class _SearchScreenState extends State<SearchScreen> {
         Expanded(
           child: _future == null
               ? const Center(child: Text('Zoek in je hele bibliotheek', style: TextStyle(color: K.faint)))
-              : Loader<Json>(future: _future!, builder: (context, d) => TitleGrid(listOf(d['items']), onChanged: () {})),
+              : Loader<Json>(future: _future!, onRetry: _search, builder: (context, d) => TitleGrid(listOf(d['items']), autofocus: false, onChanged: () {})),
         ),
       ]),
     );

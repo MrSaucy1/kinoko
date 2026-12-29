@@ -52,6 +52,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   late final Widget _picture = c.engine.view();
   late final AudioFocus _audioFocus;
   final _rootFocus = FocusNode(debugLabel: 'player-root');
+  final _controlsFocus = FocusNode(debugLabel: 'controls', canRequestFocus: false, skipTraversal: true);
   final _playFocus = FocusNode(debugLabel: 'play-button');
   final _barFocus = FocusNode(debugLabel: 'time-bar');
   final _skipFocus = FocusNode(debugLabel: 'skip-intro');
@@ -111,7 +112,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
       r.anim.dispose();
     }
     _countdown.dispose();
-    for (final f in [_rootFocus, _playFocus, _barFocus, _skipFocus, _nextFocus]) {
+    for (final f in [_rootFocus, _controlsFocus, _playFocus, _barFocus, _skipFocus, _nextFocus]) {
       f.dispose();
     }
     _chat.dispose();
@@ -170,7 +171,9 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
     if (!mounted) return;
     final shown = _controls;
     if (!shown) setState(() => _controls = true);
-    if (Device.isTv && (focus != null || !shown || _rootFocus.hasPrimaryFocus)) {
+    // Choosing on a card (next episode, intro, vote) goes on undisturbed.
+    final choosing = !shown && _rootFocus.hasFocus && !_rootFocus.hasPrimaryFocus;
+    if (Device.isTv && (focus != null || (!shown && !choosing) || _rootFocus.hasPrimaryFocus)) {
       final to = focus ?? (_next ? _nextFocus : _intro ? _skipFocus : _playFocus);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _controls) to.requestFocus();
@@ -179,8 +182,9 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 4), () {
       if (!mounted || !c.wantsToPlay || c.phase != PlayPhase.ready || _roomPanel || c.room?.vote != null) return;
+      final inside = _controlsFocus.hasFocus; // hidden buttons cannot keep it
       setState(() => _controls = false);
-      if (!_next && !_intro) _rootFocus.requestFocus();
+      if (inside || !_next && !_intro) (Device.isTv && _next ? _nextFocus : Device.isTv && _intro ? _skipFocus : _rootFocus).requestFocus();
     });
   }
 
@@ -522,7 +526,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
               ignoring: !_controls,
               child: ExcludeFocus(
                 excluding: !_controls,
-                child: AnimatedOpacity(opacity: _controls ? 1 : 0, duration: const Duration(milliseconds: 300), child: _controlsView()),
+                child: AnimatedOpacity(opacity: _controls ? 1 : 0, duration: const Duration(milliseconds: 300), child: Focus(focusNode: _controlsFocus, child: _controlsView())),
               ),
             ),
             if (trick is Map)
@@ -660,40 +664,44 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
             ]),
             const Spacer(),
             if (!_isLive) ...[_timeline(), const SizedBox(height: 4)],
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              if (!_isLive) ...[
-                RoundIcon(Icons.replay_10_rounded, tooltip: '10 seconden terug', onTap: () => _jump(-10)),
-                const SizedBox(width: 14),
-              ],
-              Semantics(
-                button: true,
-                label: c.wantsToPlay ? 'Pauzeren' : 'Afspelen',
-                child: Tappable(
-                  focusNode: _playFocus,
-                  onTap: _togglePlay,
-                  radius: 40,
-                  focusScale: 1.1,
-                  child: Container(
-                    width: 64,
-                    height: 64,
-                    decoration: const BoxDecoration(shape: BoxShape.circle, color: K.lilac),
-                    child: Icon(c.wantsToPlay ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 38, color: const Color(0xFF150B28)),
-                  ),
-                ),
-              ),
-              if (!_isLive) ...[
-                const SizedBox(width: 14),
-                RoundIcon(Icons.forward_10_rounded, tooltip: '10 seconden vooruit', onTap: () => _jump(10)),
-                if (c.nextEpisode != null) ...[const SizedBox(width: 14), RoundIcon(Icons.skip_next_rounded, tooltip: 'Volgende aflevering', onTap: c.goNext)],
-                const SizedBox(width: 28),
-                if (!Device.isTv && c.room == null && !_isOffline && !_isExtra && c.fileId != null) ...[
-                  RoundIcon(Icons.cast_rounded, tooltip: 'Afspelen op…', onTap: () => showCastSheet(context, {'fileId': c.fileId, 'quality': c.quality, 'position': c.seconds}, onStarted: c.pause)),
+            // Upright or in split screen there may be no room for all of them.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(children: [
+                if (!_isLive) ...[
+                  RoundIcon(Icons.replay_10_rounded, tooltip: '10 seconden terug', onTap: () => _jump(-10)),
                   const SizedBox(width: 14),
                 ],
-                RoundIcon(Icons.subtitles_rounded, tooltip: 'Ondertitels', onTap: _openSubtitles),
-                if (!_isOffline && !_isExtra) ...[const SizedBox(width: 14), RoundIcon(Icons.tune_rounded, tooltip: 'Versie en kwaliteit', onTap: _openQuality)],
-              ],
-            ]),
+                Semantics(
+                  button: true,
+                  label: c.wantsToPlay ? 'Pauzeren' : 'Afspelen',
+                  child: Tappable(
+                    focusNode: _playFocus,
+                    onTap: _togglePlay,
+                    radius: 40,
+                    focusScale: 1.1,
+                    child: Container(
+                      width: 64,
+                      height: 64,
+                      decoration: const BoxDecoration(shape: BoxShape.circle, color: K.lilac),
+                      child: Icon(c.wantsToPlay ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 38, color: const Color(0xFF150B28)),
+                    ),
+                  ),
+                ),
+                if (!_isLive) ...[
+                  const SizedBox(width: 14),
+                  RoundIcon(Icons.forward_10_rounded, tooltip: '10 seconden vooruit', onTap: () => _jump(10)),
+                  if (c.nextEpisode != null) ...[const SizedBox(width: 14), RoundIcon(Icons.skip_next_rounded, tooltip: 'Volgende aflevering', onTap: c.goNext)],
+                  const SizedBox(width: 28),
+                  if (!Device.isTv && c.room == null && !_isOffline && !_isExtra && c.fileId != null) ...[
+                    RoundIcon(Icons.cast_rounded, tooltip: 'Afspelen op…', onTap: () => showCastSheet(context, {'fileId': c.fileId, 'quality': c.quality, 'position': c.seconds}, onStarted: c.pause)),
+                    const SizedBox(width: 14),
+                  ],
+                  RoundIcon(Icons.subtitles_rounded, tooltip: 'Ondertitels', onTap: _openSubtitles),
+                  if (!_isOffline && !_isExtra) ...[const SizedBox(width: 14), RoundIcon(Icons.tune_rounded, tooltip: 'Versie en kwaliteit', onTap: _openQuality)],
+                ],
+              ]),
+            ),
           ]),
         ),
       ),

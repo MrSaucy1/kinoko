@@ -13,8 +13,12 @@ class TvKeys extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Device.isTv ? Focus(canRequestFocus: false, skipTraversal: true, onKeyEvent: _onKey, child: child) : child;
 
+  static final _ok = {LogicalKeyboardKey.select, LogicalKeyboardKey.enter, LogicalKeyboardKey.gameButtonA};
+
   static KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
+    // Still holding OK from a long press: that is not a press on what opened.
+    if (event is KeyRepeatEvent && _ok.contains(event.logicalKey)) return KeyEventResult.handled;
     final focus = FocusManager.instance.primaryFocus;
     final field = focus?.context?.findAncestorStateOfType<EditableTextState>();
     if (focus == null || field == null) return KeyEventResult.ignored;

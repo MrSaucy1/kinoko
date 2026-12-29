@@ -231,10 +231,13 @@ class _ListScreenState extends State<ListScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Loader<Json>(
+    final plain = AppBar(leading: Device.isTv ? const SizedBox.shrink() : null);
+    return FutureBuilder<Json>(
       future: _future,
-      onRetry: _reload,
-      builder: (context, d) {
+      builder: (context, snap) {
+        // Loading and errors get a page too, with a way back.
+        if (!snap.hasData || snap.hasError) return Scaffold(appBar: plain, body: Loader<Json>(future: _future, onRetry: _reload, builder: (_, __) => const SizedBox.shrink()));
+        final d = snap.data!;
         final mine = d['mine'] == true, canEdit = d['canEdit'] == true;
         final items = listOf(d['items']);
         return Scaffold(
@@ -284,7 +287,7 @@ class _ListScreenState extends State<ListScreen> {
           body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Padding(
               padding: EdgeInsets.fromLTRB(Device.isTv ? 48 : 16, 0, 16, 8),
-              child: Text('${d['count']} titels · ${mine ? 'jouw lijst' : 'van ${d['owner']}${canEdit ? ' · je mag bewerken' : ' · alleen bekijken'}'}${canEdit ? ' · houd een titel ingedrukt om hem te verwijderen' : ''}', style: const TextStyle(color: K.muted, fontSize: 13)),
+              child: Text('${d['count']} titels · ${mine ? 'jouw lijst' : 'van ${d['owner']}${canEdit ? ' · je mag bewerken' : ' · alleen bekijken'}'}${canEdit ? ' · houd ${Device.isTv ? 'OK ingedrukt op een titel' : 'een titel ingedrukt'} om hem te verwijderen' : ''}', style: const TextStyle(color: K.muted, fontSize: 13)),
             ),
             Expanded(
               child: items.isEmpty
@@ -293,18 +296,19 @@ class _ListScreenState extends State<ListScreen> {
                       padding: EdgeInsets.fromLTRB(Device.isTv ? 48 : 16, 8, Device.isTv ? 48 : 16, 40),
                       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 150, childAspectRatio: 2 / 3.6, crossAxisSpacing: 12, mainAxisSpacing: 14),
                       itemCount: items.length,
-                      itemBuilder: (_, i) => GestureDetector(
+                      itemBuilder: (_, i) => PosterCard(
+                        items[i],
+                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DetailScreen((items[i]['id'] as num).toInt()))),
                         onLongPress: !canEdit
                             ? null
                             : () async {
                                 try {
                                   await api.delete('/api/lists/${widget.id}/items/${items[i]['id']}');
-                                  _reload();
+                                  if (mounted) _reload();
                                 } catch (e) {
                                   if (context.mounted) showMessage(context, e);
                                 }
                               },
-                        child: PosterCard(items[i], onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DetailScreen((items[i]['id'] as num).toInt())))),
                       ),
                     ),
             ),

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../core/api.dart';
 import '../core/theme.dart';
+import '../services/device.dart';
 import '../widgets/common.dart';
 import 'admin.dart';
 import 'browse.dart';
@@ -35,6 +36,40 @@ Future<void> joinRoomDialog(BuildContext context, {String? code}) async {
     if (context.mounted) showMessage(context, e);
   }
 }
+
+/// The quality films start in. The original is the best picture; a lower one
+/// is converted by the server and saves data.
+Future<void> _qualitySheet(BuildContext context) => showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 520),
+      builder: (_) => StatefulBuilder(
+        builder: (context, set) {
+          List<Widget> choice(String title, String current, Future<void> Function(String) save, {bool focus = false}) => [
+                Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 10),
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  for (final q in qualityLabels.entries) Pill(q.value, selected: q.key == current, autofocus: focus && q.key == current, onTap: () => save(q.key).then((_) => set(() {}))),
+                ]),
+                const SizedBox(height: 18),
+              ];
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(22, 18, 22, 8),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Videokwaliteit', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 14),
+                ...choice(Device.isTv ? 'Standaard' : 'Op wifi', QualityPrefs.wifi, QualityPrefs.setWifi, focus: Device.isTv),
+                if (!Device.isTv) ...choice('Op mobiele data', QualityPrefs.mobile, QualityPrefs.setMobile),
+                const Text('Tijdens het kijken kun je altijd een andere kiezen; die geldt dan ook voor de volgende afleveringen.', style: TextStyle(color: K.muted, fontSize: 13)),
+                const SizedBox(height: 10),
+              ]),
+            ),
+          );
+        },
+      ),
+    );
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -90,6 +125,7 @@ class ProfileScreen extends StatelessWidget {
             item(Icons.auto_awesome_rounded, 'Jouw jaar', 'Kinoko Wrapped: uren, top-titels en genres', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const WrappedScreen()))),
             if (u['kids'] != true) item(Icons.add_circle_outline_rounded, 'Iets aanvragen', 'Vraag een film of serie aan bij de beheerder', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RequestsScreen()))),
             item(Icons.casino_rounded, 'Watch Night', 'Dobbel voor drie films die bij het seizoen passen', () => openWatchNight(context)),
+            item(Icons.high_quality_rounded, 'Videokwaliteit', Device.isTv ? 'Hoe films standaard starten' : 'Hoe films standaard starten, op wifi en mobiel', () => _qualitySheet(context)),
             item(Icons.devices_rounded, 'Apparaten', 'Waar je account is ingelogd; log een apparaat uit', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _Devices()))),
             item(Icons.verified_user_rounded, 'Tweestapsverificatie', u['twoFactor'] == true ? 'Staat aan' : 'Extra code bij het inloggen', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _TwoFactor()))),
             if (u['role'] == 'admin') item(Icons.admin_panel_settings_rounded, 'Beheer', 'Bibliotheken, gebruikers, live tv en instellingen van de server', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminScreen()))),

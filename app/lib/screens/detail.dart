@@ -117,7 +117,7 @@ class _DetailScreenState extends State<DetailScreen> {
     Widget section(String title, Widget child, {Widget? trailing}) => Padding(
           padding: EdgeInsets.fromLTRB(pad, 0, pad, 26),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)), const SizedBox(width: 10), if (trailing != null) trailing]),
+            Row(children: [Flexible(child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))), const SizedBox(width: 10), if (trailing != null) trailing]),
             const SizedBox(height: 12),
             child,
           ]),
@@ -215,11 +215,11 @@ class _DetailScreenState extends State<DetailScreen> {
                       Text(v['resolution'].toString(), style: const TextStyle(fontWeight: FontWeight.w800)),
                       if (v['hdr'] == true) const Padding(padding: EdgeInsets.only(left: 8), child: Badge2('HDR')),
                       const SizedBox(width: 10),
-                      Expanded(child: Text([fmtBitrate(v['bitrate'] as num?), v['vcodec'].toString().toUpperCase(), fmtSize(v['size'] as num?)].where((s) => s.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13))),
+                      Expanded(flex: 3, child: Text([fmtBitrate(v['bitrate'] as num?), v['vcodec'].toString().toUpperCase(), fmtSize(v['size'] as num?)].where((s) => s.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13))),
                       if (v['best'] == true) const Padding(padding: EdgeInsets.only(right: 8), child: Badge2('Beste', best: true)),
                       Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: (v['server'] as Json)['local'] == true ? K.ok : K.orchid)),
                       const SizedBox(width: 6),
-                      Text((v['server'] as Json)['name'].toString(), style: const TextStyle(color: K.muted, fontSize: 13)),
+                      Flexible(flex: 2, child: Text((v['server'] as Json)['name'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13))),
                     ]),
                   ),
                 ),
@@ -294,9 +294,12 @@ class _DetailScreenState extends State<DetailScreen> {
           ),
       ],
       if (similar.isNotEmpty)
-        Shelf(title: 'Meer zoals dit', children: [
-          for (final c in similar) PosterCard(c, onTap: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => DetailScreen((c['id'] as num).toInt())))),
-        ]),
+        Shelf(
+          title: 'Meer zoals dit',
+          height: posterWidth(context) * 1.5,
+          items: similar,
+          builder: (c) => PosterCard(c, onTap: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => DetailScreen((c['id'] as num).toInt())))),
+        ),
       const SizedBox(height: 30),
     ]);
   }
