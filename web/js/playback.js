@@ -29,12 +29,14 @@ export function browserCaps() {
 
 /**
  * What to do after a failure. `play`: the server's answer; `kind`: 'media' (this browser cannot show it) or
- * 'network' (the connection or the address). `tries`: attempts in a row without a picture in between.
+ * 'network' (the connection or the address), or 'busy' (the server has no place for a conversion now). `tries`: attempts in a row without a picture in between.
  * Returns { action: 'avoid', step } to try the next way of playing, { action: 'again', wait } or { action: 'stop' }.
  */
 export function afterFailure(play, kind, tries, avoid = []) {
   const step = (play && play.method) || (play && play.mode === 'hls' ? 'transcode' : 'direct');
   if (kind === 'media' && step !== 'transcode' && !avoid.includes(step)) return { action: 'avoid', step };
+  // The server has already waited for a place itself; asking on by ourselves only keeps the viewer in the dark.
+  if (kind === 'busy') return { action: 'stop', busy: true };
   if (tries < 4) return { action: 'again', wait: tries ? Math.min(8000, 1000 * 2 ** (tries - 1)) : 0 };
   return { action: 'stop' };
 }
@@ -63,7 +65,9 @@ export function openMedia(video, play, { position = 0, autoplay = true, onFail =
     hls = new window.Hls({ ...HLS_OPTIONS, startPosition: position > 1 ? position : 0 });
     hls.on(Events.MANIFEST_PARSED, start);
     hls.on(Events.ERROR, (_, d) => {
-      if (!d.fatal || done) return;
+      if (done) return;
+      if (d.response && d.response.code === 503) { fail('busy'); return; }
+      if (!d.fatal) return;
       if (d.type === ErrorTypes.MEDIA_ERROR && !healed) { healed = true; hls.recoverMediaError(); return; }
       fail(d.type === ErrorTypes.NETWORK_ERROR ? 'network' : 'media');
     });

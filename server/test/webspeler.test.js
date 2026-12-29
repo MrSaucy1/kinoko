@@ -15,6 +15,7 @@ test('a broken connection is tried again in the same way, slower each time, and 
   const waits = [0, 1, 2, 3].map((n) => afterFailure({ method: 'direct', mode: 'direct' }, 'network', n, []));
   assert.deepEqual(waits.map((w) => w.action), Array(4).fill('again')); assert.deepEqual(waits.map((w) => w.wait), [0, 1000, 2000, 4000]);
   assert.equal(afterFailure({ method: 'direct' }, 'network', 4, []).action, 'stop');
+  assert.deepEqual(afterFailure({ method: 'transcode', mode: 'hls' }, 'busy', 0, []), { action: 'stop', busy: true }, 'a full server is said at once');
 });
 
 test('a stream that breaks off halfway is not a film that was watched', () => {

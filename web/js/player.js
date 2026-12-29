@@ -109,6 +109,7 @@ export async function startPlayback(opts) {
   video.addEventListener('click', () => { if (overlay.querySelector('.p-panel')) closePanel(); else toggle(); });
   video.addEventListener('play', () => { wanted = true; playBtn.replaceChildren(icon('pause')); flash('play'); wake(); send('play'); });
   video.addEventListener('pause', () => { if (media && !video.ended) wanted = false; playBtn.replaceChildren(icon('play')); if (!video.ended) flash('pause'); el.classList.remove('idle'); send('pause'); report(false, !video.ended && !video.seeking); });
+  video.addEventListener('seeking', () => { if (media) goal = video.currentTime; });
   video.addEventListener('seeked', () => { send('seek'); upnextCheckReset(); });
   video.addEventListener('waiting', () => spinner(true));
   video.addEventListener('playing', () => { spinner(false); if (room) video.playbackRate = 1; });
@@ -214,7 +215,7 @@ export async function startPlayback(opts) {
     if (next.action === 'avoid') { avoid.push(next.step); tries = 0; load(goal, wanted); return; }
     clearTimeout(retryTimer);
     if (next.action === 'again') { spinner(true); retryTimer = setTimeout(() => load(goal, wanted), next.wait); return; }
-    trouble('Deze film kan hier nu niet worden afgespeeld.');
+    trouble(next.busy ? 'De server is nu te druk met andere films om deze om te zetten. Je plek in de film is bewaard; probeer het over een paar minuten opnieuw.' : 'Deze film kan hier nu niet worden afgespeeld.');
   }
   function trouble(text) {
     spinner(false);
@@ -677,7 +678,7 @@ export function playExtra(x) {
       session = r.sessionId || null; if (closed) { drop(); return; }
       media = openMedia(video, r, { position, onFail: (kind) => {
         const next = afterFailure(r, kind, tries++, avoid), at = video.currentTime || position;
-        if (next.action === 'avoid') avoid.push(next.step); else if (next.action === 'stop') { toast('Deze video kan hier niet worden afgespeeld.', 'bad'); close(); return; }
+        if (next.action === 'avoid') avoid.push(next.step); else if (next.action === 'stop') { toast(next.busy ? 'De server is nu te druk om deze video om te zetten. Probeer het over een paar minuten opnieuw.' : 'Deze video kan hier niet worden afgespeeld.', 'bad'); close(); return; }
         setTimeout(() => { if (!closed) load(at); }, next.wait || 0);
       } });
     }).catch((e) => { toast(e.message, 'bad'); close(); });
