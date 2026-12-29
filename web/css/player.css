@@ -47,3 +47,18 @@
 .p-trouble { position: absolute; inset: 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; text-align: center; background: rgba(7, 5, 12, .72); }
 .upnext button.ring { padding: 0; cursor: pointer; }
 .p-seek .hide, .p-stats.hide { display: none; }
+
+.p-controls .time { white-space: nowrap; }
+
+/* A phone held upright: icons only at the top, and no volume slider (the phone has buttons for that). */
+@media (max-width: 600px) {
+  .p-top { gap: 8px; padding: 12px; }
+  .p-top .icon-btn { flex: none; }
+  .p-top .grow { min-width: 0; }
+  .p-top h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .p-top .btn.ghost { width: 44px; height: 44px; padding: 0; gap: 0; justify-content: center; font-size: 0; }
+  .p-bottom { padding: 0 12px 12px; }
+  .p-controls { gap: 0; }
+  .p-controls input[type=range] { display: none; }
+  .p-controls .time { margin: 0 6px; font-size: 12px; }
+}
