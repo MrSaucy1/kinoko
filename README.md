@@ -147,10 +147,20 @@ Staat Kinoko achter een reverse proxy op een andere machine, dan gelooft Kinoko
 het doorgegeven adres alleen als die proxy op het lokale netwerk staat. Voor een
 proxy elders: zet `KINOKO_TRUST_PROXY` op het adres van die proxy.
 
+Kinoko accepteert WebSockets (Samen kijken, meldingen) alleen van pagina's op
+zijn eigen adres. Laat de proxy daarom de oorspronkelijke `Host` doorgeven
+(nginx: `proxy_set_header Host $host;`) of vul je adres in bij Beheer → Externe
+toegang. Gebruik je meer adressen, zet de andere dan met komma's ertussen in
+`KINOKO_ORIGINS`. Weigert Kinoko een verbinding, dan staat het adres in het
+logboek van de service.
+
 ## Goed om te weten
 
 - Een apparaat dat 90 dagen niet is gebruikt, wordt vanzelf uitgelogd (aan te passen in Beheer → Overzicht). Onder Apparaten zie je waar je bent ingelogd en log je een apparaat uit.
 - Posters en afbeeldingen zijn zonder inloggen op te vragen; al het andere vraagt een account, een gast-token of een tijdelijke afspeellink.
-- Streams van een gekoppelde server lopen via je eigen server.
+- Afspeel- en downloadlinks horen bij de sessie waarvoor ze zijn gemaakt. Ze stoppen meteen als je dat apparaat uitlogt, het account verdwijnt of de toegang tot de titel vervalt.
+- Streams en afbeeldingen van een gekoppelde server lopen via je eigen server. Wat die server aanlevert wordt gecontroleerd; twee servers in hetzelfde thuisnetwerk koppelen kan gewoon, maar niet met `localhost` als adres.
+- **Gasten bij Samen kijken** zien nooit meer dan wie de kijksessie begon en kunnen niets downloaden. Mag iemand met een account op je server een titel niet zien (kindermodus, afgeschermde bibliotheek), dan staan gasten voor die titel uit tot de host ze in het zijpaneel toelaat. Helemaal uitzetten kan in Beheer → Overzicht.
+- **Omzettingen** hebben een maximum: standaard de helft van het aantal processorkernen (minstens 2), met een videokaart het aantal kernen (minstens 4), en hooguit 3 per gebruiker. Muziek wacht in een rij. Aanpassen kan in Beheer → Transcoderen, stoppen in Beheer → Activiteit.
 - HDR (PQ/HLG) wordt bij transcoderen omgezet naar SDR: op VA-API met `tonemap_vaapi`, anders in software met `zscale`+`tonemap` (ffmpeg met libzimg, standaard op Debian/Ubuntu). Kan dat op jouw ffmpeg niet, dan valt Kinoko terug op omzetten zonder tonemapping. Direct afspelen blijft HDR.
 - Live tv in de browser werkt alleen bij providers die HLS aanbieden; in de apps speelt alles.
