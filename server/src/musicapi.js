@@ -40,6 +40,8 @@ export function requireTrack(user, id) {
   if (!t) throw new HttpError(404, 'Nummer niet gevonden.');
   return t;
 }
+/** Condition on an artists row `a`: has a track or an album the scope allows. Two lookups, because one with OR walks every track per artist. */
+const artistVisible = (TV) => `(EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND ${TV}) OR EXISTS (SELECT 1 FROM albums al JOIN tracks t ON t.album_id = al.id WHERE al.artist_id = a.id AND ${TV}))`;
 const albumsSql = (scope, where = '1', order = 'al.title COLLATE NOCASE') => `SELECT al.*, ar.name artist, (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id AND ${trackSql(scope)}) n
   FROM albums al JOIN artists ar ON ar.id = al.artist_id WHERE ${where} AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND ${trackSql(scope)}) ORDER BY ${order}`;
 
@@ -47,6 +49,7 @@ const albumsSql = (scope, where = '1', order = 'al.title COLLATE NOCASE') => `SE
 // Search: quick for the obvious, forgiving for typos
 // ---------------------------------------------------------------------------
 const grams = (s) => { const g = new Set(), p = ` ${s} `; for (let i = 0; i < p.length - 2; i++) g.add(p.slice(i, i + 3)); return g; };
+let lastNeedle = null, lastGrams = null;   // one search scores thousands of names against the same words
 /** 0..100: exact > starts with > a word starts with > contains > looks alike. */
 export function matchScore(needle, hay) {
   if (!needle || !hay) return 0;
@@ -54,8 +57,9 @@ export function matchScore(needle, hay) {
   if (hay.startsWith(needle)) return 85;
   if (hay.includes(` ${needle}`)) return 75;
   if (hay.includes(needle)) return 65;
-  const a = grams(needle), b = grams(hay);
-  let both = 0; for (const g of a) if (b.has(g)) both++;
+  if (needle !== lastNeedle) { lastNeedle = needle; lastGrams = grams(needle); }
+  const a = lastGrams, padded = ` ${hay} `;
+  let both = 0; for (const g of a) if (padded.includes(g)) both++;
   const sim = both / a.size;   // how much of what was typed is found, so a typo in a long title still matches
   return sim >= 0.5 ? Math.round(20 + sim * 35) : 0;
 }
@@ -178,7 +182,7 @@ export default async function routes(app) {
   app.get('/api/music/artists', { preHandler: requireUser }, async (req) => {
     const scope = scopeFor(req.user), { limit, offset } = page(req.query), TV = trackSql(scope);
     // An artist is listed when they have an album or a track the user may see.
-    const base = `FROM artists a WHERE EXISTS (SELECT 1 FROM tracks t JOIN albums al ON al.id = t.album_id WHERE (al.artist_id = a.id OR t.artist_id = a.id) AND ${TV})`;
+    const base = `FROM artists a WHERE ${artistVisible(TV)}`;
     return {
       total: db.prepare(`SELECT COUNT(*) c ${base}`).get().c,
       items: db.prepare(`SELECT a.*, (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND ${TV})) albums,
@@ -239,7 +243,7 @@ export default async function routes(app) {
     const scope = scopeFor(req.user), TV = trackSql(scope), liked = likedSet(req.user.id);
     const like = `%${needle.replace(/[\\%_]/g, '\\$&')}%`;
     // Artists and albums are few enough to score them all; that is what makes typos work.
-    const artists = best(db.prepare(`SELECT a.*, 0 albums, (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id AND ${TV}) n FROM artists a WHERE EXISTS (SELECT 1 FROM tracks t JOIN albums al ON al.id = t.album_id WHERE (al.artist_id = a.id OR t.artist_id = a.id) AND ${TV})`).all(), 'norm', needle, 8);
+    const artists = best(db.prepare(`SELECT a.*, 0 albums, (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id AND ${TV}) n FROM artists a WHERE ${artistVisible(TV)}`).all(), 'norm', needle, 8);
     const albums = best(db.prepare(albumsSql(scope)).all(), 'norm', needle, 12);
     // Tracks: the index first; only when that finds little, a pass over every title.
     let tracks = db.prepare(`SELECT ${TRACK_COLS}, t.norm FROM ${TRACK_FROM} WHERE (t.norm LIKE ? ESCAPE '\\' OR (ar.norm || ' ' || t.norm) LIKE ? ESCAPE '\\') AND ${TV} LIMIT 300`).all(like, like);
