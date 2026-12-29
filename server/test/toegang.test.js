@@ -292,6 +292,29 @@ test('sign-in: another account does not reset the counter, and an unknown name t
   assert.ok(unknown > known / 3, `known ${known.toFixed(1)} ms, unknown ${unknown.toFixed(1)} ms`);
 });
 
+test('a place somebody signed in from is remembered over a restart, without its address, and not for ever', async () => {
+  const id = createUser({ name: 'Vaste Gast', password: 'geheim123' }), home = '198.51.100.77'; login('Vaste Gast', 'geheim123', 'x', home);
+  // A new process on the same data: strangers have used up the tries for this name.
+  const restart = (ip, dataDir = process.env.KINOKO_DATA) => new Promise((resolve) => {
+    const code = `const { login } = await import('./src/auth.js'); console.warn = () => {};
+      for (let i = 0; i < 30; i++) { try { login('Vaste Gast', 'fout', 'x', '203.0.113.' + i); } catch {} }
+      try { console.log('uitslag', login('Vaste Gast', 'geheim123', 'x', '${ip}').token ? 200 : 0); } catch (e) { console.log('uitslag', e.status); }`;
+    const p = spawn('node', ['--input-type=module', '-e', code], { cwd: path.resolve(import.meta.dirname, '..'), env: { ...process.env, KINOKO_DATA: dataDir }, stdio: ['ignore', 'pipe', 'inherit'] }); let out = '';
+    p.stdout.on('data', (d) => { out += d; }); p.on('close', () => resolve(Number(/uitslag (\d+)/.exec(out)?.[1])));
+  });
+  assert.equal(await restart('198.51.100.78'), 429); assert.equal(await restart(home), 200);
+  const rows = db.prepare('SELECT * FROM login_places WHERE user_id = ?').all(id); assert.equal(rows.length, 1); assert.ok(!JSON.stringify(rows).includes(home));
+  // The key is not in the database, so a copy of that alone does not give the addresses away.
+  const key = path.join(process.env.KINOKO_DATA, 'login-places.key'); assert.equal(fs.statSync(key).mode & 0o777, 0o600);
+  assert.ok(![...db.prepare('SELECT value FROM settings').all()].some((r) => r.value.includes(fs.readFileSync(key).toString('base64url'))));
+  db.prepare('UPDATE login_places SET seen_at = ? WHERE user_id = ?').run(now() - 91 * 86400, id);
+  assert.equal(await restart(home), 429, 'too long ago');
+  const { purgePlaces } = await import('../src/auth.js'); assert.equal(purgePlaces(), 1);
+  for (let i = 0; i < 60; i++) login('Vaste Gast', 'geheim123', 'x', `198.18.0.${i}`);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM login_places WHERE user_id = ?').get(id).n, 50);
+  db.prepare('DELETE FROM users WHERE id = ?').run(id); assert.equal(db.prepare('SELECT COUNT(*) n FROM login_places WHERE user_id = ?').get(id).n, 0);
+});
+
 test('the database holds no usable session, and sessions from before the change keep working', async () => {
   const dump = JSON.stringify(db.prepare('SELECT * FROM sessions').all());
   assert.ok(!dump.includes(ann.token));

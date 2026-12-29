@@ -6,7 +6,7 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
 import { db, settings, sha256, closeDb, HttpError } from './db.js';
-import authRoutes, { needsSetup, createUser, createSession, publicUser, requireAdmin, purgeSessions, accessChanged } from './auth.js';
+import authRoutes, { needsSetup, createUser, createSession, publicUser, requireAdmin, purgeSessions, purgePlaces, accessChanged } from './auth.js';
 import { audit, purgeAudit } from './audit.js';
 import libraryRoutes, { scanAll, scanState, setLibrariesChanged } from './library.js';
 import eventRoutes from './events.js';
@@ -162,7 +162,7 @@ guarded('opnames', dvrResume)();
 every(20_000, 'opnames', () => dvrTick());
 every(30 * 60_000, 'opnames', () => dvrRules());
 every(30 * 60_000, 'archief', () => archiveIfDue());
-const purge = () => { purgeSessions(); purgeAudit(); };
+const purge = () => { purgeSessions(); purgePlaces(); purgeAudit(); };
 guarded('opruimen', purge)();
 every(6 * 3600_000, 'opruimen', purge);
 // The last net: a promise somebody forgot to catch is a line in the log, not the end of everyone's film.
