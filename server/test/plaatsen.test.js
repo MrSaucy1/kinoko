@@ -111,3 +111,16 @@ test('viewers of one conversion at different places in the film take turns and b
   const get = async (p, n) => { const x = await app.inject({ url: p.url.replace('index.m3u8', `${String(n).padStart(5, '0')}.ts`) }); return [x.statusCode, x.rawPayload[0]]; };
   for (let i = 0; i < 3; i++) assert.deepEqual(await Promise.all([get(a, 85 + i), get(b, i)]), [[200, 0x47], [200, 0x47]], `ronde ${i}`);
 });
+
+test('a remux passes through a linked server, and an older server on the other side is not given one', { skip: !(await ffmpegAvailable()) && 'ffmpeg is niet geïnstalleerd' }, async () => {
+  const file = path.join(tmp('door-'), 'film.mkv');
+  assert.equal((await run('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=192x108:r=24:d=20', '-f', 'lavfi', '-i', 'sine=d=20', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-c:a', 'ac3', file])).code, 0);
+  const f = linked(); db.prepare("UPDATE files SET path = ?, duration = 20, height = 108, width = 192, acodec = 'ac3' WHERE id = ?").run(file, f.source.fileId);
+  const caps = { v: 2, containers: ['mp4'], vcodecs: ['h264'], acodecs: ['aac'], remux: { vcodecs: ['h264'], acodecs: ['aac'] } };
+  const p = await play(ann, f.fileId, 'original', { caps }); assert.equal(p.method, 'remux'); assert.match(p.reason, /Dolby Digital/);
+  const get = (n) => app.inject({ url: p.url.replace('index.m3u8', n) }), list = (await get('index.m3u8')).body; assert.match(list, /EXT-X-MAP:URI="init\.mp4"/);
+  const init = await get('init.mp4'), piece = await get('00002.m4s');
+  assert.deepEqual([init.statusCode, init.headers['content-type'], init.rawPayload.toString('latin1', 4, 8)], [200, 'video/mp4', 'ftyp']); assert.deepEqual([piece.statusCode, piece.rawPayload.toString('latin1', 4, 8)], [200, 'moof']);
+  const old = (await app.inject({ method: 'POST', url: '/api/federation/play', headers: { authorization: `Peer ${key}` }, payload: { fileId: f.source.fileId, quality: 'original', caps } })).json();
+  assert.equal(old.method, 'transcode');
+});
