@@ -53,7 +53,10 @@ class _KinokoAppState extends State<KinokoApp> with WidgetsBindingObserver {
 
   /// "Paused on another device": offer to pick it up here.
   void _onEvent(Json m) {
-    if (m['t'] == 'hello') return _catchUp(); // the server can be reached (again)
+    if (m['t'] == 'hello') {
+      _catchUp(); // the server can be reached (again)
+      return;
+    }
     if (m['t'] == 'request') {
       final title = m['title'], note = (m['note'] ?? '').toString();
       final text = switch (m['status']) {

@@ -23,20 +23,23 @@ class DownloadItem {
   String status;
   String? error;
 
+  /// Paused by us, not by the viewer: goes on once there is wifi.
+  bool held;
+
   /// Who it belongs to, see [Account].
   String server, user;
 
   /// Names inside the download folder.
   final String fileName, posterName;
 
-  DownloadItem({required this.id, required this.meta, required this.server, required this.user, required this.fileName, required this.posterName, this.received = 0, this.total = 0, this.status = 'queued', this.error});
+  DownloadItem({required this.id, required this.meta, required this.server, required this.user, required this.fileName, required this.posterName, this.received = 0, this.total = 0, this.status = 'queued', this.error, this.held = false});
 
   double get progress => total > 0 ? (received / total).clamp(0, 1).toDouble() : 0;
 
   /// Should continue by itself.
   bool get busy => status == 'queued' || status == 'downloading' || status == 'waiting';
 
-  Json toJson() => {'id': id, 'meta': meta, 'received': received, 'total': total, 'status': status, 'error': error, 'account': server, 'user': user, 'file': fileName, 'posterFile': posterName};
+  Json toJson() => {'id': id, 'meta': meta, 'received': received, 'total': total, 'status': status, 'error': error, 'held': held, 'account': server, 'user': user, 'file': fileName, 'posterFile': posterName};
 
   static DownloadItem fromJson(Json j) {
     final id = j['id'] as String, meta = (j['meta'] as Map).cast<String, dynamic>();
@@ -49,6 +52,7 @@ class DownloadItem {
       total: (j['total'] as num?)?.toInt() ?? 0,
       status: (j['status'] ?? 'paused') as String,
       error: j['error'] as String?,
+      held: j['held'] == true,
       server: (j['account'] ?? '') as String,
       user: (j['user'] ?? '') as String,
       fileName: (j['file'] ?? '$old.${meta['ext'] ?? 'mkv'}') as String,
@@ -64,6 +68,9 @@ class _Stop implements Exception {
 }
 
 class _Changed implements Exception {}
+
+/// Started on wifi, and that is gone: not without asking on mobile data.
+class _NoWifi implements Exception {}
 
 class _Job {
   final client = http.Client();
@@ -201,14 +208,20 @@ class Downloads extends ChangeNotifier {
 
   /// Picks up what was interrupted, but never by itself on mobile data.
   Future<void> _continueLater() async {
-    if (!items.any((d) => d.status == 'queued')) return;
+    if (!items.any((d) => d.status == 'queued' && !_jobs.containsKey(d.id))) return;
     if (await Phone.onWifi() == true) return _pump();
     for (final d in items) {
       if (d.status != 'queued' || _jobs.containsKey(d.id)) continue;
-      d.status = 'paused';
-      d.error = 'Onderbroken; hervat hem zelf of wacht op wifi.';
+      _hold(d);
     }
     notifyListeners();
+    await _save();
+  }
+
+  void _hold(DownloadItem d) {
+    d.status = 'paused';
+    d.held = true;
+    d.error = 'Wacht op wifi. Hervat hem zelf om nu verder te gaan.';
   }
 
   // ------------------------------------------------------------------ actions
@@ -256,6 +269,8 @@ class Downloads extends ChangeNotifier {
     _attempts.remove(item.id);
     item.status = 'queued';
     item.error = null;
+    item.held = false;
+    item.meta.remove('wifi'); // asked for by hand: this network will do
     notifyListeners();
     await _save(); // before the first byte: closing the app now costs nothing
     _pump();
@@ -263,6 +278,7 @@ class Downloads extends ChangeNotifier {
 
   void pause(DownloadItem item) {
     item.status = 'paused';
+    item.held = false;
     item.error = null;
     _retries.remove(item.id)?.cancel();
     _jobs[item.id]?.cancel();
@@ -291,7 +307,15 @@ class Downloads extends ChangeNotifier {
   }
 
   /// Another try for what is waiting: the network seems to be back.
-  void nudge() {
+  Future<void> nudge() async {
+    if (items.any((d) => d.held) && await Phone.onWifi() == true) {
+      for (final d in items.where((d) => d.held)) {
+        d.status = 'queued';
+        d.error = null;
+        d.held = false;
+      }
+      notifyListeners();
+    }
     for (final d in items) {
       if (d.status == 'waiting') {
         _retries.remove(d.id)?.cancel();
@@ -303,6 +327,7 @@ class Downloads extends ChangeNotifier {
 
   // ------------------------------------------------------------------ transfer
   void _pump() {
+    if (_gone) return;
     for (final d in items.reversed) {
       if (_jobs.length >= _parallel) break;
       if (d.status == 'queued' && !_jobs.containsKey(d.id)) unawaited(_run(d));
@@ -342,10 +367,11 @@ class Downloads extends ChangeNotifier {
     if (e is _Changed) stop = 'Het bestand op de server verandert steeds. Probeer het later opnieuw.';
     if (e is FileSystemException) stop = e.osError?.errorCode == 28 ? _full : 'Schrijven naar de opslag van dit toestel lukt niet.';
     if (e is ApiException && e.status >= 400 && e.status < 500) stop = e.message;
+    final noWifi = e is _NoWifi || stop == null && item.meta['wifi'] == true && await Phone.onWifi() == false;
+    if (item.status != 'downloading') return; // paused or removed while we asked
+    if (noWifi) return _hold(item);
     final n = _attempts[item.id] ?? 0;
     if (stop == null && n >= retrySeconds.length) stop = 'Verbinding verbroken.';
-    if (stop == null && await Phone.onWifi() == false && item.meta['wifi'] == true) stop = 'Wifi viel weg. Hervat hem zelf om via mobiele data verder te gaan.';
-    if (item.status != 'downloading') return; // paused or removed while we asked
     if (stop != null) {
       item.status = 'failed';
       item.error = stop;
@@ -363,7 +389,9 @@ class Downloads extends ChangeNotifier {
   static const _full = 'De opslag van dit toestel is vol. Maak ruimte en hervat de download.';
 
   Future<void> _transfer(DownloadItem item, _Job job, {bool fresh = false}) async {
-    item.meta['wifi'] = await Phone.onWifi();
+    final wifi = await Phone.onWifi();
+    if (wifi == false && item.meta['wifi'] == true) throw _NoWifi();
+    if (wifi != null) item.meta['wifi'] = wifi;
     var link = _links.remove(item.id);
     if (link == null) {
       final play = await api.post('/api/play', {'fileId': item.meta['fileId'], 'quality': 'original', 'track': false});
@@ -474,8 +502,15 @@ class Downloads extends ChangeNotifier {
     unawaited(Phone.keepAwake(running.length == 1 ? running.first.meta['title'].toString() : '${running.length} downloads', total > 0 ? got * 100 ~/ total : 0));
   }
 
+  bool _gone = false;
+  @override
+  void notifyListeners() {
+    if (!_gone) super.notifyListeners(); // a transfer may outlive us for a moment
+  }
+
   @override
   void dispose() {
+    _gone = true;
     api.removeListener(_onAccount);
     for (final t in _retries.values) {
       t.cancel();

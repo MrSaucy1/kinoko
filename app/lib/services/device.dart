@@ -50,5 +50,5 @@ class QualityPrefs {
   static Future<void> setWifi(String q) => api.prefs.setString(_wifi, q);
   static Future<void> setMobile(String q) => api.prefs.setString(_mobile, q);
 
-  static Future<String> current() async => (await Phone.onWifi()) == false ? mobile : wifi;
+  static Future<String> current() async => !Device.isTv && (await Phone.onWifi()) == false ? mobile : wifi;
 }
