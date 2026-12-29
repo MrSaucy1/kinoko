@@ -8,7 +8,7 @@ import { run, ffmpegAvailable } from './ffmpeg.js';
 import { requireUser, requireAdmin } from './auth.js';
 import { scopeFor, trackSql } from './access.js';
 import { onMusicScanned, embeddedLyrics, norm } from './music.js';
-import { requireTrack, tracksByIds, addHomeRows, onPlay } from './musicapi.js';
+import { requireTrack, tracksByIds, playableQueue, addHomeRows, onPlay } from './musicapi.js';
 import { players, sendTo } from './events.js';
 import { addWrappedSection } from './wrapped.js';
 
@@ -190,12 +190,12 @@ async function lastfm(params, { sign = true } = {}) {
 /** A play counts for scrobbling like everywhere: half the track, or four minutes. */
 export const scrobbleWorthy = (seconds, duration) => duration > 30 && (seconds >= 240 || seconds >= duration / 2);
 
-onPlay((user, track, seconds) => {
+onPlay((user, track, seconds, ended) => {
   if (!scrobbleWorthy(seconds, track.duration)) return;
   const u = db.prepare('SELECT lb_token, lastfm_session FROM users WHERE id = ?').get(user.id);
   if (!u || (!u.lb_token && !u.lastfm_session)) return;
   const m = db.prepare('SELECT ar.name artist, al.title album FROM artists ar, albums al WHERE ar.id = ? AND al.id = ?').get(track.artist_id, track.album_id) || {};
-  const at = now() - Math.round(seconds);
+  const at = ended - Math.round(seconds);
   if (u.lb_token) {
     fetch('https://api.listenbrainz.org/1/submit-listens', { method: 'POST', headers: { Authorization: `Token ${u.lb_token}`, 'content-type': 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(10000),
       body: JSON.stringify({ listen_type: 'single', payload: [{ listened_at: at, track_metadata: { artist_name: m.artist, track_name: track.title, release_name: m.album, additional_info: { duration: Math.round(track.duration), media_player: 'Kinoko', ...(track.mb_track_id && { track_mbid: track.mb_track_id }) } } }] }) }).catch(() => {});
@@ -318,9 +318,9 @@ export default async function routes(app) {
     if (cmd === 'volume') msg.volume = Math.max(0, Math.min(1, Number(b.volume)));
     if (cmd === 'load') {
       // Only tracks this user may play travel to the other device.
-      const items = tracksByIds((Array.isArray(b.trackIds) ? b.trackIds : []).slice(0, 2000), scopeFor(req.user));
-      if (!items.length) throw new HttpError(404, 'Nummer niet gevonden.');
-      Object.assign(msg, { items, index: Math.max(0, Math.min(items.length - 1, Math.trunc(Number(b.index) || 0))), position: Math.max(0, Number(b.position) || 0), play: b.play !== false });
+      const queue = playableQueue(b.trackIds, b.index, b.position, scopeFor(req.user));
+      if (!queue.items.length) throw new HttpError(404, 'Nummer niet gevonden.');
+      Object.assign(msg, queue, { play: b.play !== false });
     }
     // The id is looked up among this user's own connections only.
     if (!sendTo(req.user.id, String(req.params.id), msg)) throw new HttpError(404, 'Dit apparaat is niet meer verbonden.');
