@@ -305,6 +305,17 @@ async function waitForSegment(v, n) {
   throw new HttpError(404, 'Segment niet beschikbaar.');
 }
 
+/** The header comes out of the first run, wherever that starts; after that it stays, also when the pieces have been cleared. */
+async function ensureInit(v, init) {
+  const { s } = v;
+  for (const until = Date.now() + 45_000; !fs.existsSync(init);) {
+    if (s.closed || Date.now() > until) throw new HttpError(404, 'Segment niet beschikbaar.');
+    // Players ask for the header and a first piece side by side; that piece decides where the encoder starts.
+    if (s.proc || s.starting || [...s.views].some((x) => x.waiting)) await new Promise((r) => setTimeout(r, 40));
+    else await ensureSegment(v, Math.min(s.lastRequested, s.segCount - 1)).catch((e) => { if (s.closed || (!v.waiting && !fs.existsSync(init))) throw e; });
+  }
+}
+
 /**
  * `access` = { owner, ref, name, share }: who it is for and what it shows; checked again on every request. Viewers
  * with the same `share` (a watch room) and the same choices get an address of their own for one and the same session.
@@ -613,8 +624,7 @@ export default async function routes(app) {
   app.get('/api/hls/:id/init.mp4', async (req, reply) => {
     const v = requireHls(req.params.id), { s } = v, init = path.join(s.dir, 'init.mp4');
     if (!s.remux) throw new HttpError(404, 'Niet gevonden.');
-    // It comes out of the first run; after that it stays, also when the pieces have been cleared.
-    if (!fs.existsSync(init)) await ensureSegment(v, Math.min(s.lastRequested, s.segCount - 1));
+    await ensureInit(v, init);
     return reply.header('Content-Type', 'video/mp4').header('Cache-Control', 'no-store').send(await fs.promises.readFile(init));
   });
   const piece = (ext) => async (req, reply) => {

@@ -155,6 +155,14 @@ test('a viewer who begins halfway gets the first run there, also when the header
   assert.ok(!fs.existsSync(path.join(box, '00000.m4s'))); await call(app, ann, 'DELETE', `/api/hls/${p.sessionId}`);
 });
 
+test('the header is there for a viewer who asks for it and jumps at the same moment', { skip }, async () => {
+  const f = await add('a.mkv', 'Tegelijk');
+  for (const n of [3, 0]) {
+    const p = (await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, caps: web, position: n ? 0 : 19 })).json(), at = (x) => p.url.replace('index.m3u8', x);
+    assert.deepEqual((await Promise.all([get(at('init.mp4')), get(at(`0000${n}.m4s`))])).map((r) => r.statusCode), [200, 200]);
+  }
+});
+
 test('a long pause: pieces are cleared, and the same address goes on where it was', { skip }, async () => {
   const f = await add('a.mkv', 'Pauze');
   for (const quality of ['original', '360']) {
