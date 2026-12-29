@@ -3,47 +3,43 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
+import 'package:kinoko_core/cast.dart';
 
 import '../core/api.dart';
 import '../core/theme.dart';
-import '../services/downloads.dart';
-import 'package:kinoko_core/cast.dart';
-
-import '../services/events.dart';
-import '../services/room.dart';
+import '../player/audio_focus.dart';
+import '../player/controller.dart';
+import '../player/engine.dart';
+import '../player/media_kit_engine.dart';
+import '../player/request.dart';
+import '../player/tracks.dart';
+import '../services/orientation.dart';
+import '../services/progress.dart';
 import '../widgets/common.dart';
 
-/// What to play. Exactly one of: a library title, a room, a download, a channel.
-class PlayRequest {
-  final int? titleId;
-  final int? episodeId;
-  final int? fileId;
-  final String quality;
-  final double? resume;
-  final String? roomCode;
-  final String? guest;
-  final DownloadItem? offline;
-  final Json? channel;
+export '../player/request.dart';
 
-  /// Bonus material (trailer, featurette) of a title: plays on its own, no progress kept.
-  final Json? extra;
-
-  const PlayRequest({this.titleId, this.episodeId, this.fileId, this.quality = 'original', this.resume, this.roomCode, this.guest, this.offline, this.channel, this.extra});
-}
-
-Future<void> openPlayer(BuildContext context, PlayRequest req) {
-  return Navigator.of(context, rootNavigator: true).push(PageRouteBuilder(
+/// Completes when the player is closed again and the last position has reached
+/// the server, so whoever refreshes afterwards shows where the viewer stopped.
+Future<void> openPlayer(BuildContext context, PlayRequest req) async {
+  await Navigator.of(context, rootNavigator: true).push(PageRouteBuilder<void>(
     pageBuilder: (_, __, ___) => PlayerScreen(req),
     transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
     transitionDuration: const Duration(milliseconds: 320),
   ));
+  await Progress.instance.settled();
 }
 
+/// Shows a [PlaybackController]: picture, buttons, sheets and the remote's keys.
 class PlayerScreen extends StatefulWidget {
   /// How many players are on screen; other parts of the app stay quiet meanwhile.
   static int open = 0;
+
+  /// The same for downloads: those play on when the session has ended.
+  static int offline = 0;
+
+  /// Replaced in tests, which have no libmpv.
+  static MediaEngine Function() engine = MediaKitEngine.new;
 
   final PlayRequest req;
   const PlayerScreen(this.req, {super.key});
@@ -51,508 +47,219 @@ class PlayerScreen extends StatefulWidget {
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMixin {
-  late final Player _player = Player(configuration: const PlayerConfiguration(title: 'Kinoko'));
-  late final VideoController _video = VideoController(_player);
-  final _subs = <StreamSubscription<dynamic>>[];
+class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMixin, WidgetsBindingObserver {
+  late final PlaybackController c = PlaybackController(widget.req, PlayerScreen.engine());
+  late final Widget _picture = c.engine.view();
+  late final AudioFocus _audioFocus;
   final _rootFocus = FocusNode(debugLabel: 'player-root');
   final _playFocus = FocusNode(debugLabel: 'play-button');
+  final _barFocus = FocusNode(debugLabel: 'time-bar');
   final _skipFocus = FocusNode(debugLabel: 'skip-intro');
   final _nextFocus = FocusNode(debugLabel: 'next-episode');
 
-  // What is playing
-  Json? _detail;
-  List<Json> _episodes = [];
-  Json? _episode;
-  List<Json> _versions = [];
-  int? _fileId;
-  late String _quality = widget.req.quality;
-  int _audio = 0;
-  bool _audioChosen = false;
-  int _subOffsetMs = 0;
-  double? _previewAt;
-  Timer? _voteTick;
-  Timer? _previewTimer;
-  Timer? _offsetSave;
-  Json? _play;
-  String _title = '';
-  String _subtitle = '';
-
-  // Playback state
-  Duration _pos = Duration.zero;
-  Duration _dur = Duration.zero;
-  bool _playing = false;
-  bool _buffering = true;
-  bool _ready = false;
-  String? _error;
-  double? _dragging;
-
-  // Overlay state
   bool _controls = true;
   Timer? _hideTimer;
-  Timer? _progressTimer;
-  bool _upNext = false;
-  bool _upNextDismissed = false;
-  late final AnimationController _countdown = AnimationController(vsync: this, duration: const Duration(seconds: 8));
-  String? _toast;
-  Timer? _toastTimer;
-  String? _activeSubLabel;
+  double? _dragging;
+  int _repeats = 0;
+  bool _intro = false, _next = false;
+  late final AnimationController _countdown = AnimationController(vsync: this, duration: PlaybackController.upNextDelay);
 
-  // Watch Together
-  WatchRoom? _room;
   bool _roomPanel = false;
   final _chat = TextEditingController();
   final _reactions = <_Reaction>[];
 
-  bool get _isLive => widget.req.channel != null;
-  bool get _isExtra => widget.req.extra != null;
-  bool get _isShow => _detail?['kind'] == 'show' && !_isGuest && !_isOffline;
-  bool get _isOffline => widget.req.offline != null;
-  bool get _isGuest => widget.req.guest != null;
-  Json get _markers => (_play?['markers'] as Json?) ?? (widget.req.offline?.meta['markers'] as Json?) ?? const {};
+  bool get _isLive => c.isLive;
+  bool get _isExtra => c.isExtra;
+  bool get _isOffline => c.isOffline;
+  bool get _isGuest => c.isGuest;
 
   @override
   void initState() {
     super.initState();
     PlayerScreen.open++;
-    if (!Device.isTv) {
-      SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    }
-    _subs.addAll([
-      // The admin ended this stream: say so and leave.
-      ServerEvents.instance.stream.listen((m) {
-        if (m['t'] != 'stopped' || _room != null || _isOffline || !mounted) return;
-        final nav = Navigator.of(context), messenger = ScaffoldMessenger.maybeOf(context);
-        nav.maybePop();
-        messenger?.showSnackBar(SnackBar(content: Text((m['message'] ?? 'De beheerder heeft deze stream gestopt.').toString())));
-      }),
-      _player.stream.position.listen(_onPosition),
-      _player.stream.duration.listen((d) => setState(() => _dur = d)),
-      _player.stream.playing.listen((p) => setState(() => _playing = p)),
-      _player.stream.buffering.listen((b) => setState(() => _buffering = b)),
-      _player.stream.completed.listen((done) {
-        if (done) _onCompleted();
-      }),
-      _player.stream.error.listen((e) {
-        if (_isLive && !_relayTried) {
-          _liveFallback();
-        } else if (mounted && (!_ready || (_isLive && _pos == Duration.zero))) {
-          setState(() => _error = _isLive ? 'Deze zender geeft op dit moment geen beeld.' : 'Afspelen lukt niet: $e');
-        }
-      }),
-    ]);
-    _countdown.addStatusListener((s) {
-      if (s == AnimationStatus.completed && _upNext) _goNext();
+    if (_isOffline) PlayerScreen.offline++;
+    WidgetsBinding.instance.addObserver(this);
+    enterPlayerOrientation();
+    c.onExit = () {
+      if (mounted) Navigator.of(context).maybePop();
+    };
+    c.onStopped = (message) {
+      if (!mounted) return;
+      final nav = Navigator.of(context), messenger = ScaffoldMessenger.maybeOf(context), route = ModalRoute.of(context);
+      nav.popUntil((r) => r == route); // an open sheet first
+      nav.maybePop();
+      messenger?.showSnackBar(SnackBar(content: Text(message)));
+    };
+    c.onReaction = _react;
+    _audioFocus = AudioFocus(c);
+    c.addListener(_onChange);
+    c.start().then((_) {
+      if (mounted) _wake();
     });
-    _progressTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (_playing) _report();
-    });
-    _boot();
   }
 
   @override
   void dispose() {
     PlayerScreen.open--;
-    _report();
-    _offsetSave?.cancel();
-    _previewTimer?.cancel();
-    _voteTick?.cancel();
+    if (_isOffline) PlayerScreen.offline--;
+    WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
-    _progressTimer?.cancel();
-    _toastTimer?.cancel();
-    for (final s in _subs) {
-      s.cancel();
+    c.removeListener(_onChange);
+    _audioFocus.dispose();
+    c.dispose();
+    for (final r in _reactions) {
+      r.anim.dispose();
     }
-    final session = _play?['sessionId'];
-    if (session != null && _room == null) api.delete('/api/hls/$session').catchError((_) => <String, dynamic>{});
-    _room?.dispose();
     _countdown.dispose();
-    _player.dispose();
-    _rootFocus.dispose();
-    _playFocus.dispose();
-    _skipFocus.dispose();
-    _nextFocus.dispose();
-    _chat.dispose();
-    _liveWatch?.cancel();
-    if (!Device.isTv) {
-      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    for (final f in [_rootFocus, _playFocus, _barFocus, _skipFocus, _nextFocus]) {
+      f.dispose();
     }
+    _chat.dispose();
+    // Another player may already be there: then the screen stays as it is.
+    if (PlayerScreen.open == 0) leavePlayerOrientation();
     super.dispose();
   }
 
-  // ---------------------------------------------------------------- loading
-  Future<void> _boot() async {
-    final req = widget.req;
-    try {
-      if (_isLive) {
-        _title = (req.channel!['name'] ?? '').toString();
-        await _player.open(Media(api.abs(req.channel!['url'])!));
-        // No picture straight from the provider: let the server relay it.
-        _liveWatch = Timer(const Duration(seconds: 10), () {
-          if (_pos == Duration.zero) _liveFallback();
-        });
-        _loadEpg();
-      } else if (_isExtra) {
-        _title = (req.extra!['name'] ?? '').toString();
-        _subtitle = (req.extra!['label'] ?? '').toString();
-        final play = await api.post('/api/extras/${req.extra!['id']}/play', const {'caps': 'any'});
-        _play = play;
-        await _player.open(Media(api.abs(play['url'])!));
-      } else if (_isOffline) {
-        final d = req.offline!;
-        _title = (d.meta['title'] ?? '').toString();
-        _subtitle = (d.meta['subtitle'] ?? '').toString();
-        await _player.open(Media(Downloads.instance.fileOf(d).uri.toString(), start: _resumeAt(req.resume)));
-      } else if (req.roomCode != null) {
-        final info = await api.get('/api/watch/${req.roomCode}');
-        if (info['fileId'] == null && info['vote'] != null) {
-          // Watch Night: the room starts with a vote; the film loads when it is decided.
-          _title = 'Watch Night';
-          _subtitle = 'Stem samen op de film';
-          _connectRoom(req.roomCode!);
-          if (mounted) {
-            setState(() {
-              _ready = true;
-              _buffering = false;
-            });
-          }
-          return;
-        }
-        _fileId = (info['fileId'] as num).toInt();
-        _applyRoomInfo(info);
-        if (!_isGuest && info['title'] != null) {
-          try {
-            await _loadDetail(((info['title'] as Json)['id'] as num).toInt(), (info['episode'] as Json?)?['id'] as int?);
-          } catch (_) {
-            // Room info alone is enough to watch along.
-          }
-        }
-        await _load(position: 0, autoplay: false);
-        _connectRoom(req.roomCode!);
-      } else {
-        await _loadDetail(req.titleId!, req.episodeId);
-        _fileId = req.fileId ?? (_versions.isNotEmpty ? (_versions.first['fileId'] as num).toInt() : null);
-        if (_fileId == null) throw ApiException(404, 'Er is geen afspeelbare versie van deze titel.');
-        var start = req.resume;
-        if (start == null) {
-          final p = (_episode ?? _detail)?['progress'] as Json?;
-          if (p != null && p['watched'] != true) start = numOf(p['position']);
-        }
-        await _load(position: start ?? 0);
-      }
-      if (mounted) setState(() => _ready = true);
-      _wake();
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) c.background();
+    if (state == AppLifecycleState.resumed) c.foreground();
   }
 
-  /// Second attempt for a channel: the server pulls it and hands us plain HLS.
-  bool _relayTried = false;
-  Timer? _liveWatch;
-  Future<void> _liveFallback() async {
-    if (_relayTried || !mounted) return;
-    _relayTried = true;
-    _liveWatch?.cancel();
-    try {
-      final r = await api.post('/api/iptv/${widget.req.channel!['id']}/live', const {});
-      if (!mounted) return;
-      await _player.open(Media(api.abs(r['url'])!));
-      _liveWatch = Timer(const Duration(seconds: 20), () {
-        if (mounted && _pos == Duration.zero) setState(() => _error = 'Deze zender geeft op dit moment geen beeld.');
-      });
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
-    }
-  }
-
-  Duration _resumeAt(double? s) => Duration(milliseconds: ((s ?? 0) * 1000).round());
-
-  Future<void> _loadDetail(int titleId, int? episodeId) async {
-    final d = await api.get('/api/titles/$titleId');
-    _detail = d;
-    _title = (d['title'] ?? '').toString();
-    if (d['kind'] == 'show') {
-      _episodes = [for (final s in listOf(d['seasons'])) ...listOf(s['episodes'])];
-      final want = episodeId ?? (d['nextUp'] as Json?)?['episodeId'];
-      _episode = _episodes.where((e) => e['id'] == want).firstOrNull ?? _episodes.firstOrNull;
-      _versions = listOf(_episode?['versions']);
-      _describeEpisode();
-    } else {
-      _versions = listOf(d['versions']);
-      _subtitle = d['year']?.toString() ?? '';
-    }
-  }
-
-  void _describeEpisode() {
-    final e = _episode;
-    _subtitle = e == null ? '' : 'S${e['season']} · A${e['episode']} — ${e['name']}';
-  }
-
-  void _applyRoomInfo(Json info) {
-    final t = info['title'] as Json?;
-    final e = info['episode'] as Json?;
-    if (t != null) _title = (t['title'] ?? '').toString();
-    _subtitle = e != null ? 'S${e['season']} · A${e['episode']} — ${e['name']}' : (t?['year']?.toString() ?? '');
-  }
-
-  Future<void> _load({required double position, bool autoplay = true}) async {
-    setState(() {
-      _buffering = true;
-      _upNext = false;
-      _activeSubLabel = null;
-    });
-    _countdown.reset();
-    final old = _play?['sessionId'];
-    if (old != null && _room == null) api.delete('/api/hls/$old').catchError((_) => <String, dynamic>{});
-    // A series remembers the audio and subtitle language chosen earlier.
-    final pref = _isShow ? _detail!['prefs'] as Json? : null;
-    final prefAudio = (pref?['audioLang'] ?? '').toString();
-    final prefSub = (pref?['subLang'] ?? '').toString();
-    if (!_audioChosen && prefAudio.isNotEmpty && _quality != 'original') {
-      final cur = _versions.where((v) => v['fileId'] == _fileId).firstOrNull;
-      final a = listOf(cur?['audio']).where((x) => x['lang'] == prefAudio).firstOrNull;
-      if (a != null) _audio = (a['index'] as num).toInt();
-    }
-    final body = {'fileId': _fileId, 'quality': _quality, 'audio': _audio, 'caps': 'any'};
-    final req = widget.req;
-    final play = _room != null || req.roomCode != null
-        ? await api.post('/api/watch/${req.roomCode}/play', body, headers: {if (req.guest != null) 'x-guest': req.guest!})
-        : await api.post('/api/play', body);
-    _play = play;
-    _fileId = (play['fileId'] as num).toInt();
-    await _player.open(Media(api.abs(play['url'])!, start: _resumeAt(position)), play: autoplay);
-    _subOffsetMs = (play['subOffsetMs'] as num?)?.toInt() ?? 0;
-    _applySubOffset();
-    if (!_audioChosen && prefAudio.isNotEmpty && play['mode'] == 'direct') _pickAudioLanguage(prefAudio);
-    // Keep the viewer's subtitle language across episodes; a choice made for this series wins.
-    final want = prefSub.isNotEmpty ? (prefSub == 'off' ? '' : prefSub) : (api.prefs.getString('sub_lang') ?? '');
-    if (want.isNotEmpty) {
-      final match = listOf(play['subtitles']).where((s) => s['lang'] == want).firstOrNull;
-      if (match != null) _setServerSub(match, remember: false);
-    } else {
-      await _player.setSubtitleTrack(SubtitleTrack.no());
-    }
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _loadEpg() async {
-    try {
-      final r = await api.get('/api/iptv/${widget.req.channel!['id']}/epg');
-      final p = listOf(r['programs']);
-      if (p.isNotEmpty && mounted) setState(() => _subtitle = 'Nu: ${p[0]['title']}${p.length > 1 ? ' · Straks: ${p[1]['title']}' : ''}');
-    } catch (_) {
-      // No guide for this channel.
-    }
-  }
-
-  // ---------------------------------------------------------------- events
-  void _onPosition(Duration p) {
+  /// What the state change asks of focus and animations; the rest is build().
+  void _onChange() {
     if (!mounted) return;
-    final t = p.inMilliseconds / 1000, d = _dur.inMilliseconds / 1000;
-    final next = _nextEpisode();
-    final credits = _markers['credits'] as Json?;
-    final creditsAt = credits != null ? numOf(credits['start']) : d - 20;
-    if (next != null && d > 60 && t >= creditsAt && !_upNext && !_upNextDismissed && _playing) {
-      _upNext = true;
+    if (c.upNextRunning && !_countdown.isAnimating) {
       _countdown.forward(from: 0);
-      if (Device.isTv) WidgetsBinding.instance.addPostFrameCallback((_) => _nextFocus.requestFocus());
-    } else if (_upNext && t < creditsAt - 2) {
-      _upNext = false;
-      _upNextDismissed = false;
+    } else if (!c.upNextRunning && _countdown.value > 0) {
       _countdown.reset();
     }
-    final wasIntro = _inIntro;
-    setState(() => _pos = p);
-    if (!wasIntro && _inIntro && Device.isTv) WidgetsBinding.instance.addPostFrameCallback((_) => _skipFocus.requestFocus());
-  }
-
-  bool get _inIntro {
-    final intro = _markers['intro'] as Json?;
-    if (intro == null) return false;
-    final t = _pos.inMilliseconds / 1000;
-    return t >= numOf(intro['start']) && t < numOf(intro['end']) - 1;
-  }
-
-  void _onCompleted() {
-    if (_isLive) return;
-    _report(finished: true);
-    if (_nextEpisode() != null) {
-      _goNext();
-    } else if (mounted) {
-      Navigator.of(context).maybePop();
-    }
-  }
-
-  Json? _nextEpisode() {
-    final e = _episode;
-    if (e == null || _isOffline) return null;
-    final i = _episodes.indexWhere((x) => x['id'] == e['id']);
-    return i >= 0 && i + 1 < _episodes.length ? _episodes[i + 1] : null;
-  }
-
-  Future<void> _goNext() async {
-    final next = _nextEpisode();
-    if (next == null) return;
-    _report(finished: true);
-    _countdown.stop();
-    final versions = listOf(next['versions']);
-    if (versions.isEmpty) return;
-    setState(() {
-      _episode = next;
-      _versions = versions;
-      _fileId = (versions.first['fileId'] as num).toInt();
-      _quality = 'original';
-      _upNext = false;
-      _upNextDismissed = false;
-      _describeEpisode();
-    });
-    if (_room != null) {
-      _room!.load(_fileId!); // everyone, including us, follows the room's "load"
-    } else {
-      try {
-        await _load(position: 0);
-      } catch (e) {
-        if (mounted) setState(() => _error = e.toString());
+    if (c.upNext != _next || c.inIntro != _intro) {
+      final appeared = c.upNext && !_next ? _nextFocus : c.inIntro && !_intro ? _skipFocus : null;
+      _next = c.upNext;
+      _intro = c.inIntro;
+      if (Device.isTv) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (appeared != null) {
+            appeared.requestFocus();
+          } else if (!_controls && !_next && !_intro) {
+            _rootFocus.requestFocus(); // the button that had it is gone
+          }
+        });
       }
     }
+    if (!c.wantsToPlay) _hideTimer?.cancel();
   }
 
-  /// mpv shifts subtitles itself; positive = later.
-  void _applySubOffset() {
-    final p = _player.platform;
-    if (p is NativePlayer) p.setProperty('sub-delay', (_subOffsetMs / 1000).toStringAsFixed(3)).catchError((_) {});
-  }
-
-  void _shiftSubs(int ms) {
-    _subOffsetMs = ms == 0 ? 0 : (_subOffsetMs + ms).clamp(-600000, 600000);
-    _applySubOffset();
-    _offsetSave?.cancel();
-    if (_fileId == null || _isGuest || _isOffline || _isLive || _isExtra) return;
-    final id = _fileId, value = _subOffsetMs;
-    _offsetSave = Timer(const Duration(milliseconds: 800), () => api.put('/api/files/$id/sub-offset', {'offsetMs': value}).catchError((_) => <String, dynamic>{}));
-  }
-
-  /// Direct play: the file's own tracks appear a moment after opening.
-  Future<void> _pickAudioLanguage(String lang) async {
-    try {
-      final tracks = await _player.stream.tracks.firstWhere((t) => t.audio.where((a) => a.id != 'auto' && a.id != 'no').isNotEmpty).timeout(const Duration(seconds: 6));
-      final match = tracks.audio.where((a) => (a.language ?? '').toLowerCase().startsWith(lang) || _lang3[(a.language ?? '').toLowerCase()] == lang).firstOrNull;
-      if (match != null && !_audioChosen) await _player.setAudioTrack(match);
-    } catch (_) {
-      // No such track: keep the default.
-    }
-  }
-
-  static const _lang3 = {'nld': 'nl', 'dut': 'nl', 'eng': 'en', 'ger': 'de', 'deu': 'de', 'fre': 'fr', 'fra': 'fr', 'spa': 'es', 'ita': 'it', 'jpn': 'ja', 'kor': 'ko'};
-
-  void _savePref(Json body) {
-    if (!_isShow) return;
-    _detail!['prefs'] = {...?(_detail!['prefs'] as Json?), ...body};
-    api.put('/api/titles/${_detail!['id']}/prefs', body).catchError((_) => <String, dynamic>{});
-  }
-
-  void _report({bool finished = false, bool paused = false}) {
-    if (_isLive || _isExtra || _isGuest || _pos == Duration.zero) return;
-    final titleId = _detail?['id'] ?? widget.req.offline?.meta['titleId'];
-    if (titleId == null) return;
-    final episodeId = _episode?['id'] ?? widget.req.offline?.meta['episodeId'] ?? 0;
-    api.post('/api/progress', {
-      'titleId': titleId,
-      'episodeId': episodeId,
-      'position': _pos.inMilliseconds / 1000,
-      'duration': _dur.inMilliseconds / 1000,
-      if (finished) 'watched': true,
-      if (paused && _room == null && !_isOffline) 'paused': true,
-    }).catchError((_) => <String, dynamic>{}); // offline viewing: nothing to sync to
+  void _react(String emoji) {
+    if (!mounted) return;
+    final r = _Reaction(emoji, 0.15 + math.Random().nextDouble() * 0.6, AnimationController(vsync: this, duration: const Duration(milliseconds: 2600)));
+    setState(() => _reactions.add(r));
+    r.anim.forward().whenComplete(() {
+      if (!mounted) return;
+      setState(() => _reactions.remove(r));
+      r.anim.dispose();
+    });
   }
 
   // ---------------------------------------------------------------- controls
-  void _wake() {
-    if (!_controls) {
-      setState(() => _controls = true);
-      if (Device.isTv) WidgetsBinding.instance.addPostFrameCallback((_) => _playFocus.requestFocus());
+  /// Shows the buttons for a moment. On a tv something in them gets focus:
+  /// [focus], or the play button when nothing useful has it yet.
+  void _wake({FocusNode? focus}) {
+    if (!mounted) return;
+    final shown = _controls;
+    if (!shown) setState(() => _controls = true);
+    if (Device.isTv && (focus != null || !shown || _rootFocus.hasPrimaryFocus)) {
+      final to = focus ?? (_next ? _nextFocus : _intro ? _skipFocus : _playFocus);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _controls) to.requestFocus();
+      });
     }
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 4), () {
-      if (!mounted || !_playing || _roomPanel) return;
+      if (!mounted || !c.wantsToPlay || c.phase != PlayPhase.ready || _roomPanel || c.room?.vote != null) return;
       setState(() => _controls = false);
-      _rootFocus.requestFocus();
+      if (!_next && !_intro) _rootFocus.requestFocus();
     });
   }
-
-  double get _seconds => _pos.inMilliseconds / 1000;
 
   void _togglePlay() {
-    if (_playing) {
-      _player.pause();
-      _room?.pause(_seconds);
-      _report(paused: true);
-    } else {
-      _player.play();
-      _room?.play(_seconds);
-    }
+    c.togglePlay();
     _wake();
   }
 
-  void _seekTo(double seconds) {
-    final max = math.max(0.0, _dur.inMilliseconds / 1000 - 1);
-    final s = seconds.clamp(0.0, max).toDouble();
-    _player.seek(Duration(milliseconds: (s * 1000).round()));
-    _room?.seek(s);
-    // With a remote there is no dragging: show the preview for a moment after each jump.
-    if (Device.isTv && _play?['trickplay'] is Map) {
-      _previewTimer?.cancel();
-      setState(() => _previewAt = s);
-      _previewTimer = Timer(const Duration(milliseconds: 1400), () {
-        if (mounted) setState(() => _previewAt = null);
-      });
-    }
+  void _jump(double by) {
+    c.jump(by);
     _wake();
   }
 
-  void _flash(String text) {
-    _toastTimer?.cancel();
-    setState(() => _toast = text);
-    _toastTimer = Timer(const Duration(milliseconds: 2400), () {
-      if (mounted) setState(() => _toast = null);
-    });
+  static final _wakeOnly = {LogicalKeyboardKey.arrowUp, LogicalKeyboardKey.arrowDown, LogicalKeyboardKey.arrowLeft, LogicalKeyboardKey.arrowRight};
+
+  /// Left and right: small steps at first, bigger while the key is held. The
+  /// picture jumps when the key is let go.
+  KeyEventResult _seekKey(KeyEvent event, double direction, {double? step}) {
+    if (_isLive) return KeyEventResult.ignored;
+    if (event is KeyUpEvent) {
+      if (_repeats > 0) c.commitSeek();
+      _repeats = 0;
+      return KeyEventResult.handled;
+    }
+    _repeats = event is KeyRepeatEvent ? _repeats + 1 : 0;
+    c.jump(direction * math.max(step ?? 0, seekStep(_repeats)));
+    _wake(focus: _barFocus);
+    return KeyEventResult.handled;
+  }
+
+  /// The focused time bar.
+  KeyEventResult _onBarKey(FocusNode node, KeyEvent event) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowLeft) return _seekKey(event, -1);
+    if (key == LogicalKeyboardKey.arrowRight) return _seekKey(event, 1);
+    if (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter) {
+      if (event is KeyDownEvent) _togglePlay();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.mediaPlayPause || key == LogicalKeyboardKey.mediaPlay || key == LogicalKeyboardKey.mediaPause || key == LogicalKeyboardKey.space) {
-      _togglePlay();
+    if (key == LogicalKeyboardKey.mediaFastForward) return _seekKey(event, 1, step: 30);
+    if (key == LogicalKeyboardKey.mediaRewind) return _seekKey(event, -1, step: 30);
+    // With the buttons hidden the arrows seek, unless there is something on
+    // screen to choose from.
+    final bare = !_controls && !_next && !_intro && c.room?.vote == null && c.phase != PlayPhase.failed;
+    if (bare && !_isLive) {
+      if (key == LogicalKeyboardKey.arrowLeft) return _seekKey(event, -1);
+      if (key == LogicalKeyboardKey.arrowRight) return _seekKey(event, 1);
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final first = event is KeyDownEvent;
+    if (key == LogicalKeyboardKey.mediaPlayPause || key == LogicalKeyboardKey.space) {
+      if (first) _togglePlay();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.mediaFastForward) {
-      _seekTo(_seconds + 30);
+    if (key == LogicalKeyboardKey.mediaPlay || key == LogicalKeyboardKey.mediaPause) {
+      if (c.wantsToPlay != (key == LogicalKeyboardKey.mediaPlay)) _togglePlay();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.mediaRewind) {
-      _seekTo(_seconds - 30);
+    if (key == LogicalKeyboardKey.mediaStop) {
+      Navigator.of(context).maybePop();
       return KeyEventResult.handled;
     }
-    // With the controls hidden the D-pad drives playback directly.
-    if (!_controls && !_isLive) {
-      if (key == LogicalKeyboardKey.arrowLeft) {
-        _seekTo(_seconds - 10);
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowRight) {
-        _seekTo(_seconds + 10);
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter) {
-        _togglePlay();
-        return KeyEventResult.handled;
-      }
+    if (key == LogicalKeyboardKey.mediaTrackNext && c.nextEpisode != null) {
+      if (first) c.goNext();
+      return KeyEventResult.handled;
     }
+    if ((key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter) && node.hasPrimaryFocus) {
+      if (first) _togglePlay();
+      return KeyEventResult.handled;
+    }
+    final hidden = !_controls;
     _wake();
-    return KeyEventResult.ignored;
+    // The press that brings the buttons back does nothing else.
+    return hidden && bare && _wakeOnly.contains(key) ? KeyEventResult.handled : KeyEventResult.ignored;
   }
 
   // ---------------------------------------------------------------- sheets
@@ -601,55 +308,33 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
         child: Text(text.toUpperCase(), style: const TextStyle(fontSize: 11.5, letterSpacing: 1.2, color: K.faint, fontWeight: FontWeight.w700)),
       );
 
-  void _setServerSub(Json s, {bool remember = true}) {
-    _player.setSubtitleTrack(SubtitleTrack.uri(api.abs(s['url'])!, title: s['label']?.toString(), language: s['lang']?.toString()));
-    _activeSubLabel = s['label']?.toString();
-    if (remember) api.prefs.setString('sub_lang', (s['lang'] ?? '').toString());
-  }
-
   void _openSubtitles() {
-    final embedded = _player.state.tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no' && !t.uri).toList();
-    final current = _player.state.track.subtitle;
-    final server = _isOffline ? const <Json>[] : listOf(_play?['subtitles']);
+    final embedded = c.engine.subtitleTracks;
+    final current = c.serverSubLabel == null ? c.engine.subtitleId : null;
+    final server = _isOffline ? const <Json>[] : listOf(c.source?['subtitles']);
     _sheet('Ondertitels', (ctx) => [
-          _option(ctx, 'Uit', selected: current.id == 'no', autofocus: true, onTap: () {
-            _player.setSubtitleTrack(SubtitleTrack.no());
-            _activeSubLabel = null;
-            api.prefs.setString('sub_lang', '');
-            _savePref({'subLang': 'off'});
-          }),
+          _option(ctx, 'Uit', selected: current == null && c.serverSubLabel == null, autofocus: true, onTap: c.subtitlesOff),
           if (embedded.isNotEmpty) _heading('In het bestand'),
-          for (final t in embedded)
-            _option(ctx, [t.title, t.language].where((x) => x != null && x.isNotEmpty).join(' · ').ifEmpty('Spoor ${t.id}'), selected: current.id == t.id && !current.uri, onTap: () {
-              _player.setSubtitleTrack(t);
-              _activeSubLabel = null;
-              if (t.language != null) api.prefs.setString('sub_lang', t.language!.length > 2 ? t.language!.substring(0, 2) : t.language!);
-              final l = (t.language ?? '').toLowerCase();
-              if (l.isNotEmpty) _savePref({'subLang': _lang3[l] ?? (l.length > 2 ? l.substring(0, 2) : l)});
-            }),
+          for (final t in embedded) _option(ctx, t.label, selected: current == t.id, onTap: () => c.setEmbeddedSub(t)),
           if (server.isNotEmpty) _heading('Van de server'),
-          for (final s in server)
-            _option(ctx, s['label'].toString(), selected: _activeSubLabel == s['label'], onTap: () {
-              setState(() => _setServerSub(s));
-              _savePref({'subLang': (s['lang'] ?? '').toString()});
-            }),
+          for (final s in server) _option(ctx, s['label'].toString(), selected: c.serverSubLabel == s['label'], onTap: () => c.setServerSub(s)),
           if (!_isLive) ...[
             _heading('Timing'),
             StatefulBuilder(
               builder: (ctx, set) => Padding(
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
                 child: Row(children: [
-                  KButton('−0,1 s', onTap: () => set(() => _shiftSubs(-100))),
-                  Expanded(child: Text(_subOffsetMs == 0 ? 'Gelijk' : '${_subOffsetMs > 0 ? '+' : '−'}${(_subOffsetMs.abs() / 1000).toStringAsFixed(1).replaceAll('.', ',')} s', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700))),
-                  KButton('+0,1 s', onTap: () => set(() => _shiftSubs(100))),
+                  KButton('−0,1 s', onTap: () => set(() => c.shiftSubs(-100))),
+                  Expanded(child: Text(c.subOffsetMs == 0 ? 'Gelijk' : '${c.subOffsetMs > 0 ? '+' : '−'}${(c.subOffsetMs.abs() / 1000).toStringAsFixed(1).replaceAll('.', ',')} s', textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700))),
+                  KButton('+0,1 s', onTap: () => set(() => c.shiftSubs(100))),
                   const SizedBox(width: 8),
-                  KButton('Herstel', onTap: _subOffsetMs == 0 ? null : () => set(() => _shiftSubs(0))),
+                  KButton('Herstel', onTap: c.subOffsetMs == 0 ? null : () => set(() => c.shiftSubs(0))),
                 ]),
               ),
             ),
             const Padding(padding: EdgeInsets.fromLTRB(12, 2, 12, 0), child: Text('Komen de ondertitels te vroeg? Kies +. Te laat? Kies −.', style: TextStyle(color: K.faint, fontSize: 12.5))),
           ],
-          if (!_isOffline && !_isLive) ...[
+          if (!_isOffline && !_isLive && !_isExtra) ...[
             _heading('Meer'),
             _option(ctx, 'Online zoeken (Nederlands & Engels)', icon: Icons.travel_explore_rounded, onTap: _searchSubtitles),
           ],
@@ -657,76 +342,36 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   }
 
   Future<void> _searchSubtitles() async {
-    _flash('Ondertitels zoeken…');
-    try {
-      final r = await api.get('/api/files/$_fileId/subtitles/search?langs=nl,en');
-      final results = listOf(r['results']);
-      if (!mounted) return;
-      if (results.isEmpty) return _flash('Geen ondertitels gevonden voor deze titel');
-      _sheet('Gevonden ondertitels', (ctx) => [
-            for (final s in results)
-              _option(ctx, s['label'].toString(), icon: Icons.download_rounded, autofocus: s == results.first, onTap: () async {
-                try {
-                  final d = await api.post('/api/files/$_fileId/subtitles/download', {'url': s['url'], 'lang': s['lang']});
-                  final sub = d['subtitle'] as Json;
-                  (_play!['subtitles'] as List).add(sub);
-                  if (mounted) setState(() => _setServerSub(sub));
-                  _flash('Ondertitel toegevoegd');
-                } catch (e) {
-                  _flash(e.toString());
-                }
-              }),
-          ]);
-    } catch (e) {
-      _flash(e.toString());
-    }
+    final results = await c.searchSubtitles();
+    if (!mounted || results.isEmpty) return;
+    _sheet('Gevonden ondertitels', (ctx) => [
+          for (final s in results) _option(ctx, s['label'].toString(), icon: Icons.download_rounded, autofocus: s == results.first, onTap: () => c.addFoundSubtitle(s)),
+        ]);
   }
 
   void _openQuality() {
-    final cur = _versions.where((v) => v['fileId'] == _fileId).firstOrNull ?? _versions.firstOrNull;
-    final direct = _play?['mode'] == 'direct';
-    final audioTracks = direct ? _player.state.tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').toList() : const <AudioTrack>[];
+    final cur = c.currentVersion;
+    final direct = c.direct;
+    final audioTracks = direct ? c.engine.audioTracks : const <MediaTrack>[];
+    final playing = direct ? 'original' : c.source?['quality']?.toString();
     _sheet('Versie en kwaliteit', (ctx) => [
-          if (_versions.length > 1 && !_isGuest) ...[
+          if (c.versions.length > 1 && !_isGuest) ...[
             _heading('Versie'),
-            for (final v in _versions)
-              _option(ctx, '${v['resolution']} · ${fmtBitrate(v['bitrate'] as num?)}${v['best'] == true ? '  ★ beste' : ''}', trailing: (v['server'] as Json)['name'].toString(), selected: v['fileId'] == _fileId, onTap: () {
-                _fileId = (v['fileId'] as num).toInt();
-                _quality = 'original';
-                if (_room != null) {
-                  _room!.load(_fileId!);
-                } else {
-                  _reload();
-                }
-              }),
+            for (final v in c.versions)
+              _option(ctx, '${v['resolution']} · ${fmtBitrate(v['bitrate'] as num?)}${v['best'] == true ? '  ★ beste' : ''}', trailing: (v['server'] as Json)['name'].toString(), selected: v['fileId'] == c.fileId, onTap: () => c.setVersion((v['fileId'] as num).toInt())),
           ],
           if (cur != null) ...[
             _heading('Kwaliteit'),
-            for (final q in strings(cur['qualities']))
-              _option(ctx, qualityLabels[q] ?? q, trailing: q == 'original' ? fmtBitrate(cur['bitrate'] as num?) : 'omgezet op de server', selected: (direct ? 'original' : _play?['quality']?.toString()) == q, autofocus: q == 'original', onTap: () {
-                _quality = q;
-                _reload();
-              }),
+            for (final q in c.qualities)
+              _option(ctx, qualityLabels[q] ?? q, trailing: q == 'original' ? fmtBitrate(cur['bitrate'] as num?) : 'omgezet op de server', selected: playing == q, autofocus: playing == q, onTap: () => c.setQuality(q)),
           ],
           if (audioTracks.length > 1) ...[
             _heading('Audio'),
-            for (final t in audioTracks)
-              _option(ctx, [t.title, t.language].where((x) => x != null && x.isNotEmpty).join(' · ').ifEmpty('Spoor ${t.id}'), selected: _player.state.track.audio.id == t.id, onTap: () {
-                _audioChosen = true;
-                _player.setAudioTrack(t);
-                final l = (t.language ?? '').toLowerCase();
-                _savePref({'audioLang': l.isEmpty ? '' : (_lang3[l] ?? (l.length > 2 ? l.substring(0, 2) : l))});
-              }),
+            for (final t in audioTracks) _option(ctx, t.label, selected: c.engine.audioId == t.id, onTap: () => c.setAudioTrack(t)),
           ] else if (!direct && cur != null && listOf(cur['audio']).length > 1) ...[
             _heading('Audio'),
             for (final a in listOf(cur['audio']))
-              _option(ctx, '${(a['lang'] ?? 'und').toString().toUpperCase()} · ${(a['codec'] ?? '').toString().toUpperCase()}', selected: a['index'] == _audio, onTap: () {
-                _audio = (a['index'] as num).toInt();
-                _audioChosen = true;
-                final l = (a['lang'] ?? '').toString();
-                _savePref({'audioLang': l == 'und' ? '' : l});
-                _reload();
-              }),
+              _option(ctx, '${(a['lang'] ?? 'und').toString().toUpperCase()} · ${(a['codec'] ?? '').toString().toUpperCase()}', selected: a['index'] == c.audioIndex, onTap: () => c.setServerAudio(a)),
           ],
           if (cur != null)
             Padding(
@@ -736,74 +381,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
         ]);
   }
 
-  Future<void> _reload() async {
-    try {
-      await _load(position: _seconds);
-    } catch (e) {
-      _flash(e.toString());
-    }
-  }
-
   // ---------------------------------------------------------------- watch together
-  void _connectRoom(String code) {
-    final room = WatchRoom(code, guest: widget.req.guest);
-    room.onState = (playing, position, by, action) {
-      if ((_seconds - position).abs() > 1.5) _player.seek(Duration(milliseconds: (position * 1000).round()));
-      if (playing) {
-        _player.play();
-      } else {
-        _player.pause();
-      }
-      if (by != null) _flash('$by ${action == 'play' ? 'speelt af' : action == 'pause' ? 'pauzeert' : 'spoelt naar ${fmtTime(position)}'}');
-    };
-    room.onLoad = (info) async {
-      _fileId = (info['fileId'] as num).toInt();
-      _quality = 'original';
-      final e = info['episode'] as Json?;
-      if (e != null) {
-        final known = _episodes.where((x) => x['id'] == e['id']).firstOrNull;
-        if (known != null) {
-          _episode = known;
-          _versions = listOf(known['versions']);
-        }
-      }
-      setState(() => _applyRoomInfo(info));
-      if (_detail == null && !_isGuest && info['title'] != null) {
-        try {
-          await _loadDetail(((info['title'] as Json)['id'] as num).toInt(), null);
-        } catch (_) {
-          // Room info alone is enough to watch along.
-        }
-      }
-      try {
-        await _load(position: 0, autoplay: false);
-      } catch (err) {
-        _flash(err.toString());
-      }
-    };
-    room.onReaction = (emoji) {
-      final r = _Reaction(emoji, 0.15 + math.Random().nextDouble() * 0.6, AnimationController(vsync: this, duration: const Duration(milliseconds: 2600)));
-      setState(() => _reactions.add(r));
-      r.anim.forward().whenComplete(() {
-        r.anim.dispose();
-        if (mounted) setState(() => _reactions.remove(r));
-      });
-    };
-    room.addListener(() {
-      if (mounted) setState(() {});
-    });
-    _voteTick?.cancel();
-    _voteTick = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || room.vote == null && room.connected) {
-        if (room.vote == null && room.connected) t.cancel();
-        return;
-      }
-      setState(() {});
-    });
-    room.connect();
-    setState(() => _room = room);
-  }
-
   Widget _voteView(Json v) {
     final options = listOf(v['options']);
     final counts = (v['counts'] as Json?) ?? const {};
@@ -826,11 +404,11 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     radius: 14,
                     focusScale: 1.06,
                     autofocus: Device.isTv && o == options.first,
-                    onTap: () => _room?.castVote((o['id'] as num).toInt()),
+                    onTap: () => c.room?.castVote((o['id'] as num).toInt()),
                     child: Container(
                       width: Device.isTv ? 170 : 120,
                       padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: _room?.myVote == o['id'] ? K.orchid : K.line, width: 2)),
+                      decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: c.room?.myVote == o['id'] ? K.orchid : K.line, width: 2)),
                       child: Column(children: [
                         AspectRatio(aspectRatio: 2 / 3, child: ClipRRect(borderRadius: BorderRadius.circular(8), child: NetImage(o['poster'], fallbackText: (o['title'] ?? '').toString()))),
                         const SizedBox(height: 6),
@@ -854,20 +432,15 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   }
 
   Future<void> _startRoom() async {
-    if (_room != null) return setState(() => _roomPanel = !_roomPanel);
-    try {
-      final r = await api.post('/api/watch', {'fileId': _fileId, 'position': _seconds});
-      if (!mounted) return;
-      final code = r['code'] as String;
-      // Re-open this screen inside the room so everyone shares one state.
-      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => PlayerScreen(PlayRequest(roomCode: code))));
-    } catch (e) {
-      _flash(e.toString());
+    if (await c.openRoom()) {
+      if (mounted) setState(() => _roomPanel = true);
+      _showInvite();
     }
   }
 
   void _showInvite() {
-    final code = _room!.code;
+    final code = c.room?.code;
+    if (code == null || !mounted) return;
     final link = '${api.serverUrl}/w/$code';
     showDialog<void>(
       context: context,
@@ -886,7 +459,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
             onPressed: () {
               Clipboard.setData(ClipboardData(text: link));
               Navigator.pop(ctx);
-              _flash('Link gekopieerd');
+              c.flash('Link gekopieerd');
             },
             child: const Text('Kopieer link'),
           ),
@@ -899,60 +472,95 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   // ---------------------------------------------------------------- build
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: Focus(
-        focusNode: _rootFocus,
-        autofocus: true,
-        onKeyEvent: _onKey,
-        child: Row(children: [
-          Expanded(
-            child: Stack(fit: StackFit.expand, children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => _controls ? setState(() => _controls = false) : _wake(),
-                onDoubleTapDown: _isLive
-                    ? null
-                    : (d) {
-                        final left = d.localPosition.dx < MediaQuery.sizeOf(context).width / 2;
-                        _seekTo(_seconds + (left ? -10 : 10));
-                        _flash(left ? '−10 seconden' : '+10 seconden');
-                      },
-                onDoubleTap: () {},
-                child: Video(controller: _video, controls: NoVideoControls, fill: Colors.black),
-              ),
-              if (_error != null) _errorView() else ...[
-                if (_buffering || !_ready) const Center(child: SizedBox(width: 54, height: 54, child: CircularProgressIndicator(strokeWidth: 4, color: K.orchid))),
-                IgnorePointer(
-                  ignoring: !_controls,
-                  child: AnimatedOpacity(opacity: _controls ? 1 : 0, duration: const Duration(milliseconds: 300), child: _controlsView()),
-                ),
-                if (_previewAt != null && _play?['trickplay'] is Map)
-                  Positioned(left: 0, right: 0, bottom: Device.isTv ? 150 : 110, child: Center(child: IgnorePointer(child: _TrickThumb(_play!['trickplay'] as Json, _previewAt!)))),
-                if (_room?.vote != null) Positioned.fill(child: _voteView(_room!.vote!)),
-                if (_inIntro && !_isLive) _skipIntro(),
-                if (_upNext) _upNextCard(),
-                for (final r in _reactions) _reactionView(r),
-                if (_toast != null)
-                  Positioned(
-                    top: 24,
-                    left: 0,
-                    right: 0,
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-                        decoration: BoxDecoration(color: K.surface.withValues(alpha: 0.92), borderRadius: BorderRadius.circular(99), border: Border.all(color: K.line)),
-                        child: Text(_toast!, style: const TextStyle(fontSize: 13.5)),
-                      ),
-                    ),
-                  ),
-              ],
-            ]),
-          ),
-          if (_room != null && _roomPanel) _roomPanelView(),
-        ]),
+    return PopScope(
+      onPopInvokedWithResult: (popped, _) {
+        if (popped) c.leave();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Focus(
+          focusNode: _rootFocus,
+          autofocus: true,
+          onKeyEvent: _onKey,
+          // The picture is outside the builder: it never has to be rebuilt.
+          child: ListenableBuilder(listenable: c, builder: (context, picture) => _layout(picture!), child: _gestures()),
+        ),
       ),
     );
+  }
+
+  Widget _gestures() => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _controls ? setState(() => _controls = false) : _wake(),
+        onDoubleTapDown: _isLive
+            ? null
+            : (d) {
+                final left = d.localPosition.dx < MediaQuery.sizeOf(context).width / 2;
+                _jump(left ? -10 : 10);
+                c.flash(left ? '−10 seconden' : '+10 seconden');
+              },
+        onDoubleTap: () {},
+        child: _picture,
+      );
+
+  Widget _layout(Widget picture) {
+    final failed = c.phase == PlayPhase.failed;
+    final trick = c.source?['trickplay'];
+    return Row(children: [
+      Expanded(
+        child: Stack(fit: StackFit.expand, children: [
+          picture,
+          if (failed) _errorView() else ...[
+            if (c.phase != PlayPhase.ready || c.buffering)
+              Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const SizedBox(width: 54, height: 54, child: CircularProgressIndicator(strokeWidth: 4, color: K.orchid)),
+                  if (c.phase == PlayPhase.recovering) const Padding(padding: EdgeInsets.only(top: 16), child: Text('Verbinding herstellen…')),
+                ]),
+              ),
+            IgnorePointer(
+              ignoring: !_controls,
+              child: ExcludeFocus(
+                excluding: !_controls,
+                child: AnimatedOpacity(opacity: _controls ? 1 : 0, duration: const Duration(milliseconds: 300), child: _controlsView()),
+              ),
+            ),
+            if (trick is Map)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: Device.isTv ? 150 : 110,
+                child: Center(
+                  child: IgnorePointer(
+                    child: ValueListenableBuilder(
+                      valueListenable: c.seekTarget,
+                      builder: (_, to, __) => (_dragging ?? to) == null ? const SizedBox.shrink() : _TrickThumb(trick.cast<String, dynamic>(), _dragging ?? to!),
+                    ),
+                  ),
+                ),
+              ),
+            if (c.room?.vote != null) Positioned.fill(child: _voteView(c.room!.vote!)),
+            if (c.inIntro) _skipIntro(),
+            if (c.upNext) _upNextCard(),
+            for (final r in _reactions) _reactionView(r),
+            if (c.toast != null)
+              Positioned(
+                top: 24,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                    decoration: BoxDecoration(color: K.surface.withValues(alpha: 0.92), borderRadius: BorderRadius.circular(99), border: Border.all(color: K.line)),
+                    child: Text(c.toast!, style: const TextStyle(fontSize: 13.5)),
+                  ),
+                ),
+              ),
+          ],
+        ]),
+      ),
+      if (c.room != null && _roomPanel) _roomPanelView(),
+    ]);
   }
 
   Widget _errorView() => Center(
@@ -961,17 +569,73 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             const Icon(Icons.error_outline_rounded, size: 48, color: K.bad),
             const SizedBox(height: 12),
-            Text(_error!, textAlign: TextAlign.center),
+            Text(c.error ?? '', textAlign: TextAlign.center),
             const SizedBox(height: 18),
-            KButton('Terug', autofocus: true, onTap: () => Navigator.of(context).maybePop()),
+            Wrap(spacing: 10, runSpacing: 10, alignment: WrapAlignment.center, children: [
+              KButton('Opnieuw proberen', icon: Icons.refresh_rounded, autofocus: true, onTap: c.play),
+              KButton('Terug', onTap: () => Navigator.of(context).maybePop()),
+            ]),
           ]),
         ),
       );
 
+  /// Times and the bar. Follows the position by itself, without the rest of the screen.
+  Widget _timeline() {
+    final intro = c.markers['intro'] as Json?;
+    return ListenableBuilder(
+      listenable: Listenable.merge([c.position, c.duration, c.seekTarget, _barFocus]),
+      builder: (context, _) {
+        final d = math.max(1.0, c.duration.value.inMilliseconds / 1000);
+        final value = (_dragging ?? c.seconds).clamp(0.0, d).toDouble();
+        final focused = _barFocus.hasFocus;
+        return Row(children: [
+          Text(fmtTime(value), style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()], fontSize: 13)),
+          Expanded(
+            child: Stack(alignment: Alignment.center, children: [
+              if (intro != null)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: LayoutBuilder(builder: (_, box) {
+                        final from = (numOf(intro['start']) / d).clamp(0.0, 1.0), to = (numOf(intro['end']) / d).clamp(0.0, 1.0);
+                        return Stack(children: [
+                          Positioned(left: box.maxWidth * from, width: math.max(3, box.maxWidth * (to - from)), top: box.maxHeight / 2 - 2, height: 4, child: const ColoredBox(color: K.gold)),
+                        ]);
+                      }),
+                    ),
+                  ),
+                ),
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(trackHeight: focused ? 7 : 4, activeTrackColor: K.orchid, inactiveTrackColor: Colors.white24, thumbColor: focused ? K.lilac : Colors.white, overlayColor: K.violet.withValues(alpha: 0.3)),
+                child: Focus(
+                  focusNode: _barFocus,
+                  canRequestFocus: Device.isTv,
+                  onKeyEvent: _onBarKey,
+                  child: ExcludeFocus(
+                    child: Slider(
+                      value: value,
+                      max: d,
+                      onChangeStart: (v) => _hideTimer?.cancel(),
+                      onChanged: (v) => setState(() => _dragging = v),
+                      onChangeEnd: (v) {
+                        setState(() => _dragging = null);
+                        c.seekTo(v);
+                        _wake();
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ]),
+          ),
+          Text(fmtTime(d), style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()], fontSize: 13, color: K.muted)),
+        ]);
+      },
+    );
+  }
+
   Widget _controlsView() {
-    final d = math.max(1.0, _dur.inMilliseconds / 1000);
-    final value = (_dragging ?? _seconds).clamp(0.0, d).toDouble();
-    final intro = _markers['intro'] as Json?;
     return DecoratedBox(
       decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xCC000000), Colors.transparent, Colors.transparent, Color(0xE6000000)], stops: [0, 0.25, 0.6, 1])),
       child: SafeArea(
@@ -983,90 +647,51 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
               const SizedBox(width: 14),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                  if (_subtitle.isNotEmpty) Text(_subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13.5)),
+                  Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                  if (c.subtitle.isNotEmpty) Text(c.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13.5)),
                 ]),
               ),
-              if (_room != null) ...[
+              if (c.room != null) ...[
                 if (!_isGuest) RoundIcon(Icons.person_add_alt_1_rounded, tooltip: 'Uitnodigen', onTap: _showInvite),
                 const SizedBox(width: 8),
                 RoundIcon(Icons.forum_rounded, tooltip: 'Chat', active: _roomPanel, onTap: () => setState(() => _roomPanel = !_roomPanel)),
-              ] else if (!_isLive && !_isOffline)
+              ] else if (!_isLive && !_isOffline && !_isExtra && c.fileId != null)
                 RoundIcon(Icons.groups_rounded, tooltip: 'Samen kijken', onTap: _startRoom),
             ]),
             const Spacer(),
-            if (!_isLive) ...[
-              Row(children: [
-                Text(fmtTime(value), style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()], fontSize: 13)),
-                Expanded(
-                  child: Stack(alignment: Alignment.center, children: [
-                    if (intro != null)
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 24),
-                            child: LayoutBuilder(builder: (_, c) {
-                              final from = (numOf(intro['start']) / d).clamp(0.0, 1.0), to = (numOf(intro['end']) / d).clamp(0.0, 1.0);
-                              return Stack(children: [
-                                Positioned(left: c.maxWidth * from, width: math.max(3, c.maxWidth * (to - from)), top: c.maxHeight / 2 - 2, height: 4, child: const ColoredBox(color: K.gold)),
-                              ]);
-                            }),
-                          ),
-                        ),
-                      ),
-                    SliderTheme(
-                      data: SliderTheme.of(context).copyWith(trackHeight: 4, activeTrackColor: K.orchid, inactiveTrackColor: Colors.white24, thumbColor: Colors.white, overlayColor: K.violet.withValues(alpha: 0.3)),
-                      child: ExcludeFocus(
-                        child: Slider(
-                          value: value,
-                          max: d,
-                          onChangeStart: (v) => _hideTimer?.cancel(),
-                          onChanged: (v) => setState(() {
-                            _dragging = v;
-                            _previewAt = v;
-                          }),
-                          onChangeEnd: (v) {
-                            setState(() {
-                              _dragging = null;
-                              _previewAt = null;
-                            });
-                            _seekTo(v);
-                          },
-                        ),
-                      ),
-                    ),
-                  ]),
-                ),
-                Text(fmtTime(d), style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()], fontSize: 13, color: K.muted)),
-              ]),
-              const SizedBox(height: 4),
-            ],
+            if (!_isLive) ...[_timeline(), const SizedBox(height: 4)],
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               if (!_isLive) ...[
-                RoundIcon(Icons.replay_10_rounded, tooltip: '10 seconden terug', onTap: () => _seekTo(_seconds - 10)),
+                RoundIcon(Icons.replay_10_rounded, tooltip: '10 seconden terug', onTap: () => _jump(-10)),
                 const SizedBox(width: 14),
               ],
-              Tappable(
-                focusNode: _playFocus,
-                onTap: _togglePlay,
-                radius: 40,
-                focusScale: 1.1,
-                child: Container(
-                  width: 64,
-                  height: 64,
-                  decoration: const BoxDecoration(shape: BoxShape.circle, color: K.lilac),
-                  child: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 38, color: const Color(0xFF150B28)),
+              Semantics(
+                button: true,
+                label: c.wantsToPlay ? 'Pauzeren' : 'Afspelen',
+                child: Tappable(
+                  focusNode: _playFocus,
+                  onTap: _togglePlay,
+                  radius: 40,
+                  focusScale: 1.1,
+                  child: Container(
+                    width: 64,
+                    height: 64,
+                    decoration: const BoxDecoration(shape: BoxShape.circle, color: K.lilac),
+                    child: Icon(c.wantsToPlay ? Icons.pause_rounded : Icons.play_arrow_rounded, size: 38, color: const Color(0xFF150B28)),
+                  ),
                 ),
               ),
               if (!_isLive) ...[
                 const SizedBox(width: 14),
-                RoundIcon(Icons.forward_10_rounded, tooltip: '10 seconden vooruit', onTap: () => _seekTo(_seconds + 10)),
-                if (_nextEpisode() != null) ...[const SizedBox(width: 14), RoundIcon(Icons.skip_next_rounded, tooltip: 'Volgende aflevering', onTap: _goNext)],
+                RoundIcon(Icons.forward_10_rounded, tooltip: '10 seconden vooruit', onTap: () => _jump(10)),
+                if (c.nextEpisode != null) ...[const SizedBox(width: 14), RoundIcon(Icons.skip_next_rounded, tooltip: 'Volgende aflevering', onTap: c.goNext)],
                 const SizedBox(width: 28),
-                if (!Device.isTv && _room == null && !_isLive && !_isOffline && !_isExtra && _fileId != null)
-                  RoundIcon(Icons.cast_rounded, tooltip: 'Afspelen op…', onTap: () => showCastSheet(context, {'fileId': _fileId, 'quality': _quality, 'position': _seconds}, onStarted: _player.pause)),
+                if (!Device.isTv && c.room == null && !_isOffline && !_isExtra && c.fileId != null) ...[
+                  RoundIcon(Icons.cast_rounded, tooltip: 'Afspelen op…', onTap: () => showCastSheet(context, {'fileId': c.fileId, 'quality': c.quality, 'position': c.seconds}, onStarted: c.pause)),
+                  const SizedBox(width: 14),
+                ],
                 RoundIcon(Icons.subtitles_rounded, tooltip: 'Ondertitels', onTap: _openSubtitles),
-                if (!_isOffline) ...[const SizedBox(width: 14), RoundIcon(Icons.tune_rounded, tooltip: 'Versie en kwaliteit', onTap: _openQuality)],
+                if (!_isOffline && !_isExtra) ...[const SizedBox(width: 14), RoundIcon(Icons.tune_rounded, tooltip: 'Versie en kwaliteit', onTap: _openQuality)],
               ],
             ]),
           ]),
@@ -1076,7 +701,6 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   }
 
   Widget _skipIntro() {
-    final intro = _markers['intro'] as Json;
     return Positioned(
       right: Device.isTv ? 48 : 20,
       bottom: Device.isTv ? 150 : 110,
@@ -1088,10 +712,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
         child: Tappable(
           focusNode: _skipFocus,
           radius: 14,
-          onTap: () {
-            _seekTo(numOf(intro['end']));
-            _flash('Intro overgeslagen');
-          },
+          onTap: c.skipIntro,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             decoration: BoxDecoration(color: K.lilac, borderRadius: BorderRadius.circular(14)),
@@ -1107,7 +728,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   }
 
   Widget _upNextCard() {
-    final next = _nextEpisode();
+    final next = c.nextEpisode;
     if (next == null) return const SizedBox.shrink();
     return Positioned(
       right: Device.isTv ? 48 : 20,
@@ -1128,7 +749,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
               child: Row(children: [
                 Tappable(
                   focusNode: _nextFocus,
-                  onTap: _goNext,
+                  onTap: () => c.goNext(auto: true),
                   radius: 40,
                   focusScale: 1.12,
                   child: SizedBox(
@@ -1151,11 +772,10 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     const SizedBox(height: 6),
                     Tappable(
                       radius: 8,
-                      onTap: () => setState(() {
-                        _upNext = false;
-                        _upNextDismissed = true;
-                        _countdown.reset();
-                      }),
+                      onTap: () {
+                        c.dismissUpNext();
+                        if (_controls) _wake(focus: _playFocus);
+                      },
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(color: K.surface3, borderRadius: BorderRadius.circular(8)),
@@ -1185,7 +805,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
       );
 
   Widget _roomPanelView() {
-    final room = _room!;
+    final room = c.room!;
     return Container(
       width: math.min(320, MediaQuery.sizeOf(context).width * 0.42),
       color: const Color(0xFF0D0916),
@@ -1277,10 +897,6 @@ class _RingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _RingPainter old) => old.t != t;
-}
-
-extension on String {
-  String ifEmpty(String other) => isEmpty ? other : this;
 }
 
 /// One thumbnail out of the server's preview sheets, for the position being sought.

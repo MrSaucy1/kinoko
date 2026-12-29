@@ -15,9 +15,14 @@ import 'screens/live.dart';
 import 'screens/onboarding.dart';
 import 'screens/profile.dart';
 import 'screens/player.dart';
+import 'services/account.dart';
 import 'services/downloads.dart';
 import 'services/events.dart';
+import 'services/home_rows.dart';
+import 'services/orientation.dart';
+import 'services/progress.dart';
 import 'widgets/common.dart';
+import 'widgets/tv.dart';
 
 /// Shared entry point; `main.dart` (phone) and `main_tv.dart` (TV) call this.
 Future<void> runKinoko({required bool tv}) async {
@@ -27,8 +32,7 @@ Future<void> runKinoko({required bool tv}) async {
   await api.load();
   if (!tv) {
     await Downloads.instance.load();
-    await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    await leavePlayerOrientation();
   }
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, systemNavigationBarColor: K.bg, statusBarIconBrightness: Brightness.light));
   runApp(const KinokoApp());
@@ -42,13 +46,14 @@ class KinokoApp extends StatefulWidget {
   State<KinokoApp> createState() => _KinokoAppState();
 }
 
-class _KinokoAppState extends State<KinokoApp> {
+class _KinokoAppState extends State<KinokoApp> with WidgetsBindingObserver {
   StreamSubscription<Uri>? _links;
   StreamSubscription<Json>? _events;
   final _messenger = GlobalKey<ScaffoldMessengerState>();
 
   /// "Paused on another device": offer to pick it up here.
   void _onEvent(Json m) {
+    if (m['t'] == 'hello') return _catchUp(); // the server can be reached (again)
     if (m['t'] == 'request') {
       final title = m['title'], note = (m['note'] ?? '').toString();
       final text = switch (m['status']) {
@@ -84,7 +89,9 @@ class _KinokoAppState extends State<KinokoApp> {
   @override
   void initState() {
     super.initState();
-    api.addListener(ServerEvents.instance.sync);
+    WidgetsBinding.instance.addObserver(this);
+    api.addListener(_onSession);
+    _signedIn = api.signedIn;
     ServerEvents.instance.sync();
     _events = ServerEvents.instance.stream.listen(_onEvent);
     // kinoko://w/CODE — an invite opened from the web page or a chat message.
@@ -93,6 +100,30 @@ class _KinokoAppState extends State<KinokoApp> {
     } catch (_) {
       // Deep links are a convenience; the app works without them.
     }
+  }
+
+  bool _signedIn = false;
+  void _onSession() {
+    ServerEvents.instance.sync();
+    if (_signedIn && !api.signedIn) {
+      clearHomeRows(); // the next person need not see what this one watched
+      // Pages on top belong to the session that ended; a download may play on.
+      if (PlayerScreen.offline == 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _navigator.currentState?.popUntil((r) => r.isFirst));
+      }
+    }
+    _signedIn = api.signedIn;
+  }
+
+  Future<void> _catchUp() async {
+    await Account.refresh();
+    await Progress.instance.sync();
+    if (!Device.isTv) Downloads.instance.nudge();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && api.signedIn) _catchUp();
   }
 
   void _onLink(Uri uri) {
@@ -112,7 +143,8 @@ class _KinokoAppState extends State<KinokoApp> {
   void dispose() {
     _links?.cancel();
     _events?.cancel();
-    api.removeListener(ServerEvents.instance.sync);
+    api.removeListener(_onSession);
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -126,6 +158,7 @@ class _KinokoAppState extends State<KinokoApp> {
       theme: K.theme(tv: Device.isTv),
       // TV remotes send "select"; map it to activate everywhere.
       shortcuts: {...WidgetsApp.defaultShortcuts, const SingleActivator(LogicalKeyboardKey.select): const ActivateIntent()},
+      builder: (_, child) => TvKeys(child: child!),
       home: ListenableBuilder(
         listenable: api,
         builder: (context, _) => AnimatedSwitcher(
@@ -161,11 +194,43 @@ class _ShellState extends State<Shell> {
     _Tab('Profiel', Icons.person_rounded, () => const ProfileScreen()),
   ];
   late final List<Widget?> _built = List.filled(_tabs.length, null);
+  late final _menu = [for (final t in _tabs) FocusNode(debugLabel: 'menu-${t.label}')];
 
   @override
-  Widget build(BuildContext context) {
+  void dispose() {
+    for (final f in _menu) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Back goes to the menu first (tv), then to Home, and only then out of the app.
+  void _back() {
+    if (Device.isTv && !_menu.any((f) => f.hasFocus)) {
+      _menu[_index].requestFocus();
+    } else if (_index != 0) {
+      setState(() => _index = 0);
+      if (Device.isTv) _menu[0].requestFocus();
+    } else {
+      SystemNavigator.pop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (popped, _) {
+          if (!popped) _back();
+        },
+        child: _page(),
+      );
+
+  Widget _page() {
     _built[_index] ??= _tabs[_index].build();
-    final body = IndexedStack(index: _index, children: [for (final w in _built) w ?? const SizedBox.shrink()]);
+    // A hidden tab stands still (trailers, the hero) and cannot be focused.
+    final body = IndexedStack(index: _index, children: [
+      for (var i = 0; i < _built.length; i++) TickerMode(enabled: i == _index, child: ExcludeFocus(excluding: i != _index, child: _built[i] ?? const SizedBox.shrink())),
+    ]);
     if (Device.isTv) {
       return Scaffold(
         body: Row(children: [
@@ -183,6 +248,7 @@ class _ShellState extends State<Shell> {
                       label: _tabs[i].label,
                       button: true,
                       child: Tappable(
+                        focusNode: _menu[i],
                         radius: 16,
                         focusScale: 1.12,
                         onTap: () => setState(() => _index = i),
@@ -222,7 +288,7 @@ class _ShellState extends State<Shell> {
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                       AnimatedScale(scale: i == _index ? 1.15 : 1, duration: const Duration(milliseconds: 220), curve: K.ease, child: Icon(_tabs[i].icon, color: i == _index ? K.orchid : K.faint)),
                       const SizedBox(height: 3),
-                      Text(_tabs[i].label, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: i == _index ? K.orchid : K.faint)),
+                      Text(_tabs[i].label, maxLines: 1, textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3), style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: i == _index ? K.orchid : K.faint)),
                     ]),
                   ),
                 ),
