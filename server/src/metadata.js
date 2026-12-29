@@ -397,7 +397,7 @@ export default async function routes(app) {
     return { ok: true };
   });
   app.post('/api/admin/metadata/refresh', { preHandler: requireAdmin }, async (req) => {
-    enrichPending({ all: !!(req.body && req.body.all) });
+    enrichPending({ all: !!(req.body && req.body.all) }).catch((e) => console.error('[meta]', e.message));
     return { started: true };
   });
   // Manual fix for a wrong or missing match: pin the IMDb id and refetch.

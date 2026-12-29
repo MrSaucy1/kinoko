@@ -168,7 +168,7 @@ export default async function routes(app) {
   app.post('/api/admin/markers/redetect', { preHandler: requireAdmin }, async () => {
     db.prepare("DELETE FROM markers WHERE source != 'manual'").run();
     db.prepare('UPDATE files SET markers_done = 0 WHERE peer_id IS NULL').run();
-    detectPending();
+    detectPending().catch((e) => console.error('[markers]', e.message));
     return { started: true };
   });
   // Manual markers; with season=true the same times apply to every episode of that season.
