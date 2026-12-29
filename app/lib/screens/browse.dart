@@ -15,7 +15,7 @@ class BrowseScreen extends StatefulWidget {
   const BrowseScreen({super.key, required this.title, required this.path});
 
   factory BrowseScreen.genre(String genre, {String? kind}) =>
-      BrowseScreen(title: genre, path: '/api/browse?genre=${Uri.encodeQueryComponent(genre)}&sort=rating${kind != null ? '&kind=$kind' : ''}');
+      BrowseScreen(title: genre, path: '/api/browse?genre=${Uri.encodeQueryComponent(genre)}&sort=rating&limit=${PagedTitles.size}${kind != null ? '&kind=$kind' : ''}');
   factory BrowseScreen.collection(int id, String name) => BrowseScreen(title: name, path: '/api/collections/$id');
 
   @override
@@ -47,7 +47,12 @@ class _BrowseScreenState extends State<BrowseScreen> {
 class PagedTitles extends StatefulWidget {
   final String path;
   final Json first;
-  const PagedTitles(this.path, this.first, {super.key});
+  final bool search;
+  const PagedTitles(this.path, this.first, {super.key, this.search = false});
+
+  /// How many at a time. Older servers ignore it and send up to 500.
+  static const size = 100;
+
   @override
   State<PagedTitles> createState() => _PagedTitlesState();
 }
@@ -89,14 +94,14 @@ class _PagedTitlesState extends State<PagedTitles> {
   @override
   Widget build(BuildContext context) => Column(children: [
         if (_done && _items.length < _total)
-          Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 4), child: Text('${_items.length} van de $_total titels. Zoek op naam om de rest te vinden.', style: const TextStyle(color: K.muted, fontSize: 13))),
+          Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 4), child: Text('${_items.length} van de $_total titels. ${widget.search ? 'Typ meer om de rest te vinden.' : 'Zoek op naam om de rest te vinden.'}', style: const TextStyle(color: K.muted, fontSize: 13))),
         Expanded(
           child: NotificationListener<ScrollNotification>(
             onNotification: (n) {
               if (n.metrics.extentAfter < 1200) _more();
               return false;
             },
-            child: TitleGrid(_items, onChanged: () {}),
+            child: TitleGrid(_items, autofocus: !widget.search, onChanged: () {}),
           ),
         ),
       ]);
@@ -131,6 +136,7 @@ class _SearchScreenState extends State<SearchScreen> {
   final _q = TextEditingController();
   Timer? _debounce;
   Future<Json>? _future;
+  String _path = '';
 
   @override
   void dispose() {
@@ -147,7 +153,8 @@ class _SearchScreenState extends State<SearchScreen> {
   void _search() {
     final q = _q.text.trim();
     setState(() {
-      _future = q.isEmpty ? null : api.get('/api/browse?q=${Uri.encodeQueryComponent(q)}');
+      _path = '/api/browse?q=${Uri.encodeQueryComponent(q)}&limit=${PagedTitles.size}';
+      _future = q.isEmpty ? null : api.get(_path);
     });
   }
 
@@ -168,7 +175,7 @@ class _SearchScreenState extends State<SearchScreen> {
         Expanded(
           child: _future == null
               ? const Center(child: Text('Zoek in je hele bibliotheek', style: TextStyle(color: K.faint)))
-              : Loader<Json>(future: _future!, onRetry: _search, builder: (context, d) => TitleGrid(listOf(d['items']), autofocus: false, onChanged: () {})),
+              : Loader<Json>(future: _future!, onRetry: _search, builder: (context, d) => PagedTitles(_path, d, search: true)),
         ),
       ]),
     );

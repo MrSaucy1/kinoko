@@ -83,7 +83,7 @@ class _KinokoAppState extends State<KinokoApp> with WidgetsBindingObserver {
             final c = _navigator.currentContext;
             if (c == null) return;
             final ep = (m['episodeId'] as num?)?.toInt() ?? 0;
-            openPlayer(c, PlayRequest(titleId: (m['titleId'] as num).toInt(), episodeId: ep == 0 ? null : ep, resume: (m['position'] as num?)?.toDouble()));
+            openPlayer(c, PlayRequest(titleId: (m['titleId'] as num).toInt(), episodeId: ep == 0 ? null : ep, season: (m['season'] as num?)?.toInt(), resume: (m['position'] as num?)?.toDouble()));
           },
         ),
       ));

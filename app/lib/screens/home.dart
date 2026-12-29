@@ -48,8 +48,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final r = c['resume'] as Json?;
     if (c['kind'] == 'collection') {
       Navigator.push(context, MaterialPageRoute(builder: (_) => BrowseScreen.collection((c['id'] as num).toInt(), c['title'].toString())));
-    } else if (r != null) {
-      openPlayer(context, PlayRequest(titleId: (c['id'] as num).toInt(), episodeId: (r['episodeId'] as num?)?.toInt(), resume: numOf(r['position']))).then((_) => _refresh());
+    } else if (r != null && c['available'] != false) {
+      openPlayer(context, PlayRequest(titleId: (c['id'] as num).toInt(), episodeId: (r['episodeId'] as num?)?.toInt(), season: (r['season'] as num?)?.toInt(), resume: numOf(r['position']))).then((_) => _refresh());
     } else {
       openDetail(context, (c['id'] as num).toInt()).then((_) => _refresh());
     }
@@ -121,7 +121,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (rows.isEmpty && hero.isEmpty)
               Padding(
                 padding: EdgeInsets.fromLTRB(pad, 40, pad, 0),
-                child: Text(_kind == 'show' ? 'Er staan nog geen series op ${api.serverName}.' : 'Er staan nog geen films op ${api.serverName}.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)),
+                child: Text(numOf(data['unavailable']) > 0 ? 'Alle titels zijn nu niet beschikbaar: de bestanden zijn niet gevonden op de server.' : _kind == 'show' ? 'Er staan nog geen series op ${api.serverName}.' : 'Er staan nog geen films op ${api.serverName}.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)),
               ),
             const SizedBox(height: 40),
           ]),

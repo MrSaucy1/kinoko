@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:kinoko_core/about.dart';
 
 import '../core/api.dart';
 import '../core/theme.dart';
@@ -129,6 +130,7 @@ class ProfileScreen extends StatelessWidget {
             item(Icons.devices_rounded, 'Apparaten', 'Waar je account is ingelogd; log een apparaat uit', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _Devices()))),
             item(Icons.verified_user_rounded, 'Tweestapsverificatie', u['twoFactor'] == true ? 'Staat aan' : 'Extra code bij het inloggen', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _TwoFactor()))),
             if (u['role'] == 'admin') item(Icons.admin_panel_settings_rounded, 'Beheer', 'Bibliotheken, gebruikers, live tv en instellingen van de server', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminScreen()))),
+            item(Icons.info_outline_rounded, 'Over Kinoko', 'Versie van de server en bronnen', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _About()))),
             item(Icons.logout_rounded, 'Uitloggen', 'Je blijft verbonden met deze server', () => api.logout()),
             item(Icons.dns_rounded, 'Andere server', 'Uitloggen en een ander serveradres invullen', () => api.logout(forgetServer: true)),
             const SizedBox(height: 18),
@@ -147,10 +149,24 @@ class _MyList extends StatefulWidget {
 }
 
 class _MyListState extends State<_MyList> {
-  late Future<Json> _future = api.get('/api/home');
+  late Future<List<Json>> _future = _fetch();
+
+  /// Older servers have no list of its own; there it is a row on Home.
+  static Future<List<Json>> _fetch() async {
+    try {
+      final r = await api.get('/api/mylist');
+      if (r['items'] is List) return listOf(r['items']);
+    } on ApiException catch (e) {
+      if (e.status != 404 && e.status != 405) rethrow;
+    }
+    final home = await api.get('/api/home');
+    return listOf(listOf(home['rows']).where((r) => r['id'] == 'mylist').firstOrNull?['items']);
+  }
+
   void _reload() {
+    if (!mounted) return;
     setState(() {
-      _future = api.get('/api/home');
+      _future = _fetch();
     });
   }
 
@@ -158,13 +174,24 @@ class _MyListState extends State<_MyList> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Mijn lijst', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
-      body: Loader<Json>(
-        future: _future,
-        onRetry: _reload,
-        builder: (context, d) {
-          final row = listOf(d['rows']).where((r) => r['id'] == 'mylist').firstOrNull;
-          return TitleGrid(listOf(row?['items']), onChanged: _reload);
-        },
+      body: Loader<List<Json>>(future: _future, onRetry: _reload, builder: (context, items) => TitleGrid(items, onChanged: _reload)),
+    );
+  }
+}
+
+/// Which server this is, and where its texts and pictures come from.
+class _About extends StatelessWidget {
+  const _About();
+  @override
+  Widget build(BuildContext context) {
+    final pad = Device.isTv ? 48.0 : 16.0;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Over Kinoko', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: ListView(padding: EdgeInsets.fromLTRB(pad, 12, pad, 40), children: const [AboutKinoko()]),
+        ),
       ),
     );
   }

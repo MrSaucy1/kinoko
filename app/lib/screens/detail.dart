@@ -5,6 +5,7 @@ import '../core/theme.dart';
 import '../player/tracks.dart';
 import '../services/device.dart';
 import '../services/downloads.dart';
+import '../services/seasons.dart';
 import 'social.dart';
 import '../widgets/cards.dart';
 import '../widgets/common.dart';
@@ -22,11 +23,37 @@ class DetailScreen extends StatefulWidget {
 }
 
 class _DetailScreenState extends State<DetailScreen> {
-  late Future<Json> _future = api.get('/api/titles/${widget.id}');
+  late Future<Json> _future = _fetch();
   int? _fileId;
   String? _quality; // null: the default for this network
   String _shownQuality = 'original';
   int? _season;
+  String? _seasonError;
+
+  /// With only the season to continue in, and the one that is on screen.
+  Future<Json> _fetch() async {
+    final d = await api.get(titlePath(widget.id));
+    final s = _seasonOf(d, _season);
+    if (s != null && seasonMissing(s)) await loadSeason(widget.id, s);
+    return d;
+  }
+
+  static Json? _seasonOf(Json d, int? season) => listOf(d['seasons']).where((s) => s['season'] == season).firstOrNull;
+
+  Future<void> _pickSeason(Json d, int season) async {
+    setState(() {
+      _season = season;
+      _seasonError = null;
+    });
+    final s = _seasonOf(d, season);
+    if (s == null || !seasonMissing(s)) return;
+    try {
+      await loadSeason(widget.id, s);
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted && _season == season) setState(() => _seasonError = '$e');
+    }
+  }
 
   @override
   void initState() {
@@ -38,12 +65,12 @@ class _DetailScreenState extends State<DetailScreen> {
 
   void _reload() {
     setState(() {
-      _future = api.get('/api/titles/${widget.id}');
+      _future = _fetch();
     });
   }
 
   Future<void> _play(Json d, {Json? episode, double? resume}) async {
-    await openPlayer(context, PlayRequest(titleId: widget.id, episodeId: (episode?['id'] as num?)?.toInt(), fileId: episode == null ? _fileId : null, quality: episode == null ? _quality : null, resume: resume));
+    await openPlayer(context, PlayRequest(titleId: widget.id, episodeId: (episode?['id'] as num?)?.toInt(), season: (episode?['season'] as num?)?.toInt(), fileId: episode == null ? _fileId : null, quality: episode == null ? _quality : null, resume: resume));
     if (mounted) _reload();
   }
 
@@ -112,6 +139,9 @@ class _DetailScreenState extends State<DetailScreen> {
     final similar = listOf(d['similar']);
     final extras = listOf(d['extras']);
     final collections = listOf(d['collections']);
+    final missing = unavailableMessage(d), away = unavailableEpisodes(d);
+    final nextVersion = listOf(nextUp?['versions']).firstOrNull;
+    final shownSeason = _seasonOf(d, _season);
     final curVersion = versions.where((v) => v['fileId'] == _fileId).firstOrNull ?? versions.firstOrNull;
 
     Widget section(String title, Widget child, {Widget? trailing}) => Padding(
@@ -168,13 +198,21 @@ class _DetailScreenState extends State<DetailScreen> {
             ClipRRect(borderRadius: BorderRadius.circular(3), child: SizedBox(width: 220, child: LinearProgressIndicator(value: (resume / numOf(progress['duration'])).clamp(0, 1).toDouble(), minHeight: 4, color: K.orchid, backgroundColor: Colors.white24))),
             const SizedBox(height: 12),
           ],
+          if (missing != null) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: K.line)),
+              child: Row(children: [const Icon(Icons.info_outline_rounded, color: K.gold), const SizedBox(width: 12), Expanded(child: Text(missing))]),
+            ),
+            const SizedBox(height: 14),
+          ],
           Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
             if (isMovie && versions.isNotEmpty) KButton(resume > 0 ? 'Verder · ${fmtTime(resume)}' : 'Afspelen', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => _play(d, resume: resume)),
             if (isMovie && resume > 0) KButton('Vanaf begin', onTap: () => _play(d, resume: 0)),
             if (!isMovie && nextUp != null) KButton('${numOf((nextUp['progress'] as Json?)?['position']) > 0 ? 'Verder' : 'Afspelen'} · S${nextUp['season']} A${nextUp['episode']}', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => _play(d, episode: nextUp)),
-            RoundIcon(d['inList'] == true ? Icons.check_rounded : Icons.add_rounded, tooltip: 'Mijn lijst', active: d['inList'] == true, onTap: () => _toggleList(d)),
-            if (_fileId != null || nextUp != null)
-              RoundIcon(Icons.groups_rounded, tooltip: 'Samen kijken', onTap: () => _together(isMovie ? _fileId! : (listOf(nextUp!['versions']).first['fileId'] as num).toInt())),
+            RoundIcon(d['inList'] == true ? Icons.check_rounded : Icons.add_rounded, tooltip: 'Mijn lijst', active: d['inList'] == true, autofocus: Device.isTv && missing != null, onTap: () => _toggleList(d)),
+            if (isMovie ? curVersion != null : nextVersion != null)
+              RoundIcon(Icons.groups_rounded, tooltip: 'Samen kijken', onTap: () => _together(((isMovie ? curVersion! : nextVersion!)['fileId'] as num).toInt())),
             RoundIcon(Icons.playlist_add_rounded, tooltip: 'Aan een lijst toevoegen', onTap: () => addToListSheet(context, d)),
             if (isMovie && curVersion != null && !Device.isTv) RoundIcon(Icons.download_rounded, tooltip: 'Downloaden', onTap: () => _download(d, curVersion)),
           ]),
@@ -240,12 +278,18 @@ class _DetailScreenState extends State<DetailScreen> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Wrap(spacing: 8, runSpacing: 8, children: [
-                  for (final s in seasons) Pill('Seizoen ${s['season']}', selected: s['season'] == _season, onTap: () => setState(() => _season = (s['season'] as num).toInt())),
+                  for (final s in seasons) Pill(seasonName(s['season']), selected: s['season'] == _season, onTap: () => _pickSeason(d, (s['season'] as num).toInt())),
                 ]),
               ),
-            for (final e in listOf(seasons.where((s) => s['season'] == _season).firstOrNull?['episodes'])) _episodeRow(d, e, e['id'] == nextUp?['id']),
+            if (shownSeason != null && seasonMissing(shownSeason))
+              _seasonError == null
+                  ? const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator(color: K.orchid)))
+                  : Wrap(spacing: 12, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [Text(_seasonError!, style: const TextStyle(color: K.muted)), KButton('Opnieuw proberen', icon: Icons.refresh_rounded, onTap: () => _pickSeason(d, _season!))]),
+            for (final e in listOf(shownSeason?['episodes'])) _episodeRow(d, e, e['id'] == nextUp?['id']),
+            if (away.isNotEmpty) Text(away, style: const TextStyle(color: K.muted, fontSize: 13)),
           ]),
         ),
+      if (!isMovie && seasons.isEmpty && away.isNotEmpty) section('Afleveringen', Text(away, style: const TextStyle(color: K.muted, fontSize: 13))),
       if (cast.isNotEmpty)
         section(
           'Cast',
