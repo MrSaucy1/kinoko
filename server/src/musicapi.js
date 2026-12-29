@@ -13,6 +13,7 @@ import { sendPicture } from './metadata.js';
 import { issueTicket, useTicket, hold, ownerKey, sessionOwner, peerOwner } from './tickets.js';
 import { cleanTrack, mediaPath, streamType, LIMITS } from './peerdata.js';
 
+const PLAY_MAX_AGE = 90 * 86400;   // how long after the fact a play is still accepted
 const page = (q) => ({ limit: Math.max(1, Math.min(200, Number(q.limit) || 50)), offset: Math.max(0, Number(q.offset) || 0) });
 const coverUrl = (kind, id, source) => (source ? `/api/music/cover/${kind}/${id}?v=${sha256(source).slice(0, 8)}` : null);
 
@@ -38,11 +39,44 @@ export function tracksByIds(ids, scope, liked = null) {
   const rows = new Map(db.prepare(`SELECT ${TRACK_COLS} FROM ${TRACK_FROM} WHERE t.id IN (${clean.join(',')}) AND ${trackSql(scope)}`).all().map((r) => [r.id, r]));
   return ids.map(Number).filter((id) => rows.has(id)).map((id) => trackOut(rows.get(id), liked));
 }
+/**
+ * A queue as this user may play it. Tracks that are gone or not allowed drop out, so the index is moved
+ * along: it keeps pointing at the same track, or at the next one that is left when that track itself is gone.
+ */
+export function playableQueue(trackIds, index, position, scope, liked = null) {
+  const { ids, index: at } = queueIds(trackIds, index), items = tracksByIds(ids, scope, liked), left = new Set(items.map((t) => t.id));
+  const before = ids.slice(0, at).filter((id) => left.has(id)).length, same = left.has(ids[at]);
+  return { items, index: Math.max(0, Math.min(before, items.length - 1)), position: same ? Math.max(0, Number(position) || 0) : 0 };
+}
+/** What a client sent as a queue: at most 2000 numbers, with the index on the track it was meant for. */
+function queueIds(trackIds, index) {
+  const raw = (Array.isArray(trackIds) ? trackIds : []).map(Number), valid = (n) => Number.isInteger(n);
+  const at = Math.max(0, Math.min(raw.length - 1, Math.trunc(Number(index) || 0)));
+  const ids = raw.filter(valid), i = raw.slice(0, at).filter(valid).length;
+  const from = i < 2000 ? 0 : Math.min(i - 100, ids.length - 2000);   // of a longer queue: the part that is playing
+  return { ids: ids.slice(from, from + 2000), index: Math.max(0, Math.min(i, ids.length - 1) - from) };
+}
 export function requireTrack(user, id) {
   const t = db.prepare(`SELECT t.* FROM tracks t WHERE t.id = ? AND ${trackSql(scopeFor(user))}`).get(Number(id));
   if (!t) throw new HttpError(404, 'Nummer niet gevonden.');
   return t;
 }
+/** Condition on an artists row `a`: has a track or an album the scope allows. Two lookups, because one with OR walks every track per artist. */
+const artistVisible = (TV) => `(EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND ${TV}) OR EXISTS (SELECT 1 FROM albums al JOIN tracks t ON t.album_id = al.id WHERE al.artist_id = a.id AND ${TV}))`;
+/**
+ * The letter a name is filed under: A to Z whatever the accent or the punctuation in front, '#' for the rest.
+ * Lists by name are sorted by it first ('#' comes before 'A'), so every letter is one unbroken stretch.
+ */
+const letterSql = (norm) => `CASE WHEN substr(${norm}, 1, 1) BETWEEN 'a' AND 'z' THEN upper(substr(${norm}, 1, 1)) ELSE CASE substr(${norm}, 1, 1) WHEN 'æ' THEN 'A' WHEN 'œ' THEN 'O' WHEN 'ø' THEN 'O' WHEN 'ł' THEN 'L' WHEN 'đ' THEN 'D' ELSE '#' END END`;
+/** `letter` from the query as a condition ('1' without one). Only a single A-Z or '#' ever reaches the SQL. */
+const letterWhere = (letter, norm) => {
+  if (letter === undefined || letter === '') return '1';
+  const l = String(letter).toUpperCase();
+  if (!/^[A-Z#]$/.test(l)) throw new HttpError(400, 'Kies een letter van A tot Z, of #.');
+  return `${letterSql(norm)} = '${l}'`;
+};
+/** Rows { letter, n } in list order → where each letter starts in the full list. */
+const letterIndex = (rows) => { let offset = 0; const letters = rows.map((r) => { const l = { letter: r.letter, count: r.n, offset }; offset += r.n; return l; }); return { total: offset, letters }; };
 const albumsSql = (scope, where = '1', order = 'al.title COLLATE NOCASE') => `SELECT al.*, ar.name artist, (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id AND ${trackSql(scope)}) n
   FROM albums al JOIN artists ar ON ar.id = al.artist_id WHERE ${where} AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND ${trackSql(scope)}) ORDER BY ${order}`;
 
@@ -50,6 +84,7 @@ const albumsSql = (scope, where = '1', order = 'al.title COLLATE NOCASE') => `SE
 // Search: quick for the obvious, forgiving for typos
 // ---------------------------------------------------------------------------
 const grams = (s) => { const g = new Set(), p = ` ${s} `; for (let i = 0; i < p.length - 2; i++) g.add(p.slice(i, i + 3)); return g; };
+let lastNeedle = null, lastGrams = null;   // one search scores thousands of names against the same words
 /** 0..100: exact > starts with > a word starts with > contains > looks alike. */
 export function matchScore(needle, hay) {
   if (!needle || !hay) return 0;
@@ -57,8 +92,9 @@ export function matchScore(needle, hay) {
   if (hay.startsWith(needle)) return 85;
   if (hay.includes(` ${needle}`)) return 75;
   if (hay.includes(needle)) return 65;
-  const a = grams(needle), b = grams(hay);
-  let both = 0; for (const g of a) if (b.has(g)) both++;
+  if (needle !== lastNeedle) { lastNeedle = needle; lastGrams = grams(needle); }
+  const a = lastGrams, padded = ` ${hay} `;
+  let both = 0; for (const g of a) if (padded.includes(g)) both++;
   const sim = both / a.size;   // how much of what was typed is found, so a typo in a long title still matches
   return sim >= 0.5 ? Math.round(20 + sim * 35) : 0;
 }
@@ -185,13 +221,16 @@ export default async function routes(app) {
   app.get('/api/music/artists', { preHandler: requireUser }, async (req) => {
     const scope = scopeFor(req.user), { limit, offset } = page(req.query), TV = trackSql(scope);
     // An artist is listed when they have an album or a track the user may see.
-    const base = `FROM artists a WHERE EXISTS (SELECT 1 FROM tracks t JOIN albums al ON al.id = t.album_id WHERE (al.artist_id = a.id OR t.artist_id = a.id) AND ${TV})`;
+    const base = `FROM artists a WHERE ${letterWhere(req.query.letter, 'a.norm')} AND ${artistVisible(TV)}`;
     return {
       total: db.prepare(`SELECT COUNT(*) c ${base}`).get().c,
       items: db.prepare(`SELECT a.*, (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND ${TV})) albums,
-        (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id AND ${TV}) n ${base} ORDER BY a.name COLLATE NOCASE LIMIT ? OFFSET ?`).all(limit, offset).map(artistOut),
+        (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id AND ${TV}) n ${base} ORDER BY ${letterSql('a.norm')}, a.name COLLATE NOCASE LIMIT ? OFFSET ?`).all(limit, offset).map(artistOut),
     };
   });
+  // Per letter how many there are and where it starts in the list: for a letter bar, and for a car that shows letters first.
+  app.get('/api/music/artists/letters', { preHandler: requireUser }, async (req) => letterIndex(
+    db.prepare(`SELECT ${letterSql('a.norm')} letter, COUNT(*) n FROM artists a WHERE ${artistVisible(trackSql(scopeFor(req.user)))} GROUP BY letter ORDER BY letter`).all()));
   app.get('/api/music/artists/:id', { preHandler: requireUser }, async (req) => {
     const scope = scopeFor(req.user), TV = trackSql(scope), id = Number(req.params.id);
     const a = db.prepare('SELECT * FROM artists WHERE id = ?').get(id);
@@ -203,14 +242,18 @@ export default async function routes(app) {
   });
 
   // ---- albums ----------------------------------------------------------------
+  const albumGenre = (id) => (Number.isInteger(Number(id)) && Number(id) ? `al.id IN (SELECT t2.album_id FROM tracks t2 JOIN track_genres tg ON tg.track_id = t2.id WHERE tg.genre_id = ${Number(id)})` : '1');
   app.get('/api/music/albums', { preHandler: requireUser }, async (req) => {
     const scope = scopeFor(req.user), { limit, offset } = page(req.query);
-    const order = { recent: 'al.added_at DESC, al.id DESC', year: 'al.year DESC, al.title COLLATE NOCASE', artist: 'ar.name COLLATE NOCASE, al.year' }[req.query.sort] || 'al.title COLLATE NOCASE';
-    const genre = Number(req.query.genre) || 0;
-    const where = genre ? `al.id IN (SELECT t2.album_id FROM tracks t2 JOIN track_genres tg ON tg.track_id = t2.id WHERE tg.genre_id = ${Math.trunc(genre)})` : '1';
+    const order = { recent: 'al.added_at DESC, al.id DESC', year: 'al.year DESC, al.title COLLATE NOCASE', artist: `${letterSql('ar.norm')}, ar.name COLLATE NOCASE, al.year` }[req.query.sort] || `${letterSql('al.norm')}, al.title COLLATE NOCASE`;
+    // By artist, the letter is the artist's.
+    const where = `${albumGenre(req.query.genre)} AND ${letterWhere(req.query.letter, req.query.sort === 'artist' ? 'ar.norm' : 'al.norm')}`;
     const sql = albumsSql(scope, where, order);
     return { total: db.prepare(`SELECT COUNT(*) c FROM (${sql})`).get().c, items: db.prepare(`${sql} LIMIT ? OFFSET ?`).all(limit, offset).map(albumOut) };
   });
+  app.get('/api/music/albums/letters', { preHandler: requireUser }, async (req) => letterIndex(
+    db.prepare(`SELECT ${letterSql(req.query.sort === 'artist' ? 'ar.norm' : 'al.norm')} letter, COUNT(*) n FROM albums al JOIN artists ar ON ar.id = al.artist_id
+      WHERE ${albumGenre(req.query.genre)} AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND ${trackSql(scopeFor(req.user))}) GROUP BY letter ORDER BY letter`).all()));
   app.get('/api/music/albums/:id', { preHandler: requireUser }, async (req) => {
     const scope = scopeFor(req.user);
     const a = db.prepare(albumsSql(scope, 'al.id = ?')).get(Number(req.params.id));
@@ -224,9 +267,11 @@ export default async function routes(app) {
   // ---- tracks, genres ---------------------------------------------------------
   app.get('/api/music/tracks', { preHandler: requireUser }, async (req) => {
     const scope = scopeFor(req.user), { limit, offset } = page(req.query), TV = trackSql(scope);
-    const order = req.query.sort === 'recent' ? 't.added_at DESC, t.id DESC' : 't.title COLLATE NOCASE';
+    const order = req.query.sort === 'recent' ? 't.added_at DESC, t.id DESC' : 't.title COLLATE NOCASE, t.id';
     const liked = likedSet(req.user.id);
-    return { total: db.prepare(`SELECT COUNT(*) c FROM tracks t WHERE ${TV}`).get().c, items: db.prepare(`SELECT ${TRACK_COLS} FROM ${TRACK_FROM} WHERE ${TV} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset).map((t) => trackOut(t, liked)) };
+    // First which ones, along the index; artist and album only for those.
+    const ids = db.prepare(`SELECT t.id FROM tracks t WHERE ${TV} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset).map((t) => t.id);
+    return { total: db.prepare(`SELECT COUNT(*) c FROM tracks t WHERE ${TV}`).get().c, items: tracksByIds(ids, scope, liked) };
   });
   app.get('/api/music/genres', { preHandler: requireUser }, async (req) => ({
     items: db.prepare(`SELECT g.id, g.name, COUNT(*) n FROM genres g JOIN track_genres tg ON tg.genre_id = g.id JOIN tracks t ON t.id = tg.track_id WHERE ${trackSql(scopeFor(req.user))} GROUP BY g.id ORDER BY n DESC, g.name`).all().map((g) => ({ id: g.id, name: g.name, tracks: g.n })),
@@ -246,7 +291,7 @@ export default async function routes(app) {
     const scope = scopeFor(req.user), TV = trackSql(scope), liked = likedSet(req.user.id);
     const like = `%${needle.replace(/[\\%_]/g, '\\$&')}%`;
     // Artists and albums are few enough to score them all; that is what makes typos work.
-    const artists = best(db.prepare(`SELECT a.*, 0 albums, (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id AND ${TV}) n FROM artists a WHERE EXISTS (SELECT 1 FROM tracks t JOIN albums al ON al.id = t.album_id WHERE (al.artist_id = a.id OR t.artist_id = a.id) AND ${TV})`).all(), 'norm', needle, 8);
+    const artists = best(db.prepare(`SELECT a.*, 0 albums, (SELECT COUNT(*) FROM tracks t WHERE t.artist_id = a.id AND ${TV}) n FROM artists a WHERE ${artistVisible(TV)}`).all(), 'norm', needle, 8);
     const albums = best(db.prepare(albumsSql(scope)).all(), 'norm', needle, 12);
     // Tracks: the index first; only when that finds little, a pass over every title.
     let tracks = db.prepare(`SELECT ${TRACK_COLS}, t.norm FROM ${TRACK_FROM} WHERE (t.norm LIKE ? ESCAPE '\\' OR (ar.norm || ' ' || t.norm) LIKE ? ESCAPE '\\') AND ${TV} LIMIT 300`).all(like, like);
@@ -350,21 +395,26 @@ export default async function routes(app) {
   app.get('/api/music/queue', { preHandler: requireUser }, async (req) => {
     const q = db.prepare('SELECT * FROM music_queue WHERE user_id = ?').get(req.user.id);
     if (!q) return { items: [], index: 0, position: 0 };
-    const items = tracksByIds(json(q.items, []), scopeFor(req.user), likedSet(req.user.id));
-    return { items, index: Math.min(q.idx, Math.max(0, items.length - 1)), position: q.position, updated_at: q.updated_at };
+    return { ...playableQueue(json(q.items, []), q.idx, q.position, scopeFor(req.user), likedSet(req.user.id)), updated_at: q.updated_at };
   });
   app.put('/api/music/queue', { preHandler: requireUser }, async (req) => {
-    const ids = (Array.isArray(req.body?.trackIds) ? req.body.trackIds : []).map(Number).filter(Number.isInteger).slice(0, 2000);
+    const { ids, index } = queueIds(req.body?.trackIds, req.body?.index);
     db.prepare('INSERT INTO music_queue (user_id, items, idx, position, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET items = excluded.items, idx = excluded.idx, position = excluded.position, updated_at = excluded.updated_at')
-      .run(req.user.id, JSON.stringify(ids), Math.max(0, Math.trunc(Number(req.body?.index) || 0)), Math.max(0, Number(req.body?.position) || 0), now());
+      .run(req.user.id, JSON.stringify(ids), index, Math.max(0, Number(req.body?.position) || 0), now());
     return { ok: true };
   });
+  // `at` (optional): when the listening ended, in seconds since 1970, for plays that are sent later. An app that
+  // always sends it can safely send the same play again: it is counted once.
   app.post('/api/music/plays', { preHandler: requireUser }, async (req) => {
     const t = requireTrack(req.user, req.body?.trackId);
     const seconds = Math.max(0, Math.min(Number(req.body?.seconds) || 0, (t.duration || 3600) + 5));
+    const sent = req.body?.at, at = sent === undefined || sent === null ? now() : Math.round(Number(sent));
+    // A little ahead is a phone whose clock is not quite right.
+    if (!(at <= now() + 300 && at >= now() - PLAY_MAX_AGE)) throw new HttpError(400, 'Dit tijdstip ligt in de toekomst of te lang geleden.');
     if (seconds < 5) return { ok: true, counted: false };
-    db.prepare('INSERT INTO music_plays (user_id, track_id, at, seconds) VALUES (?,?,?,?)').run(req.user.id, t.id, now(), seconds);
-    for (const fn of playHooks) { try { fn(req.user, t, seconds); } catch (e) { console.error('[muziek-play]', e.message); } }
+    if (sent !== undefined && sent !== null && db.prepare('SELECT 1 FROM music_plays WHERE user_id = ? AND at = ? AND track_id = ?').get(req.user.id, at, t.id)) return { ok: true, counted: false, duplicate: true };
+    db.prepare('INSERT INTO music_plays (user_id, track_id, at, seconds) VALUES (?,?,?,?)').run(req.user.id, t.id, at, seconds);
+    for (const fn of playHooks) { try { fn(req.user, t, seconds, at); } catch (e) { console.error('[muziek-play]', e.message); } }
     return { ok: true, counted: seconds >= 30 };
   });
   app.get('/api/music/history', { preHandler: requireUser }, async (req) => {
@@ -431,5 +481,5 @@ const homeRows = [];
 /** Extra rows for the music home (mixes, in a later phase): fn(user, scope, liked) -> [{ id, title, kind, items }]. */
 export const addHomeRows = (fn) => homeRows.push(fn);
 const playHooks = [];
-/** Called for every registered play (scrobbling, in a later phase). */
+/** Called for every registered play: fn(user, track, seconds, at), `at` being when the listening ended. */
 export const onPlay = (fn) => playHooks.push(fn);

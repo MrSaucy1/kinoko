@@ -5,8 +5,10 @@ import { requireUser } from './auth.js';
 import { imgUrl } from './metadata.js';
 import { QUALITIES } from './stream.js';
 import { EXTRA_LABEL } from './library.js';
-import { scopeFor, visibleTitles, canSeeFile, canSeeExtra, fileSql, requireTitle, isUnavailable, unavailableTitles } from './access.js';
+import { scopeFor, visibleTitles, canSeeExtra, fileSql, requireTitle, isUnavailable } from './access.js';
 import { ageLabel } from './ratings.js';
+import { titleIndex, titleRows, derived } from './titleindex.js';
+import { searchTitles } from './search.js';
 
 /** Functions here take a user row; an id is accepted too (tests, older callers). */
 const asUser = (u) => (u && typeof u === 'object' ? u : db.prepare('SELECT * FROM users WHERE id = ?').get(u) || null);
@@ -23,6 +25,18 @@ const GENRE_NL = {
 };
 export const genreName = (g) => GENRE_NL[String(g).toLowerCase()] || g;
 const genresOf = (t) => [...new Set(json(t.genres, []).map(genreName))];
+const shownGenres = new WeakMap();
+/** The same for an entry of the title index (those share their genre lists, so each is translated once). */
+function indexGenres(t) {
+  let g = shownGenres.get(t.genres);
+  if (!g) shownGenres.set(t.genres, g = [...new Set(t.genres.map(genreName))]);
+  return g;
+}
+/** Cards for entries of the title index, in the same order. */
+function cards(entries) {
+  const rows = titleRows(entries.map((t) => t.id));
+  return entries.filter((t) => rows.has(t.id)).map((t) => card(rows.get(t.id)));
+}
 
 export function resolutionLabel(f) {
   if (f.height >= 2000 || f.width >= 3800) return '4K';
@@ -61,6 +75,13 @@ export function versions(files, peers = peerNames()) {
     });
 }
 
+/** The episodes of a series this scope can see, in order; with `here` only those with a file that is on disk now. */
+const episodesOf = (titleId, scope, here = false) => {
+  const ok = `f.title_id = ? AND ${fileSql(scope)}${here ? ' AND f.missing_since IS NULL' : ''}`;
+  return db.prepare(`SELECT * FROM episodes WHERE title_id = ? AND id IN (SELECT f.episode_id FROM files f WHERE ${ok}
+    UNION SELECT x.episode_id FROM file_episodes x JOIN files f ON f.id = x.file_id WHERE ${ok}) ORDER BY season, episode`).all(titleId, titleId, titleId);
+};
+
 function progressMap(userId, titleId) {
   return new Map(db.prepare('SELECT * FROM progress WHERE user_id = ? AND title_id = ?').all(userId, titleId).map((p) => [p.episode_id, p]));
 }
@@ -80,24 +101,32 @@ function nextUp(episodes, prog) {
   return episodes[i + 1] || null;
 }
 
-function similarTo(t, limit = 12, vis = null) {
-  const g = new Set(json(t.genres, [])), c = new Set(json(t.cast_json, []).slice(0, 8).map((x) => x.name)), d = new Set(json(t.directors, []));
-  const colMates = new Set(db.prepare('SELECT title_id FROM collection_items WHERE collection_id IN (SELECT collection_id FROM collection_items WHERE title_id = ?)').all(t.id).map((r) => r.title_id));
-  const scored = [], away = unavailableTitles();
-  for (const o of db.prepare('SELECT * FROM titles WHERE id != ?').all(t.id)) {
-    if (!seen(vis, o.id) || away.has(o.id)) continue;
+/** Entries of the title index that resemble title `id`, best first. */
+function similarTo(id, limit = 12, vis = null) {
+  const ix = titleIndex(), t = ix.byId.get(id);
+  if (!t) return [];
+  const g = new Set(t.genres), c = new Set(t.cast), d = new Set(t.directors);
+  const colMates = new Set(db.prepare('SELECT title_id FROM collection_items WHERE collection_id IN (SELECT collection_id FROM collection_items WHERE title_id = ?)').all(id).map((r) => r.title_id));
+  const scored = [];
+  for (const o of ix.list) {
+    if (o === t || o.away || !seen(vis, o.id)) continue;
     let s = 0;
-    for (const x of json(o.genres, [])) if (g.has(x)) s += 2;
-    for (const x of json(o.cast_json, []).slice(0, 8)) if (c.has(x.name)) s += 3;
-    for (const x of json(o.directors, [])) if (d.has(x)) s += 2;
+    for (const x of o.genres) if (g.has(x)) s += 2;
+    for (const x of o.cast) if (c.has(x)) s += 3;
+    for (const x of o.directors) if (d.has(x)) s += 2;
     if (colMates.has(o.id)) s += 5;
     if (o.kind === t.kind) s += 1;
     if (s >= 3) scored.push({ o, s: s + (o.rating || 0) / 10 });
   }
-  return scored.sort((a, b) => b.s - a.s).slice(0, limit).map((x) => card(x.o));
+  return scored.sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.o);
 }
 
-export function titleDetail(id, who) {
+/**
+ * Everything about one title. A long-running series is large (every episode with every version), so a
+ * client can ask for one season at a time: `season` is a number, or 'next' for the one to continue with.
+ * All seasons are then listed with their `count`, but only that one has its episodes filled in.
+ */
+export function titleDetail(id, who, { season = null } = {}) {
   const user = asUser(who), userId = user ? user.id : null;
   const scope = scopeFor(user), vis = visibleTitles(scope);
   const t = db.prepare('SELECT * FROM titles WHERE id = ?').get(id);
@@ -108,7 +137,7 @@ export function titleDetail(id, who) {
     ...card(t), tagline: t.tagline, cast: json(t.cast_json, []), directors: json(t.directors, []), trailer: t.trailer, imdbId: t.imdb_id,
     inList: userId ? !!db.prepare('SELECT 1 FROM mylist WHERE user_id = ? AND title_id = ?').get(userId, t.id) : false,
     collections: db.prepare('SELECT c.id, c.name FROM collections c JOIN collection_items i ON i.collection_id = c.id WHERE i.title_id = ?').all(t.id),
-    similar: similarTo(t, 12, vis),
+    similar: cards(similarTo(t.id, 12, vis)),
     extras: db.prepare('SELECT id, name, kind, duration, library_id, title_id FROM extras WHERE title_id = ? ORDER BY kind, name').all(t.id)
       .filter((x) => canSeeExtra(scope, x)).map((x) => ({ id: x.id, name: x.name, kind: x.kind, label: EXTRA_LABEL[x.kind] || 'Extra', duration: x.duration })),
   };
@@ -116,28 +145,38 @@ export function titleDetail(id, who) {
     const p = db.prepare('SELECT audio_lang, sub_lang FROM series_prefs WHERE user_id = ? AND title_id = ?').get(userId, t.id);
     out.prefs = { audioLang: p?.audio_lang || '', subLang: p?.sub_lang || '' };
   }
-  const files = db.prepare('SELECT * FROM files WHERE title_id = ?').all(t.id).filter((f) => canSeeFile(scope, f));
-  if (!out.available) out.unavailable = { since: Math.min(...files.filter((f) => f.missing_since).map((f) => f.missing_since)), message: 'Deze titel is tijdelijk niet beschikbaar: de bestanden zijn niet gevonden op de server.' };
+  const filesOf = (where, ...args) => db.prepare(`SELECT f.* FROM files f WHERE f.title_id = ? AND ${fileSql(scope)} ${where} ORDER BY f.id`).all(t.id, ...args);
+  if (!out.available) {
+    const since = db.prepare(`SELECT MIN(f.missing_since) s FROM files f WHERE f.title_id = ? AND ${fileSql(scope)}`).get(t.id).s;
+    out.unavailable = { since, message: 'Deze titel is tijdelijk niet beschikbaar: de bestanden zijn niet gevonden op de server.' };
+  }
   if (t.kind === 'movie') {
-    out.versions = versions(files, peers);
+    out.versions = versions(filesOf(''), peers);
     const p = prog.get(0);
     out.progress = p ? { position: p.position, duration: p.duration, watched: !!p.watched } : null;
   } else {
+    const eps = episodesOf(t.id, scope, true), nu = nextUp(eps, prog), here = new Set(eps.map((e) => e.id));
+    // Apps expect every listed episode to be playable; the ones that are away get a list of their own.
+    const away = episodesOf(t.id, scope).filter((e) => !here.has(e.id));
+    if (away.length) out.unavailableEpisodes = away.map(({ id, season, episode, name }) => ({ id, season, episode, name }));
+    out.nextUp = nu ? { episodeId: nu.id, season: nu.season, episode: nu.episode } : null;
+    const counts = new Map();
+    for (const e of eps) counts.set(e.season, (counts.get(e.season) || 0) + 1);
+    let only = null;
+    if (season !== null) only = counts.has(Number(season)) ? Number(season) : nu ? nu.season : eps[0]?.season ?? null;
     const byEp = new Map();
-    for (const f of files) { if (!byEp.has(f.episode_id)) byEp.set(f.episode_id, []); byEp.get(f.episode_id).push(f); }
+    const inSeason = 'SELECT id FROM episodes WHERE title_id = ? AND season = ?';
+    const files = only === null ? filesOf('') : filesOf(`AND (f.episode_id IN (${inSeason}) OR f.id IN (SELECT file_id FROM file_episodes WHERE episode_id IN (${inSeason})))`, t.id, only, t.id, only);
+    const add = (ep, f) => { if (!byEp.has(ep)) byEp.set(ep, []); byEp.get(ep).push(f); };
+    for (const f of files) add(f.episode_id, f);
     // A file with several episodes counts for each of them.
     const byId = new Map(files.map((f) => [f.id, f]));
-    for (const x of db.prepare('SELECT x.file_id, x.episode_id FROM file_episodes x JOIN files f ON f.id = x.file_id WHERE f.title_id = ?').all(t.id)) if (byId.has(x.file_id)) { if (!byEp.has(x.episode_id)) byEp.set(x.episode_id, []); byEp.get(x.episode_id).push(byId.get(x.file_id)); }
-    // Apps expect every listed episode to be playable; the ones that are away get a list of their own.
-    const away = [...byEp].filter(([, l]) => l.every((f) => f.missing_since)).map(([id]) => id);
-    for (const id of away) byEp.delete(id);
-    if (away.length) out.unavailableEpisodes = db.prepare(`SELECT id, season, episode, name FROM episodes WHERE id IN (${away.join(',')}) ORDER BY season, episode`).all();
-    const eps = db.prepare('SELECT * FROM episodes WHERE title_id = ? ORDER BY season, episode').all(t.id).filter((e) => byEp.has(e.id));
-    const seasons = new Map();
+    for (const x of db.prepare('SELECT x.file_id, x.episode_id FROM file_episodes x JOIN files f ON f.id = x.file_id WHERE f.title_id = ?').all(t.id)) if (byId.has(x.file_id)) add(x.episode_id, byId.get(x.file_id));
+    const seasons = new Map([...counts].map(([n, count]) => [n, { season: n, count, episodes: [] }]));
     for (const e of eps) {
+      if (only !== null && e.season !== only) continue;
       const v = versions(byEp.get(e.id), peers);
       const p = prog.get(e.id);
-      if (!seasons.has(e.season)) seasons.set(e.season, { season: e.season, episodes: [] });
       seasons.get(e.season).episodes.push({
         id: e.id, season: e.season, episode: e.episode, name: e.name || `Aflevering ${e.episode}`, overview: e.overview, airDate: e.air_date,
         still: imgUrl('e', e.id, 'still', e.still), duration: v[0]?.duration || 0, versions: v,
@@ -145,8 +184,7 @@ export function titleDetail(id, who) {
       });
     }
     out.seasons = [...seasons.values()];
-    const nu = nextUp(eps, prog);
-    out.nextUp = nu ? { episodeId: nu.id, season: nu.season, episode: nu.episode } : null;
+    if (only !== null) out.season = only;
   }
   return out;
 }
@@ -159,94 +197,174 @@ function shuffle(list, rnd = Math.random) { const a = list.slice(); for (let i =
 
 function continueWatching(userId, scope = { all: true }, vis = null) {
   const rows = db.prepare(`SELECT p.*, MAX(p.updated_at) latest FROM progress p WHERE p.user_id = ? GROUP BY p.title_id ORDER BY latest DESC LIMIT 30`).all(userId);
-  const out = [];
+  const out = [], titles = titleRows(rows.map((p) => p.title_id));
   for (const p of rows) {
-    const t = db.prepare('SELECT * FROM titles WHERE id = ?').get(p.title_id);
+    const t = titles.get(p.title_id);
     if (!t || !seen(vis, t.id)) continue;
     if (t.kind === 'movie') {
       if (p.watched || p.position < 30) continue;
       out.push({ ...card(t), resume: { position: p.position, duration: p.duration } });
     } else {
-      const eps = db.prepare(`SELECT * FROM episodes WHERE title_id = ? AND id IN (SELECT f.episode_id FROM files f WHERE f.title_id = episodes.title_id AND ${fileSql(scope)} UNION SELECT x.episode_id FROM file_episodes x JOIN files f ON f.id = x.file_id WHERE f.title_id = episodes.title_id AND ${fileSql(scope)}) ORDER BY season, episode`).all(t.id);
-      const nu = nextUp(eps, progressMap(userId, t.id));
+      const prog = progressMap(userId, t.id), nu = nextUp(episodesOf(t.id, scope), prog);
       if (!nu) continue;
-      const ep = db.prepare('SELECT * FROM progress WHERE user_id = ? AND title_id = ? AND episode_id = ?').get(userId, t.id, nu.id);
-      const ready = db.prepare('SELECT 1 FROM files WHERE episode_id = ? AND missing_since IS NULL UNION ALL SELECT 1 FROM file_episodes x JOIN files f ON f.id = x.file_id WHERE x.episode_id = ? AND f.missing_since IS NULL LIMIT 1').get(nu.id, nu.id);
-      out.push({ ...card(t), available: !!ready, resume: { episodeId: nu.id, season: nu.season, episode: nu.episode, name: nu.name, position: ep && !ep.watched ? ep.position : 0, duration: ep ? ep.duration : 0 } });
+      const ep = prog.get(nu.id);
+      out.push({ ...card(t), available: episodesOf(t.id, scope, true).some((e) => e.id === nu.id), resume: { episodeId: nu.id, season: nu.season, episode: nu.episode, name: nu.name, position: ep && !ep.watched ? ep.position : 0, duration: ep ? ep.duration : 0 } });
     }
   }
   return out.slice(0, 20);
 }
 
 function tasteProfile(userId) {
-  const genres = new Map(), seen = new Set();
+  const genres = new Map(), seen = new Set(), { byId } = titleIndex();
   for (const p of db.prepare('SELECT DISTINCT title_id FROM progress WHERE user_id = ? UNION SELECT title_id FROM mylist WHERE user_id = ?').all(userId, userId)) {
-    const t = db.prepare('SELECT genres FROM titles WHERE id = ?').get(p.title_id);
+    const t = byId.get(p.title_id);
     if (!t) continue;
     seen.add(p.title_id);
-    for (const g of json(t.genres, [])) genres.set(g, (genres.get(g) || 0) + 1);
+    for (const g of t.genres) genres.set(g, (genres.get(g) || 0) + 1);
   }
   return { genres, seen };
 }
 
 export function home(who, kind = null) {
   const user = asUser(who), userId = user.id;
-  const scope = scopeFor(user), vis = visibleTitles(scope);
-  const where = kind ? 'WHERE kind = ?' : '';
-  const args = kind ? [kind] : [];
-  const every = db.prepare(`SELECT t.*, (SELECT MAX(added_at) FROM files WHERE title_id = t.id) file_added,
-    (SELECT COUNT(*) FROM files WHERE title_id = t.id AND peer_id IS NULL) local_files FROM titles t ${where}`).all(...args).filter((t) => seen(vis, t.id));
+  const scope = scopeFor(user), vis = visibleTitles(scope), ix = titleIndex();
+  const mine = ix.list.filter((t) => seen(vis, t.id)), every = kind ? mine.filter((t) => t.kind === kind) : mine;
   // What is away for now stays in "continue" and the own list, but is not recommended.
-  const away = unavailableTitles(), all = every.filter((t) => !away.has(t.id));
+  const all = every.filter((t) => !t.away);
+  const newest = (a, b) => b.added - a.added;
   const day = Math.floor(Date.now() / 86400000);
   const rnd = seeded(day * 31 + userId);
   const rows = [];
   const kids = !!(scope.kids && user.kids_home);
-  const push = (id, title, items, extra = {}) => { if (items.length) rows.push({ id, title, items, ...extra }); };
+  // Rows are put together from the index; which titles to read in full is only known at the end.
+  const push = (id, title, entries, extra = {}) => { if (entries.length) rows.push({ id, title, entries, ...extra }); };
+  const pushReady = (id, title, items, extra = {}) => { if (items.length) rows.push({ id, title, items, ...extra }); };
 
-  const cont = continueWatching(userId, scope, vis).filter((c) => !kind || c.kind === kind);
-  push('continue', 'Verder kijken', cont, { style: 'wide' });
+  pushReady('continue', 'Verder kijken', continueWatching(userId, scope, vis).filter((c) => !kind || c.kind === kind), { style: 'wide' });
+  push('recent', 'Nieuw toegevoegd', all.slice().sort(newest).slice(0, 20));
 
-  const recent = all.slice().sort((a, b) => (b.file_added || 0) - (a.file_added || 0)).slice(0, 20);
-  push('recent', 'Nieuw toegevoegd', recent.map(card));
-
-  const list = db.prepare(`SELECT t.* FROM mylist m JOIN titles t ON t.id = m.title_id WHERE m.user_id = ? ${kind ? 'AND t.kind = ?' : ''} ORDER BY m.added_at DESC`).all(userId, ...args).filter((t) => seen(vis, t.id));
-  push('mylist', 'Mijn lijst', list.map(card));
+  const list = db.prepare(`SELECT t.id FROM mylist m JOIN titles t ON t.id = m.title_id WHERE m.user_id = ? ${kind ? 'AND t.kind = ?' : ''} ORDER BY m.added_at DESC`).all(userId, ...(kind ? [kind] : [])).filter((t) => seen(vis, t.id));
+  push('mylist', 'Mijn lijst', list);
 
   const taste = tasteProfile(userId);
   // The children's home stays simple: continue, new, own list and a few genres.
   if (taste.genres.size && !kids) {
     const rec = all.filter((t) => !taste.seen.has(t.id))
-      .map((t) => ({ t, s: json(t.genres, []).reduce((n, g) => n + (taste.genres.get(g) || 0), 0) + (t.rating || 5) / 5 + rnd() }))
+      .map((t) => ({ t, s: t.genres.reduce((n, g) => n + (taste.genres.get(g) || 0), 0) + (t.rating || 5) / 5 + rnd() }))
       .filter((x) => x.s > 2).sort((a, b) => b.s - a.s).slice(0, 20);
-    push('foryou', 'Aanbevolen voor jou', rec.map((x) => card(x.t)));
+    push('foryou', 'Aanbevolen voor jou', rec.map((x) => x.t));
     const last = db.prepare('SELECT title_id FROM progress WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1').get(userId);
-    const lastT = last && db.prepare('SELECT * FROM titles WHERE id = ?').get(last.title_id);
-    if (lastT && seen(vis, lastT.id)) push('because', `Omdat je ${lastT.title} keek`, similarTo(lastT, 16, vis).filter((c) => !kind || c.kind === kind));
+    const lastT = last && ix.byId.get(last.title_id);
+    if (lastT && seen(vis, lastT.id)) push('because', `Omdat je ${lastT.title} keek`, similarTo(lastT.id, 16, vis).filter((t) => !kind || t.kind === kind));
   }
 
   if (kind !== 'show' && !kids) {
     const cols = db.prepare('SELECT c.*, (SELECT COUNT(*) FROM collection_items WHERE collection_id = c.id) n FROM collections c ORDER BY n DESC, name LIMIT 30').all();
-    push('collections', 'Collecties', cols.map((c) => collectionCard(c, vis)).filter((c) => c.count >= 2), { style: 'collection' });
+    pushReady('collections', 'Collecties', cols.map((c) => collectionCard(c, vis)).filter((c) => c.count >= 2), { style: 'collection' });
   }
 
-  if (!kids) push('top', 'Hoog gewaardeerd', all.filter((t) => t.rating >= 7.5).sort((a, b) => b.rating - a.rating).slice(0, 20).map(card));
+  if (!kids) push('top', 'Hoog gewaardeerd', all.filter((t) => t.rating >= 7.5).sort((a, b) => b.rating - a.rating).slice(0, 20));
 
   // One row per genre that has enough in it; order rotates per day so home feels fresh.
   const byGenre = new Map();
-  for (const t of all) for (const g of genresOf(t)) { if (!byGenre.has(g)) byGenre.set(g, []); byGenre.get(g).push(t); }
+  for (const t of all) for (const g of indexGenres(t)) { if (!byGenre.has(g)) byGenre.set(g, []); byGenre.get(g).push(t); }
   const genreRows = [...byGenre.entries()].filter(([, l]) => l.length >= 3);
-  for (const [g, l] of shuffle(genreRows, rnd).slice(0, kids ? 4 : 10)) push(`genre:${g}`, g, shuffle(l, rnd).slice(0, 20).map(card), { genre: g });
+  for (const [g, l] of shuffle(genreRows, rnd).slice(0, kids ? 4 : 10)) push(`genre:${g}`, g, shuffle(l, rnd).slice(0, 20), { genre: g });
 
   const peers = peerNames();
   for (const [pid, name] of scope.peers && !kids ? peers : []) {
-    const theirs = all.filter((t) => !t.local_files && db.prepare('SELECT 1 FROM files WHERE title_id = ? AND peer_id = ?').get(t.id, pid));
-    push(`peer:${pid}`, `Gedeeld door ${name}`, shuffle(theirs, rnd).slice(0, 20).map(card));
+    push(`peer:${pid}`, `Gedeeld door ${name}`, shuffle(all.filter((t) => !t.local && t.peers.includes(pid)), rnd).slice(0, 20));
   }
 
-  const heroPool = all.filter((t) => t.backdrop && t.overview);
-  const hero = shuffle(heroPool.sort((a, b) => (b.file_added || 0) - (a.file_added || 0)).slice(0, 30), rnd).slice(0, 6).map((t) => ({ ...card(t), trailer: t.trailer || null }));
-  return { hero: kids ? hero.map((x) => ({ ...x, trailer: null })) : hero, rows, genres: [...byGenre.keys()].sort((a, b) => a.localeCompare(b)), empty: every.length === 0, unavailable: away.size ? every.length - all.length : 0, kids };
+  const hero = shuffle(all.filter((t) => t.hero).sort(newest).slice(0, 30), rnd).slice(0, 6);
+  const full = titleRows([...rows.flatMap((r) => r.entries || []), ...hero].map((t) => t.id));
+  const show = (entries) => entries.filter((t) => full.has(t.id)).map((t) => card(full.get(t.id)));
+  return {
+    hero: show(hero).map((c) => ({ ...c, trailer: kids ? null : full.get(c.id).trailer || null })),
+    rows: rows.map(({ id, title, entries, items, ...extra }) => ({ id, title, items: items || show(entries), ...extra })),
+    genres: [...byGenre.keys()].sort((a, b) => a.localeCompare(b)),
+    // Nothing at all to see here, whatever filter is on; a filter that happens to match nothing is not an empty server.
+    empty: mine.length === 0, unavailable: every.length - all.length, kids,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Browsing and searching
+// ---------------------------------------------------------------------------
+const byTitle = new Intl.Collator();
+/** Place of every title in alphabetical order; sorting thousands of names again for each page is a waste. */
+const titleOrder = derived((ix) => new Map(ix.list.slice().sort((a, b) => byTitle.compare(a.title, b.title)).map((t, i) => [t.id, i])));
+const SORTS = {
+  title: () => { const place = titleOrder(''); return (a, b) => place.get(a.id) - place.get(b.id); },
+  recent: () => (a, b) => b.added - a.added,
+  rating: () => (a, b) => (b.rating || 0) - (a.rating || 0),
+  year: () => (a, b) => (b.year || 0) - (a.year || 0),
+};
+// The same borders as resolutionLabel().
+const RESOLUTIONS = {
+  '4k': '(f.height >= 2000 OR f.width >= 3800)',
+  '1080p': '(f.height < 2000 AND f.width < 3800 AND (f.height >= 1000 OR f.width >= 1900))',
+  '720p': '(f.height < 1000 AND f.width < 1900 AND (f.height >= 700 OR f.width >= 1260))',
+  sd: '(f.height < 700 AND f.width < 1260)',
+};
+const KINDS = ['movie', 'show'];
+const number = (v) => (v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/** Ids of titles that still have something to watch: a film not seen, a series with an episode not seen. */
+function unwatchedTitles(userId, scope, entries) {
+  const done = new Set(db.prepare('SELECT title_id FROM progress WHERE user_id = ? AND episode_id = 0 AND watched = 1').all(userId).map((r) => r.title_id));
+  const started = new Set(db.prepare('SELECT DISTINCT title_id FROM progress WHERE user_id = ? AND episode_id > 0 AND watched = 1').all(userId).map((r) => r.title_id));
+  const left = new Set(db.prepare(`SELECT DISTINCT f.title_id id FROM files f WHERE f.title_id IN (SELECT title_id FROM progress WHERE user_id = ? AND episode_id > 0 AND watched = 1) AND f.episode_id IS NOT NULL AND ${fileSql(scope)}
+    AND NOT EXISTS (SELECT 1 FROM progress p WHERE p.user_id = ? AND p.title_id = f.title_id AND p.episode_id = f.episode_id AND p.watched = 1)`).all(userId, userId).map((r) => r.id));
+  return new Set(entries.filter((t) => (t.kind === 'movie' ? !done.has(t.id) : !started.has(t.id) || left.has(t.id))).map((t) => t.id));
+}
+
+/**
+ * Titles for the grids. Without `limit` it answers like it always did: the first 500 and the total.
+ * With `limit` (at most 500) and `offset` a client can walk through everything. Filters: kind, genre,
+ * year or yearFrom/yearTo, minRating, resolution (4k, 1080p, 720p, sd), library, unwatched=1.
+ * Sorting: title, recent, rating, year; reverse=1 turns it around. With `q` the best match comes first.
+ */
+export function browse(user, query = {}) {
+  const { kind, genre, q, sort = 'title' } = query;
+  const scope = scopeFor(user), vis = visibleTitles(scope), ix = titleIndex();
+  const year = number(query.year), from = year ?? number(query.yearFrom), to = year ?? number(query.yearTo), min = number(query.minRating);
+  let list = ix.list.filter((t) => seen(vis, t.id) && (!KINDS.includes(kind) || t.kind === kind) && (!genre || indexGenres(t).includes(genre))
+    && (from === null || t.year >= from) && (to === null || (t.year && t.year <= to)) && (min === null || t.rating >= min));
+
+  // What a file must look like. Only files this user may see count, so a filter never tells more than the overview does.
+  const want = [], library = number(query.library), resolution = String(query.resolution || '').toLowerCase();
+  if (library !== null) want.push(`f.peer_id IS NULL AND f.library_id = ${Math.trunc(library)}`);
+  if (Object.hasOwn(RESOLUTIONS, resolution)) want.push(RESOLUTIONS[resolution]);
+  if (want.length) {
+    const ids = new Set(db.prepare(`SELECT DISTINCT f.title_id id FROM files f WHERE ${want.join(' AND ')} AND ${fileSql(scope)}`).all().map((r) => r.id));
+    list = list.filter((t) => ids.has(t.id));
+  }
+  if (query.unwatched === '1' || query.unwatched === 'true') { const ids = unwatchedTitles(user.id, scope, list); list = list.filter((t) => ids.has(t.id)); }
+
+  if (String(q || '').trim()) list = searchTitles(q, list, indexGenres);
+  else {
+    list.sort((Object.hasOwn(SORTS, sort) ? SORTS[sort] : SORTS.title)());
+    if (query.reverse === '1' || query.reverse === 'true') list.reverse();
+  }
+  const limit = number(query.limit) === null ? 500 : Math.max(1, Math.min(500, Math.trunc(Number(query.limit)))), offset = Math.max(0, Math.trunc(number(query.offset) || 0));
+  return { items: cards(list.slice(offset, offset + limit)), total: list.length, offset, limit };
+}
+
+/** What there is to choose from in the filters, for what this user can see. */
+export function browseFilters(user, kind = null) {
+  const scope = scopeFor(user), vis = visibleTitles(scope);
+  const list = titleIndex().list.filter((t) => seen(vis, t.id) && (!KINDS.includes(kind) || t.kind === kind)), ids = new Set(list.map((t) => t.id));
+  const genres = new Map(), years = new Set();
+  for (const t of list) { if (t.year) years.add(t.year); for (const g of indexGenres(t)) genres.set(g, (genres.get(g) || 0) + 1); }
+  const has = (where) => db.prepare(`SELECT DISTINCT f.title_id id FROM files f WHERE ${where} AND ${fileSql(scope)}`).all().some((r) => ids.has(r.id));
+  return {
+    total: list.length, genres: [...genres].map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name)),
+    years: [...years].sort((a, b) => b - a),
+    resolutions: Object.keys(RESOLUTIONS).filter((r) => has(RESOLUTIONS[r])),
+    libraries: db.prepare("SELECT id, name FROM libraries WHERE type != 'music' ORDER BY name COLLATE NOCASE").all().filter((l) => has(`f.peer_id IS NULL AND f.library_id = ${l.id}`)),
+    sorts: Object.keys(SORTS),
+  };
 }
 
 function collectionCard(c, vis = null) {
@@ -297,26 +415,30 @@ export function themeFor(date = new Date()) {
   return 'herfst';
 }
 
+/** How well every film fits a theme, for everyone; who watched what is added per user. */
+const themeScores = derived((ix, id) => {
+  const theme = THEMES[id], ids = new Set(theme.ids), genres = new Set(theme.genres.map(genreName));
+  return db.prepare("SELECT id, title, overview, imdb_id FROM titles WHERE kind = 'movie' ORDER BY id").all().map((t) => {
+    let s = 0;
+    if (t.imdb_id && ids.has(t.imdb_id)) s += 10;
+    if (theme.words.test(t.title)) s += 5; else if (theme.words.test(t.overview)) s += 3;
+    for (const g of indexGenres(ix.byId.get(t.id))) if (genres.has(g)) s += 1;
+    return { id: t.id, s };
+  });
+});
+
 export function watchNight(who, { exclude = [], themeId = null } = {}) {
   const user = asUser(who), userId = user.id, vis = visibleTitles(scopeFor(user));
   const id = THEMES[themeId] ? themeId : themeFor();
   const theme = THEMES[id];
-  const ids = new Set(theme.ids), genres = new Set(theme.genres.map(genreName));
   const watched = new Set(db.prepare('SELECT title_id FROM progress WHERE user_id = ? AND watched = 1 AND episode_id = 0').all(userId).map((r) => r.title_id));
-  const away = unavailableTitles();
-  const scored = db.prepare("SELECT * FROM titles WHERE kind = 'movie'").all().filter((t) => seen(vis, t.id) && !away.has(t.id)).map((t) => {
-    let s = 0;
-    if (t.imdb_id && ids.has(t.imdb_id)) s += 10;
-    if (theme.words.test(t.title)) s += 5; else if (theme.words.test(t.overview)) s += 3;
-    for (const g of genresOf(t)) if (genres.has(g)) s += 1;
-    if (watched.has(t.id)) s -= 1;
-    return { t, s };
-  }).sort((a, b) => b.s - a.s);
+  const ix = titleIndex();
+  const scored = themeScores(id).filter((x) => seen(vis, x.id) && !ix.byId.get(x.id).away).map((x) => ({ id: x.id, s: x.s - (watched.has(x.id) ? 1 : 0) })).sort((a, b) => b.s - a.s);
   // The pool is everything that clearly fits; topped up so there is always something to roll.
   let pool = scored.filter((x) => x.s >= 3);
   if (pool.length < 9) pool = scored.slice(0, Math.max(9, pool.length));
   const skip = new Set(exclude.map(Number));
-  let candidates = pool.filter((x) => !skip.has(x.t.id));
+  let candidates = pool.filter((x) => !skip.has(x.id));
   if (candidates.length < 3) candidates = pool;
   // Weighted draw: better fits come up more often, but anything in the pool can.
   const picks = [];
@@ -327,11 +449,12 @@ export function watchNight(who, { exclude = [], themeId = null } = {}) {
     for (; i < bag.length - 1; i++) { r -= bag[i].s + 2; if (r <= 0) break; }
     picks.push(bag.splice(i, 1)[0]);
   }
+  const reel = shuffle(pool).slice(0, 14), rows = titleRows([...picks, ...reel].map((x) => x.id));
   return {
     theme: { id, name: theme.name, tagline: theme.tagline, particle: theme.particle, colors: theme.colors },
-    picks: picks.map((x) => ({ ...card(x.t), fit: x.s >= 10 ? 'klassieker' : x.s >= 3 ? 'past bij het seizoen' : 'verrassing' })),
+    picks: picks.map((x) => ({ ...card(rows.get(x.id)), fit: x.s >= 10 ? 'klassieker' : x.s >= 3 ? 'past bij het seizoen' : 'verrassing' })),
     // Posters the client spins through during the roll animation.
-    reel: shuffle(pool).slice(0, 14).map((x) => imgUrl('t', x.t.id, 'poster', x.t.poster)).filter(Boolean),
+    reel: reel.map((x) => imgUrl('t', x.id, 'poster', rows.get(x.id).poster)).filter(Boolean),
     poolSize: pool.length,
   };
 }
@@ -340,31 +463,10 @@ export function watchNight(who, { exclude = [], themeId = null } = {}) {
 export default async function routes(app) {
   app.get('/api/home', { preHandler: requireUser }, async (req) => home(req.user, ['movie', 'show'].includes(req.query.kind) ? req.query.kind : null));
 
-  app.get('/api/titles/:id', { preHandler: requireUser }, async (req) => titleDetail(Number(req.params.id), req.user));
+  app.get('/api/titles/:id', { preHandler: requireUser }, async (req) => titleDetail(Number(req.params.id), req.user, { season: req.query.season ?? null }));
 
-  app.get('/api/browse', { preHandler: requireUser }, async (req) => {
-    const { kind, genre, q, sort = 'title' } = req.query;
-    let rows = db.prepare(`SELECT t.*, (SELECT MAX(added_at) FROM files WHERE title_id = t.id) file_added FROM titles t ${['movie', 'show'].includes(kind) ? 'WHERE kind = ?' : ''}`)
-      .all(...(['movie', 'show'].includes(kind) ? [kind] : []));
-    const vis = visibleTitles(scopeFor(req.user));
-    rows = rows.filter((t) => seen(vis, t.id));
-    if (genre) rows = rows.filter((t) => genresOf(t).includes(genre));
-    if (q) {
-      const needle = String(q).toLowerCase().trim();
-      rows = rows.map((t) => {
-        const title = t.title.toLowerCase();
-        let s = title === needle ? 100 : title.startsWith(needle) ? 60 : title.includes(needle) ? 40 : 0;
-        if (!s && json(t.cast_json, []).some((c) => c.name.toLowerCase().includes(needle))) s = 20;
-        if (!s && json(t.directors, []).some((c) => c.toLowerCase().includes(needle))) s = 15;
-        if (!s && genresOf(t).some((g) => g.toLowerCase() === needle)) s = 10;
-        return { t, s };
-      }).filter((x) => x.s).sort((a, b) => b.s - a.s || (b.t.rating || 0) - (a.t.rating || 0)).map((x) => x.t);
-    } else if (sort === 'recent') rows.sort((a, b) => (b.file_added || 0) - (a.file_added || 0));
-    else if (sort === 'rating') rows.sort((a, b) => (b.rating || 0) - (a.rating || 0));
-    else if (sort === 'year') rows.sort((a, b) => (b.year || 0) - (a.year || 0));
-    else rows.sort((a, b) => a.title.localeCompare(b.title));
-    return { items: rows.slice(0, 500).map(card), total: rows.length };
-  });
+  app.get('/api/browse', { preHandler: requireUser }, async (req) => browse(req.user, req.query));
+  app.get('/api/browse/filters', { preHandler: requireUser }, async (req) => browseFilters(req.user, req.query.kind));
 
   app.get('/api/collections', { preHandler: requireUser }, async (req) => {
     const vis = visibleTitles(scopeFor(req.user));

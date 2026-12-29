@@ -695,6 +695,69 @@ export const MIGRATIONS = [
       d.prepare("UPDATE episodes SET added_at = CAST(strftime('%s', 'now') AS INTEGER)").run();
     },
   },
+  // 12 — speed and live tv: indexes, full-text search, programme guide, channels that are gone for now.
+  (d) => {
+    d.exec(`
+      -- Without these every delete of a title, file or track walks the whole child table.
+      CREATE INDEX IF NOT EXISTS progress_title ON progress(title_id);
+      CREATE INDEX IF NOT EXISTS mylist_title ON mylist(title_id);
+      CREATE INDEX IF NOT EXISTS collection_items_title ON collection_items(title_id);
+      CREATE INDEX IF NOT EXISTS watch_log_title ON watch_log(title_id);
+      CREATE INDEX IF NOT EXISTS list_items_title ON list_items(title_id);
+      CREATE INDEX IF NOT EXISTS series_prefs_title ON series_prefs(title_id);
+      CREATE INDEX IF NOT EXISTS sub_offsets_file ON sub_offsets(file_id);
+      CREATE INDEX IF NOT EXISTS music_likes_track ON music_likes(track_id);
+      CREATE INDEX IF NOT EXISTS playlist_items_track ON playlist_items(track_id);
+      CREATE INDEX IF NOT EXISTS extras_library ON extras(library_id);
+      CREATE INDEX IF NOT EXISTS files_library ON files(library_id);
+      CREATE INDEX IF NOT EXISTS scan_issues_library ON scan_issues(library_id);
+      CREATE INDEX IF NOT EXISTS iptv_favs_channel ON iptv_favs(channel_id);
+      CREATE INDEX IF NOT EXISTS record_rules_channel ON record_rules(channel_id);
+      CREATE INDEX IF NOT EXISTS recordings_channel ON recordings(channel_id, start_at);
+      -- Everything the overviews ask about files, without reading the (large) rows themselves.
+      CREATE INDEX IF NOT EXISTS files_overview ON files(title_id, added_at, peer_id, library_id, episode_id, height, width, missing_since);
+
+      -- All tracks by name, a page at a time.
+      CREATE INDEX IF NOT EXISTS tracks_title ON tracks(title COLLATE NOCASE);
+
+      -- Search. Trigrams find any part of a word, whatever accents it carries; the row id is the title's id.
+      CREATE VIRTUAL TABLE IF NOT EXISTS titles_fts USING fts5(title, people, tokenize = 'trigram remove_diacritics 1');
+    `);
+    // One name per line, an empty line between cast and directors. A broken or odd list must never stop a title from being saved.
+    const names = (row, col) => `(SELECT group_concat(CASE j.type WHEN 'object' THEN json_extract(j.value, '$.name') WHEN 'text' THEN j.value END, char(10))
+      FROM json_each(CASE WHEN json_valid(${row}.${col}) THEN ${row}.${col} ELSE '[]' END) j)`;
+    const people = (row) => `COALESCE(${names(row, 'cast_json')}, '') || char(10, 10) || COALESCE(${names(row, 'directors')}, '')`;
+    d.exec(`
+      CREATE TRIGGER IF NOT EXISTS titles_fts_insert AFTER INSERT ON titles BEGIN
+        INSERT OR REPLACE INTO titles_fts (rowid, title, people) VALUES (new.id, new.title, ${people('new')});
+      END;
+      CREATE TRIGGER IF NOT EXISTS titles_fts_update AFTER UPDATE OF title, cast_json, directors ON titles
+      WHEN new.title IS NOT old.title OR new.cast_json IS NOT old.cast_json OR new.directors IS NOT old.directors BEGIN
+        INSERT OR REPLACE INTO titles_fts (rowid, title, people) VALUES (new.id, new.title, ${people('new')});
+      END;
+      CREATE TRIGGER IF NOT EXISTS titles_fts_delete AFTER DELETE ON titles BEGIN
+        DELETE FROM titles_fts WHERE rowid = old.id;
+      END;
+      INSERT INTO titles_fts (rowid, title, people) SELECT t.id, t.title, ${people('t')} FROM titles t;
+    `);
+    addColumn(d, 'iptv_channels', 'tvg_id', "TEXT NOT NULL DEFAULT ''");       // the channel's name in the programme guide
+    addColumn(d, 'iptv_channels', 'gone_at', 'INTEGER');                        // no longer in the list, kept for a favourite or recording
+    addColumn(d, 'iptv_sources', 'epg_url', "TEXT NOT NULL DEFAULT ''");        // XMLTV guide set by the admin; '' = the one the playlist names
+    addColumn(d, 'iptv_sources', 'epg_found', "TEXT NOT NULL DEFAULT ''");      // the one the playlist names
+    addColumn(d, 'iptv_sources', 'epg_error', 'TEXT');
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS epg (
+        source_id INTEGER NOT NULL REFERENCES iptv_sources(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL,                 -- tvg_id, lower case
+        start_at INTEGER NOT NULL,
+        end_at INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        run INTEGER NOT NULL,                  -- which download it came from; older ones are cleared away
+        PRIMARY KEY (source_id, channel, start_at)
+      ) WITHOUT ROWID;
+    `);
+  },
 ];
 
 export function migrate(database = db, steps = MIGRATIONS) {

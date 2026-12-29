@@ -10,6 +10,8 @@ import { db, now, sha256, settings, randomToken, HttpError } from './db.js';
 import { requireUser, requireAdmin, sessionUser, onAccessChange } from './auth.js';
 import { addConversions } from './activity.js';
 import { config, dataPath } from './config.js';
+import { fetchGuide, epgKey, zonedTime } from './xmltv.js';
+import { guarded } from './guard.js';
 
 if (!settings.get('iptv_secret')) settings.set('iptv_secret', randomToken(24));
 // A channel address carries the session it was made for, signed. It survives a restart, and stops
@@ -35,20 +37,43 @@ async function getText(url, timeout = 60000) {
   return r.text();
 }
 
+const shorten = (s) => String(s).toLowerCase().replace(/\s+/g, ' ').trim();
+
+/**
+ * Channels of a playlist. `ext_id` is what a channel is recognised by the next time: its tvg-id, or
+ * without one its address. Playlists often give HD, FHD and backup versions the same tvg-id; those
+ * get their name added, so they stay separate channels.
+ */
 export function parseM3u(text) {
   const out = [];
-  let cur = null;
-  for (const raw of text.split(/\r?\n/)) {
+  let cur = null, group = '';
+  for (const raw of String(text).replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const line = raw.trim();
-    if (line.startsWith('#EXTINF')) {
-      const attr = (k) => { const m = line.match(new RegExp(`${k}="([^"]*)"`, 'i')); return m ? m[1] : ''; };
-      cur = { name: line.slice(line.lastIndexOf(',') + 1).trim() || attr('tvg-name'), logo: attr('tvg-logo') || null, category: attr('group-title') || 'Overig', ext_id: attr('tvg-id') };
-    } else if (line && !line.startsWith('#') && cur) {
-      out.push({ ...cur, url: line, ext_id: cur.ext_id || sha256(line).slice(0, 16) });
+    if (/^#EXTINF/i.test(line)) {
+      const attr = (k) => { const m = line.match(new RegExp(`${k}="([^"]*)"`, 'i')); return m ? m[1].trim() : ''; };
+      // The name follows the first comma outside the quoted attributes; it may hold commas itself.
+      const bare = line.replace(/"[^"]*"/g, (q) => '_'.repeat(q.length)), comma = bare.indexOf(',');
+      cur = { name: (comma < 0 ? '' : line.slice(comma + 1).trim()) || attr('tvg-name') || 'Zonder naam', logo: attr('tvg-logo') || null, category: attr('group-title'), tvg_id: attr('tvg-id') };
+      group = '';
+    } else if (/^#EXTGRP:/i.test(line)) group = line.slice(8).trim();
+    else if (line && !line.startsWith('#') && cur) {
+      out.push({ ...cur, category: cur.category || group || 'Overig', url: line, ext_id: cur.tvg_id || sha256(line).slice(0, 16) });
       cur = null;
     }
   }
-  return out;
+  const uses = new Map(), taken = new Set();
+  for (const c of out) uses.set(c.ext_id, (uses.get(c.ext_id) || 0) + 1);
+  return out.filter((c) => {
+    if (c.tvg_id && uses.get(c.tvg_id) > 1) c.ext_id = `${c.tvg_id}|${shorten(c.name)}`;
+    if (taken.has(c.ext_id) && c.tvg_id) c.ext_id = `${c.ext_id}|${sha256(c.url).slice(0, 8)}`;
+    if (taken.has(c.ext_id)) return false;   // the very same channel twice
+    taken.add(c.ext_id); return true;
+  });
+}
+/** The programme guide(s) a playlist names in its first line. */
+export function playlistGuides(text) {
+  const head = String(text).replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0], m = head.match(/(?:x-tvg-url|url-tvg)="([^"]+)"/i);
+  return m && head.startsWith('#EXTM3U') ? m[1].split(',').map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u)).slice(0, 3).join(',') : '';
 }
 
 // ---------------------------------------------------------------------------
@@ -109,51 +134,129 @@ const xtreamBase = (s) => s.url.replace(/\/+$/, '');
 const xtreamApi = (s, params) => `${xtreamBase(s)}/player_api.php?${new URLSearchParams({ username: s.username, password: s.password, ...params })}`;
 
 async function fetchChannels(src) {
-  if (src.kind === 'm3u') return parseM3u(await getText(src.url));
+  if (src.kind === 'm3u') { const text = await getText(src.url); return { channels: parseM3u(text), guides: playlistGuides(text) }; }
   const [cats, streams] = await Promise.all([
     getText(xtreamApi(src, { action: 'get_live_categories' })).then(JSON.parse),
     getText(xtreamApi(src, { action: 'get_live_streams' })).then(JSON.parse),
   ]);
   if (!Array.isArray(streams)) throw new Error('Provider gaf geen zenderlijst (controleer de inloggegevens).');
   const catName = new Map((Array.isArray(cats) ? cats : []).map((c) => [String(c.category_id), c.category_name]));
-  return streams.map((s) => ({
-    ext_id: String(s.stream_id), name: s.name || `Zender ${s.stream_id}`, logo: s.stream_icon || null,
+  const ids = new Set();
+  return { guides: '', channels: streams.filter((s) => s && s.stream_id != null && !ids.has(String(s.stream_id)) && ids.add(String(s.stream_id))).map((s) => ({
+    ext_id: String(s.stream_id), tvg_id: String(s.epg_channel_id || ''), name: s.name || `Zender ${s.stream_id}`, logo: s.stream_icon || null,
     category: catName.get(String(s.category_id)) || 'Overig',
     url: `${xtreamBase(src)}/live/${encodeURIComponent(src.username)}/${encodeURIComponent(src.password)}/${s.stream_id}.ts`,
-  }));
+  })) };
 }
 
-/** The coming programmes of a channel from the provider's guide (Xtream only); [] when there is none. */
+const zones = new Map();   // source id → the provider's time zone
+async function providerZone(src) {
+  if (!zones.has(src.source_id)) {
+    let zone = 'UTC'; try { zone = JSON.parse(await getText(xtreamApi(src, {}), 10000)).server_info?.timezone || 'UTC'; } catch { /* keep UTC */ }
+    zones.set(src.source_id, zone);
+  }
+  return zones.get(src.source_id);
+}
+
+/** The coming programmes of a channel, times in seconds since 1970; [] when there is no guide for it. */
 export async function guide(channelId, limit = 3) {
   const c = db.prepare('SELECT c.*, s.kind, s.url surl, s.username, s.password FROM iptv_channels c JOIN iptv_sources s ON s.id = c.source_id WHERE c.id = ?').get(channelId);
-  if (!c || c.kind !== 'xtream') return [];
+  if (!c) return [];
+  const count = Math.max(1, Math.min(60, limit));
+  if (c.kind !== 'xtream') return db.prepare('SELECT title, description, start_at start, end_at end FROM epg WHERE source_id = ? AND channel = ? AND end_at > ? ORDER BY start_at LIMIT ?').all(c.source_id, epgKey(c), now(), count);
   try {
-    const data = JSON.parse(await getText(xtreamApi({ url: c.surl, username: c.username, password: c.password }, { action: 'get_short_epg', stream_id: c.ext_id, limit: String(Math.max(1, Math.min(60, limit))) }), 10000));
+    const src = { source_id: c.source_id, url: c.surl, username: c.username, password: c.password };
+    const data = JSON.parse(await getText(xtreamApi(src, { action: 'get_short_epg', stream_id: c.ext_id, limit: String(count) }), 10000));
     const b64 = (s) => { try { return Buffer.from(String(s || ''), 'base64').toString('utf8'); } catch { return ''; } };
-    return (data.epg_listings || []).map((p) => ({ title: b64(p.title), description: b64(p.description), start: Number(p.start_timestamp) || 0, end: Number(p.stop_timestamp) || 0 })).filter((p) => p.start > 0 && p.end > p.start);
+    const list = data.epg_listings || [];
+    // The timestamps are what counts. A provider that leaves them out only gives its own local time.
+    const zone = list.some((p) => !(Number(p.start_timestamp) > 0 && Number(p.stop_timestamp) > 0)) ? await providerZone(src) : 'UTC';
+    return list.map((p) => ({ title: b64(p.title), description: b64(p.description), start: Number(p.start_timestamp) || zonedTime(p.start, zone), end: Number(p.stop_timestamp) || zonedTime(p.end || p.stop, zone) })).filter((p) => p.start > 0 && p.end > p.start);
   } catch { return []; }
 }
 
-export async function syncSource(src) {
+/**
+ * Puts a freshly fetched list in the place of the old one. Channels keep their row, and with it the
+ * favourites and recordings that point at it, also when the provider changed their number, address
+ * or name (one of the three is enough). A favourite that is missing from the list is only hidden.
+ */
+export const applyChannels = db.transaction((src, channels) => {
+  const rows = db.prepare('SELECT * FROM iptv_channels WHERE source_id = ? ORDER BY ord, id').all(src.id);
+  const free = new Set(rows), match = new Map();
+  const pair = (key, { unique = false } = {}) => {
+    const have = new Map(), want = new Map();
+    const put = (m, k, v) => { if (k) m.set(k, [...(m.get(k) || []), v]); };
+    for (const r of free) put(have, key(r), r);
+    for (const c of channels) if (!match.has(c)) put(want, key(c), c);
+    for (const [k, cs] of want) {
+      const rs = have.get(k) || [];
+      // Several with the same name can only be told apart by their order, and only when none came or went.
+      if (unique && rs.length !== cs.length) continue;
+      cs.slice(0, rs.length).forEach((c, i) => { match.set(c, rs[i]); free.delete(rs[i]); });
+    }
+  };
+  pair((c) => `${c.ext_id}\n${c.url}`);
+  pair((c) => c.url);
+  pair((c) => c.ext_id);
+  pair((c) => `${shorten(c.name)}\n${shorten(c.category)}`, { unique: true });
+  pair((c) => shorten(c.name), { unique: true });
+
+  const inUse = db.prepare(`SELECT EXISTS (SELECT 1 FROM iptv_favs WHERE channel_id = @id) OR EXISTS (SELECT 1 FROM record_rules WHERE channel_id = @id)
+    OR EXISTS (SELECT 1 FROM recordings WHERE channel_id = @id AND status IN ('scheduled','recording')) used`);
+  const drop = db.prepare('DELETE FROM iptv_channels WHERE id = ?'), hide = db.prepare('UPDATE iptv_channels SET gone_at = COALESCE(gone_at, ?), ext_id = ? WHERE id = ?');
+  for (const r of free) {
+    if ((!r.gone_at || r.gone_at > now() - 180 * 86400) && inUse.get({ id: r.id }).used) hide.run(now(), `weg:${r.id}`, r.id);
+    else drop.run(r.id);
+  }
+  // Two channels may have swapped ids, so changed ones step aside first.
+  const aside = db.prepare('UPDATE iptv_channels SET ext_id = ? WHERE id = ?');
+  for (const [c, r] of match) if (r.ext_id !== c.ext_id) aside.run(`wissel:${r.id}`, r.id);
+  const upd = db.prepare('UPDATE iptv_channels SET ext_id = ?, tvg_id = ?, name = ?, logo = ?, category = ?, url = ?, ord = ?, gone_at = NULL WHERE id = ?');
+  const add = db.prepare('INSERT INTO iptv_channels (ext_id, tvg_id, name, logo, category, url, ord, source_id) VALUES (?,?,?,?,?,?,?,?)');
+  channels.forEach((c, i) => {
+    const r = match.get(c), values = [c.ext_id, c.tvg_id || '', c.name, c.logo, c.category, c.url, i];
+    if (!r) add.run(...values, src.id);
+    else if (r.gone_at || r.ord !== i || ['ext_id', 'name', 'logo', 'category', 'url'].some((k) => r[k] !== c[k]) || r.tvg_id !== (c.tvg_id || '')) upd.run(...values, r.id);
+  });
+});
+
+/** `force`: accept the list even when it is suspiciously short. */
+export async function syncSource(src, { force = false } = {}) {
   try {
-    const channels = await fetchChannels(src);
-    db.transaction(() => {
-      const keep = new Set();
-      const up = db.prepare(`INSERT INTO iptv_channels (source_id, ext_id, name, logo, category, url, ord) VALUES (?,?,?,?,?,?,?)
-        ON CONFLICT(source_id, ext_id) DO UPDATE SET name = excluded.name, logo = excluded.logo, category = excluded.category, url = excluded.url, ord = excluded.ord`);
-      channels.forEach((c, i) => { up.run(src.id, c.ext_id, c.name, c.logo, c.category, c.url, i); keep.add(c.ext_id); });
-      for (const row of db.prepare('SELECT id, ext_id FROM iptv_channels WHERE source_id = ?').all(src.id)) if (!keep.has(row.ext_id)) db.prepare('DELETE FROM iptv_channels WHERE id = ?').run(row.id);
-      db.prepare('UPDATE iptv_sources SET last_sync = ?, last_error = NULL WHERE id = ?').run(now(), src.id);
-    })();
+    const { channels, guides } = await fetchChannels(src);
+    // A provider in trouble answers with an error page or an empty list, and calls it a success.
+    if (!channels.length) throw new Error(src.kind === 'm3u' ? 'Op dit adres staat geen zenderlijst.' : 'De provider gaf een lege zenderlijst.');
+    const had = db.prepare('SELECT COUNT(*) c FROM iptv_channels WHERE source_id = ? AND gone_at IS NULL').get(src.id).c;
+    if (!force && had >= 20 && channels.length < had / 2) throw new HttpError(409, `De nieuwe lijst heeft maar ${channels.length} van de ${had} zenders. Er is niets gewijzigd.`);
+    applyChannels(src, channels);
+    db.prepare('UPDATE iptv_sources SET last_sync = ?, last_error = NULL, epg_found = ? WHERE id = ?').run(now(), guides, src.id);
     return channels.length;
   } catch (e) {
     db.prepare('UPDATE iptv_sources SET last_error = ? WHERE id = ?').run(String(e.message || e).slice(0, 200), src.id);
+    if (e instanceof HttpError) throw e;
     throw new HttpError(502, `Zenders ophalen mislukt: ${e.message || e}`);
   }
 }
 
-export async function syncAllSources() {
-  for (const s of db.prepare('SELECT * FROM iptv_sources').all()) { try { await syncSource(s); } catch (e) { console.warn('[iptv]', s.name, e.message); } }
+/** Fetches the XMLTV guide of a playlist source, when it has one. Returns the number of programmes. */
+export async function syncGuide(sourceId) {
+  const src = db.prepare('SELECT * FROM iptv_sources WHERE id = ?').get(sourceId);
+  const urls = src && src.kind === 'm3u' ? (src.epg_url || src.epg_found).split(',').filter(Boolean) : [];
+  if (!urls.length) return 0;
+  // Set by the admin, or on the machine the playlist itself came from (a tv server at home).
+  const host = (u) => { try { return new URL(u).hostname; } catch { return ''; } }, trusted = (u) => !!src.epg_url || (host(u) !== '' && host(u) === host(src.url));
+  let error = null, n = 0;
+  try { n = await fetchGuide(src.id, urls, trusted); if (!n) error = 'In de programmagids staat niets voor deze zenders.'; } catch (e) { error = `Programmagids ophalen mislukt: ${e.message}`; }
+  db.prepare('UPDATE iptv_sources SET epg_error = ? WHERE id = ?').run(error && error.slice(0, 200), src.id);
+  return n;
+}
+const guideLater = guarded('gids', (id) => syncGuide(id));
+
+/** Called on a timer: refreshes the sources whose list is older than `hours`. */
+export async function syncAllSources({ hours = 0 } = {}) {
+  for (const s of db.prepare('SELECT * FROM iptv_sources WHERE COALESCE(last_sync, 0) <= ?').all(now() - hours * 3600)) {
+    try { await syncSource(s); await syncGuide(s.id); } catch (e) { console.warn('[iptv]', s.name, e.message); }
+  }
 }
 
 /** What the provider calls it, as long as that is a media type. */
@@ -187,11 +290,14 @@ function stopLive(id) {
   fs.rm(s.dir, { recursive: true, force: true }, () => {});
 }
 
+/** ffmpeg's options for reading a channel. Those about http make it refuse any other kind of address (udp, rtsp).
+ * A connection that stays open without sending anything counts as broken after twenty seconds. */
+export const inputArgs = (url, retry = 5) => [...(/^https?:/i.test(url) ? ['-user_agent', 'VLC/3.0.20 LibVLC/3.0.20', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', String(retry), '-rw_timeout', '20000000'] : []), '-i', url];
+
 function startLive(channel) {
   const dir = dataPath('transcode', `live-${channel.id}-${randomToken(4)}`);
   fs.mkdirSync(dir, { recursive: true });
-  const args = ['-hide_banner', '-loglevel', 'error', '-user_agent', 'VLC/3.0.20 LibVLC/3.0.20',
-    '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', channel.url,
+  const args = ['-hide_banner', '-loglevel', 'error', ...inputArgs(channel.url),
     '-map', '0:v:0?', '-map', '0:a:0?', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k', '-ac', '2',
     '-f', 'hls', '-hls_time', '2', '-hls_list_size', '8', '-hls_flags', 'delete_segments+omit_endlist',
     '-hls_segment_filename', path.join(dir, '%05d.ts'), path.join(dir, 'index.m3u8')];
@@ -252,20 +358,21 @@ export default async function routes(app) {
 
   app.get('/api/iptv', { preHandler: requireUser }, async (req) => {
     if (isKid(req.user)) return { enabled: false, categories: [], groups: [], favorites: 0, channels: [] };
-    const favs = new Set(db.prepare('SELECT channel_id FROM iptv_favs WHERE user_id = ?').all(req.user.id).map((r) => r.channel_id));
+    const favs = new Set(db.prepare('SELECT f.channel_id FROM iptv_favs f JOIN iptv_channels c ON c.id = f.channel_id WHERE f.user_id = ? AND c.gone_at IS NULL').all(req.user.id).map((r) => r.channel_id));
     const proxy = new Map(db.prepare('SELECT id, proxy FROM iptv_sources').all().map((s) => [s.id, !!s.proxy]));
-    const cats = db.prepare('SELECT category, COUNT(*) n FROM iptv_channels GROUP BY category ORDER BY MIN(ord)').all();
+    const cats = db.prepare('SELECT category, COUNT(*) n FROM iptv_channels WHERE gone_at IS NULL GROUP BY category ORDER BY MIN(ord)').all();
     const { category, q, fav } = req.query;
     let rows;
-    if (fav) rows = db.prepare('SELECT c.* FROM iptv_channels c JOIN iptv_favs f ON f.channel_id = c.id WHERE f.user_id = ? ORDER BY c.name').all(req.user.id);
-    else if (q) rows = db.prepare("SELECT * FROM iptv_channels WHERE name LIKE ? ESCAPE '\\' ORDER BY ord LIMIT 300").all(`%${String(q).replace(/[\\%_]/g, '\\$&')}%`);
-    else if (category) rows = db.prepare('SELECT * FROM iptv_channels WHERE category = ? ORDER BY ord LIMIT 2000').all(category);
+    if (fav) rows = db.prepare('SELECT c.* FROM iptv_channels c JOIN iptv_favs f ON f.channel_id = c.id WHERE f.user_id = ? AND c.gone_at IS NULL ORDER BY c.name').all(req.user.id);
+    else if (q) rows = db.prepare("SELECT * FROM iptv_channels WHERE name LIKE ? ESCAPE '\\' AND gone_at IS NULL ORDER BY ord LIMIT 300").all(`%${String(q).replace(/[\\%_]/g, '\\$&')}%`);
+    else if (category) rows = db.prepare('SELECT * FROM iptv_channels WHERE category = ? AND gone_at IS NULL ORDER BY ord LIMIT 2000').all(category);
     else rows = [];
     const categories = cats.map((c) => ({ name: c.category, count: c.n }));
     return { enabled: cats.length > 0, categories, groups: groupCategories(categories), favorites: favs.size, channels: rows.map((c) => channelOut(c, favs, proxy, req.user)) };
   });
 
   app.put('/api/iptv/fav/:id', { preHandler: noKids }, async (req) => {
+    if (!db.prepare('SELECT 1 FROM iptv_channels WHERE id = ?').get(req.params.id)) throw new HttpError(404, 'Zender niet gevonden.');
     db.prepare('INSERT OR IGNORE INTO iptv_favs (user_id, channel_id) VALUES (?,?)').run(req.user.id, req.params.id);
     return { favorite: true };
   });
@@ -298,8 +405,8 @@ export default async function routes(app) {
 
   // ---- admin --------------------------------------------------------------
   app.get('/api/admin/iptv', { preHandler: requireAdmin }, async () => ({
-    sources: db.prepare('SELECT id, name, kind, url, username, proxy, last_sync, last_error FROM iptv_sources ORDER BY id').all()
-      .map((s) => ({ ...s, proxy: !!s.proxy, channels: db.prepare('SELECT COUNT(*) c FROM iptv_channels WHERE source_id = ?').get(s.id).c })),
+    sources: db.prepare('SELECT id, name, kind, url, username, proxy, last_sync, last_error, epg_url, epg_found, epg_error FROM iptv_sources ORDER BY id').all()
+      .map((s) => ({ ...s, proxy: !!s.proxy, channels: db.prepare('SELECT COUNT(*) c FROM iptv_channels WHERE source_id = ? AND gone_at IS NULL').get(s.id).c, programs: db.prepare('SELECT COUNT(*) c FROM epg WHERE source_id = ? AND end_at > ?').get(s.id, now()).c })),
   }));
   app.post('/api/admin/iptv', { preHandler: requireAdmin }, async (req) => {
     const { name, kind, url, username = '', password = '', proxy = false } = req.body || {};
@@ -309,17 +416,27 @@ export default async function routes(app) {
     const ins = db.prepare('INSERT INTO iptv_sources (name, kind, url, username, password, proxy) VALUES (?,?,?,?,?,?)')
       .run(String(name || '').trim() || (kind === 'xtream' ? 'IPTV' : 'Playlist'), kind, String(url).trim(), username, password, proxy ? 1 : 0);
     const src = db.prepare('SELECT * FROM iptv_sources WHERE id = ?').get(ins.lastInsertRowid);
-    try { return { id: src.id, channels: await syncSource(src) }; }
+    try { const channels = await syncSource(src); guideLater(src.id); return { id: src.id, channels }; }
     catch (e) { db.prepare('DELETE FROM iptv_sources WHERE id = ?').run(src.id); throw e; }
   });
   app.put('/api/admin/iptv/:id', { preHandler: requireAdmin }, async (req) => {
-    db.prepare('UPDATE iptv_sources SET proxy = ? WHERE id = ?').run(req.body?.proxy ? 1 : 0, req.params.id);
+    const b = req.body || {}, src = db.prepare('SELECT * FROM iptv_sources WHERE id = ?').get(req.params.id);
+    if (!src) throw new HttpError(404, 'Bron niet gevonden.');
+    if (b.proxy !== undefined) db.prepare('UPDATE iptv_sources SET proxy = ? WHERE id = ?').run(b.proxy ? 1 : 0, src.id);
+    if (typeof b.epgUrl === 'string') {
+      const url = b.epgUrl.trim();
+      if (url && !/^https?:\/\/.+/i.test(url)) throw new HttpError(400, 'Vul een geldig adres in (http:// of https://).');
+      db.prepare('UPDATE iptv_sources SET epg_url = ?, epg_error = NULL WHERE id = ?').run(url.slice(0, 1000), src.id);
+      return { ok: true, programs: await syncGuide(src.id) };
+    }
     return { ok: true };
   });
   app.post('/api/admin/iptv/:id/sync', { preHandler: requireAdmin }, async (req) => {
     const src = db.prepare('SELECT * FROM iptv_sources WHERE id = ?').get(req.params.id);
     if (!src) throw new HttpError(404, 'Bron niet gevonden.');
-    return { channels: await syncSource(src) };
+    const channels = await syncSource(src, { force: req.body?.force === true });
+    guideLater(src.id);
+    return { channels };
   });
   app.delete('/api/admin/iptv/:id', { preHandler: requireAdmin }, async (req) => {
     db.prepare('DELETE FROM iptv_sources WHERE id = ?').run(req.params.id);

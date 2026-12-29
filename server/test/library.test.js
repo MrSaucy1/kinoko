@@ -9,7 +9,7 @@ import { makeApp, mkUser, call, tmp } from './helpers.js';
 
 const { db, settings, now, sha256 } = await import('../src/db.js');
 const { default: libraryRoutes, scanAll, scanState, onScanFinished } = await import('../src/library.js');
-const { default: catalogRoutes, titleDetail, home } = await import('../src/catalog.js');
+const { default: catalogRoutes, titleDetail, home, watchNight } = await import('../src/catalog.js');
 const { default: streamRoutes } = await import('../src/stream.js');
 const { default: federationRoutes } = await import('../src/federation.js');
 const { mergeTitles, findOrCreateTitle } = await import('../src/titles.js');
@@ -280,4 +280,24 @@ test('the waiting period is a setting', async () => {
   assert.equal((await call(app, admin, 'PUT', '/api/admin/library/settings', { missingDays: 0 })).json().missingDays, 0);
   assert.equal((await call(app, admin, 'PUT', '/api/admin/library/settings', { missingDays: -1 })).statusCode, 400);
   settings.set('missing_days', 30);
+});
+
+test('the quick index knows what is away, also when a season is asked for on its own', async () => {
+  const root = tmp('index-'), film = put(root, 'Alleen (2003).mkv'); put(root, 'Samen (2004).mkv'); mkLib('movies', root);
+  const series = tmp('reeks-'); put(series, 'Reeks/Reeks S01E01-E02.mkv'); const second = put(series, 'Reeks/Reeks S02E01.mkv'); put(series, 'Reeks/Reeks S02E02.mkv'); mkLib('shows', series);
+  await scan();
+  const recent = () => home(ann.id).rows.find((r) => r.id === 'recent').items.map((t) => t.title).sort();
+  const pool = () => watchNight(ann.id).picks.map((t) => t.title).sort();
+  assert.deepEqual([recent(), pool()], [['Alleen', 'Reeks', 'Samen'], ['Alleen', 'Samen']]);
+  // The index is already in memory here: only `missing_since` changes from now on.
+  const present = fs.readFileSync(film); fs.rmSync(film); const kept = fs.readFileSync(second); fs.rmSync(second); await scan();
+  assert.deepEqual([recent(), pool(), home(ann.id).unavailable, home(ann.id, 'show').unavailable], [['Reeks', 'Samen'], ['Samen'], 1, 0]);
+  const id = title('Reeks').id, shape = (d) => d.seasons.map((s) => [s.season, s.count, s.episodes.map((e) => [e.episode, e.versions.length])]);
+  // One file holds both episodes of season 1; S02E01 is away and is listed apart.
+  assert.deepEqual(shape(titleDetail(id, ann.id)), [[1, 2, [[1, 1], [2, 1]]], [2, 1, [[2, 1]]]]);
+  assert.deepEqual(shape(titleDetail(id, ann.id, { season: 1 })), [[1, 2, [[1, 1], [2, 1]]], [2, 1, []]]);
+  assert.deepEqual(titleDetail(id, ann.id, { season: 1 }).unavailableEpisodes.map((e) => [e.season, e.episode]), [[2, 1]]);
+  fs.writeFileSync(film, present); fs.writeFileSync(second, kept); await scan();
+  assert.deepEqual([recent(), home(ann.id).unavailable, titleDetail(id, ann.id).unavailableEpisodes], [['Alleen', 'Reeks', 'Samen'], 0, undefined]);
+  clear();
 });

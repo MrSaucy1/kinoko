@@ -66,7 +66,7 @@ test('srt becomes webvtt', () => {
 test('m3u playlists are parsed with group, logo and url', () => {
   const list = parseM3u('#EXTM3U\n#EXTINF:-1 tvg-id="npo1" tvg-logo="http://x/l.png" group-title="Nederland",NPO 1\nhttp://x/1.ts\n#EXTINF:-1,Zonder groep\nhttp://x/2.m3u8\n');
   assert.equal(list.length, 2);
-  assert.deepEqual({ ...list[0] }, { name: 'NPO 1', logo: 'http://x/l.png', category: 'Nederland', ext_id: 'npo1', url: 'http://x/1.ts' });
+  assert.deepEqual({ ...list[0] }, { name: 'NPO 1', logo: 'http://x/l.png', category: 'Nederland', tvg_id: 'npo1', ext_id: 'npo1', url: 'http://x/1.ts' });
   assert.equal(list[1].category, 'Overig');
 });
 

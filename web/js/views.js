@@ -265,7 +265,8 @@ export async function homeView(kind = null) {
   }
   const hr = hero(data.hero);
   const chips = h('div.chips', h(`a.chip${!kind ? '.on' : ''}`, { href: '/' }, 'Alles'), h(`a.chip${kind === 'movie' ? '.on' : ''}`, { href: '/films' }, 'Films'), h(`a.chip${kind === 'show' ? '.on' : ''}`, { href: '/series' }, 'Series'),
-    data.genres.map((g) => h('a.chip', { href: `/genre/${encodeURIComponent(g)}${kind ? `?kind=${kind}` : ''}` }, g)));
+    data.genres.map((g) => h('a.chip', { href: `/genre/${encodeURIComponent(g)}${kind ? `?kind=${kind}` : ''}` }, g)),
+    h('a.chip', { href: `/bladeren${kind ? `?kind=${kind}` : ''}` }, 'Alles bekijken'));
   const rows = h(`div.rows${hr ? '' : '.flat'}`, chips);
   data.rows.forEach((row, i) => {
     rows.append(shelf(row));
@@ -279,15 +280,76 @@ export async function homeView(kind = null) {
 // ---------------------------------------------------------------------------
 // Grids: search, genre, my list, collection
 // ---------------------------------------------------------------------------
-export async function gridView({ active, title, load, lead }) {
+/** `load(offset)` gives one page of cards; the next one is fetched when the end of the grid comes near. */
+export async function gridView({ active, title, load, lead, controls }) {
   const off = shell(active, h('div.page-head', h('h1', title)), h('div.grid', Array.from({ length: 12 }, () => h('div.tile', h('div.art.skel')))));
-  let data; try { data = await load(); } catch (e) { toast(e.message, 'bad'); return off; }
+  let data; try { data = await load(0); } catch (e) { toast(e.message, 'bad'); return off; }
   const main = document.querySelector('main');
   const items = data.items || [];
+  const grid = h('div.grid', items.map((c) => tile(c)));
   main.replaceChildren(
-    h('div.page-head', h('h1', data.title || title), lead && h('span.muted', lead(data))),
-    items.length ? h('div.grid', items.map((c) => tile(c))) : h('div.empty', h('h2', 'Niets gevonden'), h('p', 'Probeer een andere zoekterm of bekijk alles op de startpagina.')));
-  return off;
+    h('div.page-head', h('h1', data.title || title), lead && h('span.muted', lead(data))), controls,
+    items.length ? grid : h('div.empty', h('h2', 'Niets gevonden'), h('p', 'Probeer een andere zoekterm of bekijk alles op de startpagina.')));
+  const stop = items.length ? loadMore(grid, items, data.total, load) : null;
+  return () => { if (stop) stop(); off(); };
+}
+
+/** Keeps adding pages to `grid` while its end is in sight. Returns a function that stops it. */
+function loadMore(grid, first, total, load) {
+  const shown = new Set(first.map((c) => c.id));
+  let offset = first.length, busy = false;
+  if (!(total > offset)) return () => {};
+  const end = h('div', { style: { height: '1px' } });
+  grid.after(end);
+  const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) next(); }, { rootMargin: '900px' });
+  const stop = () => { seen.disconnect(); end.remove(); };
+  async function next() {
+    if (busy) return; busy = true;
+    try {
+      const d = await load(offset), items = d.items || [];
+      if (!end.isConnected) return;
+      offset += items.length;
+      // A title that was added meanwhile shifts the pages; nothing is shown twice.
+      grid.append(items.filter((c) => !shown.has(c.id)).map((c) => { shown.add(c.id); return tile(c); }));
+      if (!items.length || offset >= d.total) return stop();
+      // Observing again reports at once when the end is still in sight.
+      seen.unobserve(end); seen.observe(end);
+    } catch (e) {
+      toast(e.message, 'bad'); seen.disconnect();
+      end.replaceWith(h('button.btn', { onclick: (ev) => { ev.currentTarget.replaceWith(end); seen.observe(end); } }, 'Meer laden'));
+    } finally { busy = false; }
+  }
+  seen.observe(end);
+  return stop;
+}
+
+const PAGE = 60, BROWSE_KEYS = ['kind', 'genre', 'q', 'sort', 'reverse', 'year', 'yearFrom', 'yearTo', 'minRating', 'resolution', 'library', 'unwatched'];
+/** One page of /api/browse; `params` may hold any of its filters. */
+export const browsePage = (params) => (offset) => {
+  const p = new URLSearchParams({ limit: PAGE, offset });
+  for (const k of BROWSE_KEYS) if (params[k]) p.set(k, params[k]);
+  return api(`/api/browse?${p}`);
+};
+
+/** Every title, a page at a time, with the filters of the address: /bladeren?kind=movie&sort=recent&unwatched=1 */
+export async function browseView(query) {
+  const params = Object.fromEntries(BROWSE_KEYS.map((k) => [k, query.get(k)]).filter(([, v]) => v));
+  let f = { genres: [], years: [], resolutions: [], libraries: [] };
+  try { f = await api(`/api/browse/filters${params.kind ? `?kind=${encodeURIComponent(params.kind)}` : ''}`); } catch { /* the grid works without */ }
+  const set = (key, value) => { const p = new URLSearchParams(params); if (value) p.set(key, value); else p.delete(key); go(`/bladeren?${p}`, { replace: true }); };
+  const choice = (key, label, options) => options.length > 0 && h('select.input', { 'aria-label': label, style: { width: 'auto' }, onchange: (e) => set(key, e.target.value) },
+    [['', label], ...options].map(([v, text]) => h('option', { value: v, selected: String(params[key] || '') === String(v) }, text)));
+  return gridView({
+    active: params.kind || 'home', title: params.kind === 'movie' ? 'Alle films' : params.kind === 'show' ? 'Alle series' : 'Alles', load: browsePage(params), lead: (d) => `${d.total} titels`,
+    controls: h('div.row.wrap', { style: { marginBottom: '18px' } },
+      choice('sort', 'Op titel', [['recent', 'Nieuwste eerst'], ['rating', 'Hoogste beoordeling'], ['year', 'Jaar']]),
+      choice('genre', 'Alle genres', f.genres.map((g) => [g.name, `${g.name} (${g.count})`])),
+      choice('year', 'Alle jaren', f.years.map((y) => [y, y])),
+      choice('minRating', 'Elke beoordeling', [6, 7, 8, 9].map((n) => [n, `${n} of hoger`])),
+      choice('resolution', 'Elke resolutie', f.resolutions.map((r) => [r, r === 'sd' ? 'SD' : r === '4k' ? '4K' : r])),
+      f.libraries.length > 1 && choice('library', 'Alle bibliotheken', f.libraries.map((l) => [l.id, l.name])),
+      choice('unwatched', 'Gezien en ongezien', [['1', 'Nog niet gezien']])),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -312,7 +374,8 @@ function versionPicker(versions, sel, onChange) {
 }
 
 export async function openDetail(id) {
-  let d; try { d = await api(`/api/titles/${id}`); } catch (e) { return toast(e.message, 'bad'); }
+  // A series comes with the season to continue in; the others follow when they are picked.
+  let d; try { d = await api(`/api/titles/${id}?season=next`); } catch (e) { return toast(e.message, 'bad'); }
   const sel = { fileId: null, quality: 'original' };
   const body = h('div');
   let trailer = null, trailerWait;
@@ -373,7 +436,7 @@ export async function openDetail(id) {
     if (nu) actions.append(h('button.btn.white.lg', { onclick: () => playEp(nu) }, icon('play'), `${nu.progress && nu.progress.position > 0 ? 'Verder' : 'Afspelen'} · S${nu.season} A${nu.episode}`));
     actions.append(listBtn, nu && h('button.icon-btn', { title: 'Samen kijken', 'aria-label': 'Samen kijken', onclick: () => together(nu.versions[0].fileId) }, icon('users')));
     const eps = h('div.eps');
-    const seasonSel = h('select.input', { style: { width: 'auto', height: '38px' }, onchange: () => { season = Number(seasonSel.value); drawEps(); } },
+    const seasonSel = h('select.input', { style: { width: 'auto', height: '38px' }, onchange: () => { season = Number(seasonSel.value); pickSeason(season); } },
       d.seasons.map((s) => h('option', { value: s.season, selected: s.season === season }, s.season === 0 ? 'Specials' : `Seizoen ${s.season}`)));
     function drawEps() {
       const s = d.seasons.find((x) => x.season === season);
@@ -388,6 +451,13 @@ export async function openDetail(id) {
           h('div.row.dur', { style: { gap: '4px' } }, h('span.muted', { style: { fontSize: '13px' } }, e.duration ? `${Math.round(e.duration / 60)} min` : ''),
             best && h('button.icon-btn', { title: 'Downloaden', 'aria-label': 'Downloaden', style: { width: '34px', height: '34px' }, onclick: (ev) => { ev.stopPropagation(); download(best.fileId); } }, icon('download'))));
       }));
+    }
+    async function pickSeason(n) {
+      const s = d.seasons.find((x) => x.season === n);
+      if (s.episodes.length < s.count) {
+        try { s.episodes = (await api(`/api/titles/${d.id}?season=${n}`)).seasons.find((x) => x.season === n)?.episodes || []; } catch (e) { toast(e.message, 'bad'); return; }
+      }
+      if (season === n) drawEps();   // another season may have been picked while this one was on its way
     }
     drawEps();
     if (d.unavailableEpisodes) eps.after(h('p.muted', `Nu niet beschikbaar: ${d.unavailableEpisodes.map((e) => `S${e.season} A${e.episode}`).join(', ')}`));

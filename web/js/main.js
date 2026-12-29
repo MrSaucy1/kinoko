@@ -1,5 +1,5 @@
 import { api, h, parseData, state, route, render, go, setView, setToken, act, toast, icon } from './core.js';
-import { homeView, gridView, liveView, openDetail, listsView, listView, wrappedView, sharedWrappedView, requestsView } from './views.js';
+import { homeView, gridView, browsePage, browseView, liveView, openDetail, listsView, listView, wrappedView, sharedWrappedView, requestsView } from './views.js';
 import { joinRoomView } from './player.js';
 import { adminView, setupView } from './admin.js';
 import { musicView } from './music.js';
@@ -84,8 +84,9 @@ route('/films', guard(() => homeView('movie')));
 route('/series', guard(() => homeView('show')));
 route('/live', guard(() => liveView()));
 route('/mijn-lijst', guard(() => gridView({ active: 'mylist', title: 'Mijn lijst', load: async () => { const d = await api('/api/home'); return { items: (d.rows.find((r) => r.id === 'mylist') || { items: [] }).items }; } })));
-route('/zoeken', guard((_, q) => gridView({ active: 'search', title: `Resultaten voor "${q.get('q') || ''}"`, load: () => api(`/api/browse?q=${encodeURIComponent(q.get('q') || '')}`), lead: (d) => `${d.total} gevonden` })));
-route('/genre/:name', guard(({ name }, q) => gridView({ active: q.get('kind') || 'home', title: name, load: () => api(`/api/browse?genre=${encodeURIComponent(name)}&sort=rating${q.get('kind') ? `&kind=${q.get('kind')}` : ''}`), lead: (d) => `${d.total} titels` })));
+route('/zoeken', guard((_, q) => gridView({ active: 'search', title: `Resultaten voor "${q.get('q') || ''}"`, load: browsePage({ q: q.get('q') }), lead: (d) => `${d.total} gevonden` })));
+route('/genre/:name', guard(({ name }, q) => gridView({ active: q.get('kind') || 'home', title: name, load: browsePage({ genre: name, sort: 'rating', kind: q.get('kind') }), lead: (d) => `${d.total} titels` })));
+route('/bladeren', guard((_, q) => browseView(q)));
 route('/collectie/:id', guard(({ id }) => gridView({ active: 'home', title: 'Collectie', load: () => api(`/api/collections/${id}`), lead: (d) => `${d.count} films` })));
 route('/titel/:id', guard(async ({ id }) => { const off = await homeView(); openDetail(Number(id)); return off; }));
 route('/lijsten', guard(() => listsView()));

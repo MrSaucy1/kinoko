@@ -5,7 +5,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
-import { db, settings, closeDb, HttpError } from './db.js';
+import { db, settings, sha256, closeDb, HttpError } from './db.js';
 import authRoutes, { needsSetup, createUser, createSession, publicUser, requireAdmin, purgeSessions, accessChanged } from './auth.js';
 import { audit, purgeAudit } from './audit.js';
 import libraryRoutes, { scanAll, scanState, setLibrariesChanged } from './library.js';
@@ -33,6 +33,9 @@ import federationRoutes, { syncAllPeers, publicUrl } from './federation.js';
 import iptvRoutes, { syncAllSources } from './iptv.js';
 import remoteRoutes, { lanUrls } from './remote.js';
 import { detectHardware, ffmpegAvailable } from './ffmpeg.js';
+import { compressReply } from './compress.js';
+import { mediaCors } from './cors.js';
+import { guarded, every, after } from './guard.js';
 import { securityHeaders, redactUrl } from './headers.js';
 
 const require = createRequire(import.meta.url);
@@ -50,6 +53,9 @@ app.setErrorHandler((err, req, reply) => {
   console.error(`[fout] ${req.method} ${redactUrl(req.url)}`, err);
   return reply.code(500).send({ error: 'Er ging iets mis op de server.' });
 });
+
+app.addHook('onRequest', mediaCors);
+app.addHook('onSend', compressReply);
 
 await app.register(fastifyWebsocket, { options: { maxPayload: 64 * 1024 } });
 
@@ -107,7 +113,8 @@ const vendor = {
   '/vendor/qrcode.js': require.resolve('qrcode-generator'),
 };
 for (const [url, file] of Object.entries(vendor)) {
-  app.get(url, (req, reply) => reply.header('Content-Type', 'text/javascript; charset=utf-8').header('Cache-Control', 'public, max-age=86400').send(fs.createReadStream(file)));
+  const body = fs.readFileSync(file), tag = `W/"${sha256(body).slice(0, 24)}"`;
+  app.get(url, (req, reply) => reply.header('Content-Type', 'text/javascript; charset=utf-8').header('Cache-Control', 'public, max-age=86400').header('ETag', tag).send(body));
 }
 await app.register(fastifyStatic, { root: config.webDir, index: false, cacheControl: false, setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') });
 const indexHtml = () => fs.readFileSync(path.join(config.webDir, 'index.html'), 'utf8');
@@ -127,31 +134,38 @@ for (const u of lanUrls()) console.log(`  → ${u}`);
 detectHardware().then((hw) => {
   const on = Object.entries(hw.backends).filter(([, b]) => b.available).map(([id]) => id);
   console.log(hw.ffmpeg ? `ffmpeg gevonden; hardware-acceleratie: ${on.join(', ') || 'geen (software)'}` : 'LET OP: ffmpeg niet gevonden — transcoderen en scannen van details staat uit.');
-});
+}).catch((e) => console.error('[ffmpeg]', e.message));
 
+// Nothing here may take the server down: every/after log what goes wrong and carry on.
 let lastScan = Date.now();
-setTimeout(() => scanAll(), 4000).unref();
-setInterval(() => {
-  if (Date.now() - lastScan >= settings.get('scan_hours', 6) * 3600_000) { lastScan = Date.now(); scanAll(); }
-}, 10 * 60_000).unref();
-setTimeout(() => syncAllPeers(), 20_000).unref();
-setInterval(() => syncAllPeers(), 30 * 60_000).unref();
-setInterval(() => syncAllSources(), 12 * 3600_000).unref();
+after(4000, 'scan', () => scanAll());
+every(10 * 60_000, 'scan', () => {
+  if (Date.now() - lastScan >= settings.get('scan_hours', 6) * 3600_000) { lastScan = Date.now(); return scanAll(); }
+  return undefined;
+});
+after(20_000, 'koppeling', () => syncAllPeers());
+every(30 * 60_000, 'koppeling', () => syncAllPeers());
+// By the age of the list, not of the process: a server that is restarted every day still gets new channels.
+after(90_000, 'iptv', () => syncAllSources({ hours: 12 }));
+every(3600_000, 'iptv', () => syncAllSources({ hours: 12 }));
 // New or removed files: scan about half a minute after the last change in a library folder.
-const changed = () => { lastScan = Date.now(); scanAll(); };
-const rewatch = () => watchLibraries(changed);
+const changed = guarded('scan', () => { lastScan = Date.now(); return scanAll(); });
+const rewatch = guarded('mapbewaking', () => watchLibraries(changed));
 rewatch(); setLibrariesChanged(rewatch);
-checkRoots(changed); setInterval(() => checkRoots(changed), 60_000).unref();
-setTimeout(() => backupIfDue(), 60_000).unref();
-setInterval(() => backupIfDue(), 3600_000).unref();
+const roots = guarded('mapbewaking', () => checkRoots(changed));
+roots(); every(60_000, 'mapbewaking', roots);
+after(60_000, 'back-up', () => backupIfDue());
+every(3600_000, 'back-up', () => backupIfDue());
 // Recordings: start what is due, and look at the guide for series now and then.
-dvrResume();
-setInterval(() => dvrTick(), 20_000).unref();
-setInterval(() => dvrRules().catch(() => {}), 30 * 60_000).unref();
-setInterval(() => archiveIfDue(), 30 * 60_000).unref();
-purgeSessions(); purgeAudit();
-setInterval(() => purgeAudit(), 6 * 3600_000).unref();
-setInterval(() => purgeSessions(), 6 * 3600_000).unref();
+guarded('opnames', dvrResume)();
+every(20_000, 'opnames', () => dvrTick());
+every(30 * 60_000, 'opnames', () => dvrRules());
+every(30 * 60_000, 'archief', () => archiveIfDue());
+const purge = () => { purgeSessions(); purgeAudit(); };
+guarded('opruimen', purge)();
+every(6 * 3600_000, 'opruimen', purge);
+// The last net: a promise somebody forgot to catch is a line in the log, not the end of everyone's film.
+process.on('unhandledRejection', (e) => console.error('[onafgevangen]', e));
 
 // Stopping: open streams are cut, and the database is written into one complete file and closed. A
 // paused player or a slow disk may not hold that up, so after a few seconds it happens anyway.
@@ -161,7 +175,8 @@ const stop = async (code = 0) => {
   stopping = true;
   const finish = () => { try { closeDb(); } catch (e) { console.error('[stop]', e.message); } process.exit(code); };
   setTimeout(finish, 5000).unref();
-  try { dvrStop(); cleanupTranscodes(); stopWatching(); await app.close(); } catch (e) { console.error('[stop]', e.message); }
+  guarded('opnames', dvrStop)();
+  try { cleanupTranscodes(); stopWatching(); await app.close(); } catch (e) { console.error('[stop]', e.message); }
   finish();
 };
 process.on('SIGTERM', () => stop());
