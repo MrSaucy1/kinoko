@@ -8,6 +8,7 @@
     <application
         android:label="Kinoko Music"
         android:usesCleartextTraffic="true"
+        android:allowBackup="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -59,6 +60,12 @@
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc"/>
+
+        <!-- Album art for the car, which opens it from its own process. Covers only, read-only. -->
+        <provider
+            android:name=".CoverProvider"
+            android:authorities="${applicationId}.covers"
+            android:exported="true"/>
 
         <!-- Home-screen widget -->
         <receiver

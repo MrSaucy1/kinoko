@@ -90,7 +90,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       final busy = s.data?.processingState == AudioProcessingState.loading || s.data?.processingState == AudioProcessingState.buffering;
                       final loop = audio.loopMode;
                       return Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                        IconButton(tooltip: 'Shuffle', icon: Icon(Icons.shuffle_rounded, color: audio.shuffling ? K.orchid : K.muted), onPressed: () => audio.setShuffleMode(audio.shuffling ? AudioServiceShuffleMode.none : AudioServiceShuffleMode.all)),
+                        IconButton(tooltip: 'Shuffle', visualDensity: VisualDensity.compact, icon: Icon(Icons.shuffle_rounded, color: audio.shuffling ? K.orchid : K.muted), onPressed: () => audio.setShuffleMode(audio.shuffling ? AudioServiceShuffleMode.none : AudioServiceShuffleMode.all)),
                         IconButton(tooltip: 'Vorige', iconSize: 40, icon: const Icon(Icons.skip_previous_rounded), onPressed: audio.skipToPrevious),
                         Container(
                           width: 70,
@@ -103,6 +103,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         IconButton(tooltip: 'Volgende', iconSize: 40, icon: const Icon(Icons.skip_next_rounded), onPressed: audio.skipToNext),
                         IconButton(
                           tooltip: 'Herhalen',
+                          visualDensity: VisualDensity.compact,
                           icon: Icon(loop == LoopMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded, color: loop == LoopMode.off ? K.muted : K.orchid),
                           onPressed: () => audio.setRepeatMode(switch (loop) { LoopMode.off => AudioServiceRepeatMode.all, LoopMode.all => AudioServiceRepeatMode.one, LoopMode.one => AudioServiceRepeatMode.none }),
                         ),

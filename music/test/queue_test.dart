@@ -54,7 +54,7 @@ void main() {
   test('recovery: waits longer and longer, and gives up after some ten minutes', () {
     final p = RecoveryPlan();
     var total = Duration.zero, last = Duration.zero;
-    for (Duration? w; (w = p.offline()) != null; last = w!) {
+    for (Duration? w; (w = p.offline()) != null; last = w) {
       expect(w! >= last, isTrue);
       total += w;
     }

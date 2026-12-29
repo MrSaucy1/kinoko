@@ -65,7 +65,7 @@ class _ShellState extends State<Shell> {
           Expanded(
             child: Navigator(
               key: shellNavigator,
-              onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => ValueListenableBuilder<int>(valueListenable: _tab, builder: (_, i, __) => IndexedStack(index: i, children: _pages))),
+              onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => ValueListenableBuilder<int>(valueListenable: _tab, builder: (_, i, __) => Material(type: MaterialType.transparency, child: IndexedStack(index: i, children: _pages)))),
             ),
           ),
           const MiniPlayer(),

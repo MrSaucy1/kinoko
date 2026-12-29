@@ -387,7 +387,7 @@ class _SettingsState extends State<_Settings> {
   Widget _choice(String label, Widget choice) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: MediaQuery.textScalerOf(context).scale(1) > 1.25
-            ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label), choice])
+            ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label), FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: choice)])
             : Row(children: [Expanded(child: Text(label)), const SizedBox(width: 8), choice]),
       );
 
