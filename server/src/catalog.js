@@ -227,6 +227,9 @@ function tasteProfile(userId) {
   return { genres, seen };
 }
 
+/** Ids of what somebody saved and may (still) see, the newest first. */
+const ownList = (userId, vis, kind = null) => db.prepare(`SELECT t.id FROM mylist m JOIN titles t ON t.id = m.title_id WHERE m.user_id = ? ${kind ? 'AND t.kind = ?' : ''} ORDER BY m.added_at DESC`).all(userId, ...(kind ? [kind] : [])).filter((t) => seen(vis, t.id));
+
 export function home(who, kind = null) {
   const user = asUser(who), userId = user.id;
   const scope = scopeFor(user), vis = visibleTitles(scope), ix = titleIndex();
@@ -245,8 +248,7 @@ export function home(who, kind = null) {
   pushReady('continue', 'Verder kijken', continueWatching(userId, scope, vis).filter((c) => !kind || c.kind === kind), { style: 'wide' });
   push('recent', 'Nieuw toegevoegd', all.slice().sort(newest).slice(0, 20));
 
-  const list = db.prepare(`SELECT t.id FROM mylist m JOIN titles t ON t.id = m.title_id WHERE m.user_id = ? ${kind ? 'AND t.kind = ?' : ''} ORDER BY m.added_at DESC`).all(userId, ...(kind ? [kind] : [])).filter((t) => seen(vis, t.id));
-  push('mylist', 'Mijn lijst', list);
+  push('mylist', 'Mijn lijst', ownList(userId, vis, kind));
 
   const taste = tasteProfile(userId);
   // The children's home stays simple: continue, new, own list and a few genres.
@@ -497,6 +499,10 @@ export default async function routes(app) {
     return { audioLang: audio, subLang: sub };
   });
 
+  app.get('/api/mylist', { preHandler: requireUser }, async (req) => {
+    const items = cards(ownList(req.user.id, visibleTitles(scopeFor(req.user)), KINDS.includes(req.query.kind) ? req.query.kind : null));
+    return { items, total: items.length };
+  });
   app.put('/api/mylist/:id', { preHandler: requireUser }, async (req) => {
     requireTitle(req.user, req.params.id);
     db.prepare('INSERT OR IGNORE INTO mylist (user_id, title_id, added_at) VALUES (?,?,?)').run(req.user.id, req.params.id, now());

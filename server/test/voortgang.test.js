@@ -59,3 +59,20 @@ test('two episodes in one file: both are seen when the file was, and only then',
   const who = mkUser(), t = now(); await report({ titleId: T, episodeId: eps[1], position: 700, duration: 3000 }, who);
   await report({ titleId: T, episodeId: eps[0], position: 5900, duration: 6000, at: t - 5000 }, who); assert.deepEqual(await at(who), ['1', 2]);
 });
+
+test('own list: the same titles as on the home page, for everybody what they may see', async () => {
+  const lib = (n) => Number(db.prepare("INSERT INTO libraries (name, type, paths, created_at) VALUES (?, 'movies', '[]', 1)").run(n).lastInsertRowid), open = lib('Open'), shut = lib('Dicht');
+  const eve = mkUser(), a = mkFile({ libraryId: open }), b = mkFile({ libraryId: shut }), c = mkFile({ libraryId: open }), s = mkFile({ libraryId: open, kind: 'show', episode: [1, 1] });
+  db.prepare('UPDATE titles SET age = 18 WHERE id = ?').run(c.titleId); db.prepare('UPDATE titles SET age = 6 WHERE id IN (?,?,?)').run(a.titleId, b.titleId, s.titleId);
+  [a, b, c, s].forEach((f, i) => db.prepare('INSERT INTO mylist (user_id, title_id, added_at) VALUES (?,?,?)').run(eve.id, f.titleId, 100 + i));
+  const list = async (q = '') => (await call(app, eve, 'GET', `/api/mylist${q}`)).json(), ids = async (q) => (await list(q)).items.map((t) => t.id);
+  const same = async () => { const row = (await call(app, eve, 'GET', '/api/home')).json().rows.find((r) => r.id === 'mylist'); assert.deepEqual((await list()).items, row.items); };
+  assert.deepEqual(await ids(), [s, c, b, a].map((f) => f.titleId)); await same();
+  assert.deepEqual(await ids('?kind=show'), [s.titleId]); assert.equal((await list()).total, 4);
+  db.prepare('UPDATE users SET all_libraries = 0 WHERE id = ?').run(eve.id); db.prepare('INSERT INTO library_access (user_id, library_id) VALUES (?,?)').run(eve.id, open);
+  assert.deepEqual(await ids(), [s, c, a].map((f) => f.titleId)); await same();
+  db.prepare('UPDATE users SET max_age = 12 WHERE id = ?').run(eve.id);
+  assert.deepEqual(await ids(), [s, a].map((f) => f.titleId)); await same();
+  assert.deepEqual((await call(app, ann, 'GET', '/api/mylist')).json(), { items: [], total: 0 });
+  assert.equal((await call(app, null, 'GET', '/api/mylist')).statusCode, 401);
+});
