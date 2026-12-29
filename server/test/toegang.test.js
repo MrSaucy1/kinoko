@@ -388,3 +388,28 @@ test('the running server: strict headers, nothing inline, and the trailer page m
     }
   } finally { child.kill('SIGKILL'); fs.rmSync(data, { recursive: true, force: true }); }
 });
+
+test('a relayed link opens the one thing it was made for, and the original stays within the limit of the account', async () => {
+  const T = 'oorspronkelijk-kaartje', S = 'ondertitel-kaartje-1', H = 'omzetting-nummer-een', P = 'plaatjes-kaartje-1';
+  peerSays.titles = [theirs('Doorgegeven', {}, { id: 71, height: 1080, width: 1920, bitrate: 9e6 })]; await syncPeer(peer);
+  const file = db.prepare('SELECT id FROM files WHERE title_id = ?').get(titleOf('Doorgegeven').id).id, max = mkUser('user', 'Max');
+  peerSays.media = { [`/api/stream/${T}`]: { type: 'video/mp4', body: 'film' }, [`/api/subs/5/${S}.vtt`]: { type: 'text/vtt', body: 'WEBVTT\n' }, [`/api/hls/${H}/index.m3u8`]: { type: 'application/vnd.apple.mpegurl', body: '#EXTM3U\n#EXTINF:4.0,\n00000.ts\n' }, [`/api/hls/${H}/00000.ts`]: { type: 'video/mp2t', body: 'stuk' }, [`/api/trickplay/${P}/1.jpg`]: { type: 'image/jpeg', body: JPEG } };
+  const direct = { mode: 'direct', url: `/api/stream/${T}`, download: `/api/stream/${T}?download=1`, subtitles: [{ id: 5, lang: 'nl', label: 'NL', url: `/api/subs/5/${S}.vtt` }], trickplay: { base: `/api/trickplay/${P}/`, interval: 10, width: 240, height: 135, cols: 10, rows: 10, count: 5, sheets: 1 } };
+  peerSays.play = direct;
+  const p = (await call(app, max, 'POST', '/api/play', { fileId: file })).json(), code = async (u) => (await get(u)).statusCode;
+  assert.deepEqual([await code(p.url), await code(p.download), await code(p.subtitles[0].url), await code(`${p.trickplay.base}1.jpg`)], [200, 200, 200, 200]);
+  const swap = (u, path) => u.replace(/^(\/api\/peer\/\d+\/[^/]+\/).*/, `$1${path}`), sub = p.subtitles[0].url;
+  // The key of a subtitle opens that subtitle, not the film next to it.
+  assert.equal(await code(swap(sub, `stream/${T}`)), 403); assert.equal(await code(swap(sub, `hls/${H}/index.m3u8`)), 403); assert.equal(await code(swap(p.trickplay.base, `stream/${T}`)), 403); assert.equal(await code(swap(p.url, `subs/5/${S}.vtt`)), 403);
+  peerSays.play = { mode: 'hls', quality: '480', url: `/api/hls/${H}/index.m3u8`, subtitles: [] };
+  const h = (await call(app, bob, 'POST', '/api/play', { fileId: file, quality: '480' })).json();
+  assert.equal(await code(h.url), 200); assert.equal(await code(h.url.replace('index.m3u8', '00000.ts')), 200); assert.equal(await code(swap(h.url, `stream/${T}`)), 403);
+  // A limit set later closes the links that were already given out; the subtitles stay.
+  db.prepare("UPDATE users SET max_quality = '480' WHERE id = ?").run(max.id);
+  assert.deepEqual([await code(p.url), await code(p.download), await code(sub)], [403, 403, 200]);
+  // A guest watches, and takes nothing home.
+  peerSays.play = direct;
+  const room = (await call(app, admin, 'POST', '/api/watch', { fileId: file, guests: true })).json().code, guest = (await call(app, null, 'POST', `/api/watch/${room}/guest`, { name: 'Gast' })).json().guest;
+  const g = (await app.inject({ method: 'POST', url: `/api/watch/${room}/play`, headers: { 'x-guest': guest }, payload: {} })).json();
+  assert.equal(g.download, undefined); assert.equal(await code(g.url), 200); assert.equal(await code(`${g.url}?download=1`), 403); assert.equal(await code(swap(g.subtitles[0].url, `stream/${T}?download=1`)), 403);
+});

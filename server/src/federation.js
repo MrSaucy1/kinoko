@@ -71,9 +71,12 @@ export async function requirePeer(req) {
 // ---------------------------------------------------------------------------
 /**
  * The address on this server for media of a linked one. It carries a ticket of our own next to the linked
- * server's: only the viewer it was made for can use it, and only while that viewer may see the title.
+ * server's: only the viewer it was made for can use it, only while that viewer may see the title, and only for
+ * this one address (a playlist or a set of preview sheets: for what is in the same folder).
  */
-export const relay = (peer, path, owner, ref, opts = {}) => `/api/peer/${peer.id}/${issueTicket(owner, ref, 48, { ...opts, relay: peer.id })}/${path}`;
+const scopeOf = (path) => { const p = path.split('?')[0]; return /^hls\/|\/$/.test(p) ? p.replace(/[^/]*$/, '') : p; };
+const inScope = (scope, path) => (scope.endsWith('/') ? path.startsWith(scope) : path === scope);
+export const relay = (peer, path, owner, ref, opts = {}) => `/api/peer/${peer.id}/${issueTicket(owner, ref, 48, { ...opts, relay: peer.id, scope: scopeOf(path) })}/${path}`;
 
 // A conversion on a linked server takes up a place there. When its viewer is done, here or because the link was
 // withdrawn, that server is told at once; the next film from there waits for it, so it finds the place free.
@@ -363,8 +366,10 @@ export default async function routes(app) {
     const peer = use && use.entry.relay === Number(req.params.id) && db.prepare('SELECT * FROM peers WHERE id = ?').get(use.entry.relay);
     if (!peer) throw new HttpError(403, 'Deze link is verlopen.');
     if (!kind) throw new HttpError(404, 'Niet gevonden.');
+    if (!inScope(use.entry.scope, rest)) throw new HttpError(403, 'Deze link is niet voor dit bestand.');
     const download = kind === 'stream' && req.query.download === '1';
-    if (use.entry.original) {
+    // A stream is the original by definition, whatever the link was handed out as.
+    if (use.entry.original || kind === 'stream') {
       const file = db.prepare('SELECT * FROM files WHERE id = ?').get(use.id);
       if (!file || applyLimit(file, {}, limitFor(use.user)).capped || (download && use.owner.type === 'guest')) throw new HttpError(403, 'Het origineel is niet beschikbaar voor dit account.');
     }
