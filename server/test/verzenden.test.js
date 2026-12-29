@@ -53,7 +53,9 @@ test('compression: leaves media, small answers, HEAD and secrets alone', async (
   assert.equal((await get('/api/klein', all)).headers['content-encoding'], undefined);
   const s = await get('/api/geheim', all); assert.equal(s.headers['content-encoding'], undefined); assert.equal(s.headers.etag, undefined); assert.equal(s.headers['cache-control'], 'no-store');
   const film = await get(`/api/stream/${filmTicket()}`, { ...all, range: 'bytes=10-19' });
-  assert.equal(film.statusCode, 206); assert.equal(film.headers['content-encoding'], undefined); assert.equal(film.payload, 'A'.repeat(10)); assert.equal(film.headers.etag, undefined);
+  assert.equal(film.statusCode, 206); assert.equal(film.headers['content-encoding'], undefined); assert.equal(film.payload, 'A'.repeat(10));
+  // The tag on a film is the one of the file itself, for going on with a download (If-Range); not one made from the answer.
+  assert.match(film.headers.etag, /^"[a-z0-9]+-[a-z0-9]+"$/);
   const head = await get('/api/browse', all, 'HEAD'); assert.equal(head.payload, ''); assert.equal(head.headers['content-encoding'], undefined);
 });
 
