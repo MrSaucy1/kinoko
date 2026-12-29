@@ -250,6 +250,13 @@ test('a part of a file: headers alone, odd ranges, and a file that was replaced'
   assert.equal(reads, 0);
 });
 
+test('the lines for foreign parts are named apart, in the language of the sound', async () => {
+  const f = mkFile({ title: 'Vreemd' }), sub = (lang, forced) => Number(db.prepare("INSERT INTO subtitles (file_id, lang, label, path, source, forced) VALUES (?,?,'x','/nergens.vtt','sidecar',?)").run(f.fileId, lang, forced).lastInsertRowid);
+  db.prepare('UPDATE files SET streams = ? WHERE id = ?').run(JSON.stringify({ audio: [{ index: 0, codec: 'aac', lang: 'en' }], subs: [], video: {} }), f.fileId);
+  sub('en', 0); sub('nl', 1); const want = sub('en', 1);
+  const p = (await call(app, ann, 'POST', '/api/play', { fileId: f.fileId })).json(); assert.equal(p.forcedSub, want); assert.deepEqual(p.subtitles.map((s) => s.forced).sort(), [false, true, true]);
+});
+
 test('what a linked server says about the way it plays is checked field by field', () => {
   const t = 'a'.repeat(24), play = { mode: 'hls', url: `/api/hls/${t}/index.m3u8`, method: 'remux', reason: 'x\u0000y'.repeat(400), reasons: ['container', { a: 1 }], audioIndex: 1, chapters: [{ start: 0, end: 5, title: 'Een' }, { start: 9, end: 2 }], burnSubs: [{ index: 3, lang: 'nl', title: { html: 1 } }, { index: -1 }], video: { codec: 'hevc', bits: 10, range: 'hdr10' }, extra: 1 };
   const c = cleanPlay(play); assert.equal(c.method, 'remux'); assert.ok(c.reason.length <= 400); assert.deepEqual(c.reasons, ['container']); assert.equal(c.chapters.length, 1); assert.deepEqual(c.burnSubs, [{ index: 3, lang: 'nl', title: '', forced: false }]); assert.equal(c.extra, undefined);

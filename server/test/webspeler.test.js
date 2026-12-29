@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-const { afterFailure, reallyEnded } = await import(`data:text/javascript;base64,${fs.readFileSync(new URL('../../web/js/playback.js', import.meta.url)).toString('base64')}`);
+const { afterFailure, reallyEnded, episodeAfter } = await import(`data:text/javascript;base64,${fs.readFileSync(new URL('../../web/js/playback.js', import.meta.url)).toString('base64')}`);
 
 test('what the browser cannot show goes one step down each time', () => {
   assert.deepEqual(afterFailure({ method: 'direct', mode: 'direct' }, 'media', 0, []), { action: 'avoid', step: 'direct' });
@@ -21,4 +21,9 @@ test('a broken connection is tried again in the same way, slower each time, and 
 test('a stream that breaks off halfway is not a film that was watched', () => {
   assert.equal(reallyEnded(3599, 3600), true); assert.equal(reallyEnded(3575, 3600), true); assert.equal(reallyEnded(1800, 3600), false); assert.equal(reallyEnded(60, 62), true); assert.equal(reallyEnded(40, 62), false);
   assert.equal(reallyEnded(10, 0), true, 'length unknown');
+});
+
+test('the next episode is one that was not in the same file, and that is there', () => {
+  const ep = (id, ...files) => ({ id, versions: files.map((fileId) => ({ fileId })) }), list = [ep(1, 10), ep(2, 10, 20), ep(3), ep(4, 40)];
+  assert.equal(episodeAfter(list, 1, 10).id, 4); assert.equal(episodeAfter(list, 1, 11).id, 2); assert.equal(episodeAfter(list, 4, 40), null); assert.equal(episodeAfter(list, 9, 1), null);
 });

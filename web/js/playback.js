@@ -43,6 +43,12 @@ export function afterFailure(play, kind, tries, avoid = []) {
 /** A stream that breaks off also "ends"; the film is over only near its end. */
 export const reallyEnded = (time, duration) => !(duration > 0) || time >= duration - Math.max(5, Math.min(30, duration * 0.02));
 
+/** The next episode that can be played. One that is in the file just watched ("S01E01-E02") has been seen already. */
+export function episodeAfter(episodes, id, fileId) {
+  const i = episodes.findIndex((e) => e.id === id);
+  return i < 0 ? null : episodes.slice(i + 1).find((e) => e.versions.length && !e.versions.some((v) => v.fileId === fileId)) || null;
+}
+
 /** The server may need a while for a piece (a slow disk, a heavy conversion), so wait longer than usual. */
 const HLS_OPTIONS = {
   maxBufferLength: 30, backBufferLength: 60,

@@ -3,7 +3,7 @@
 // recovering from failures is in playback.js; looks are in css/player.css and app.css.
 import { api, h, svg, parseData, icon, state, go, toast, act, mountLayer, openModal, fmtTime, fmtBitrate } from './core.js';
 import { inviteDialog } from './views.js';
-import { browserCaps, openMedia, afterFailure, reallyEnded } from './playback.js';
+import { browserCaps, openMedia, afterFailure, reallyEnded, episodeAfter } from './playback.js';
 
 const Q_LABEL = { original: 'Origineel', 1080: '1080p', 720: '720p', 480: '480p', 360: '360p' };
 const METHOD = { direct: 'Origineel bestand', remux: 'Origineel beeld, andere verpakking', transcode: 'Omgezet door de server' };
@@ -190,7 +190,7 @@ export async function startPlayback(opts) {
       if (left <= 0) { clearInterval(countdown); goNext(); }
     }, 1000);
   }
-  function nextEpisode() { if (!episode) return null; const i = episodes.findIndex((e) => e.id === episode.id); return i >= 0 ? episodes.slice(i + 1).find((e) => e.versions.length) || null : null; }
+  const nextEpisode = () => (episode ? episodeAfter(episodes, episode.id, fileId) : null);
   function goNext() { const next = nextEpisode(); if (next) { report(true); playEpisode(next); } }
   async function playEpisode(next, position = 0) {
     hideUpNext(); upnextDismissed = false;
