@@ -33,6 +33,10 @@ test('renaming, retagging and unmounting a music folder keeps likes, playlists a
   const want = [ids, 2, 2, 2];
   assert.deepEqual(await state(), want);
 
+  // A cover that arrives later is picked up without touching the music files.
+  fs.writeFileSync(path.join(root, 'Band/Plaat/cover.jpg'), 'x'); await scan();
+  assert.match(db.prepare("SELECT cover FROM albums WHERE title = 'Plaat'").get().cover || '', /cover\.jpg$/);
+
   fs.renameSync(path.join(root, 'Band'), path.join(root, 'De Band')); await scan();
   assert.deepEqual(await state(), want, 'renamed folder');
   // A tagger rewrites the file: other size, time, album and name.

@@ -185,6 +185,9 @@ export async function scanMusicLibrary(lib, only = null, state = null) {
     setGenres(id, t.genres);
     if (t.lyrics) embeddedLyrics.set(id, t.lyrics);
   }
+  // A cover that was put next to files we already knew.
+  const bare = db.prepare('SELECT a.id, t.path FROM albums a JOIN tracks t ON t.album_id = a.id WHERE a.cover IS NULL AND t.library_id = ? AND t.missing_since IS NULL GROUP BY a.id').all(lib.id);
+  for (const a of bare) { const c = coverIn(path.dirname(a.path)); if (c) db.prepare('UPDATE albums SET cover = ? WHERE id = ? AND cover IS NULL').run(c, a.id); }
   const rows = db.prepare('SELECT id, path, missing_since FROM tracks WHERE peer_id IS NULL AND library_id = ?').all(lib.id);
   for (const root of roots) {
     if (only && !under(only, root)) continue;

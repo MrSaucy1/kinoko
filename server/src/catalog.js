@@ -71,7 +71,8 @@ const sameFile = (a, b) => !db.prepare('SELECT 1 FROM files WHERE episode_id = ?
 function nextUp(episodes, prog) {
   let latest = null;
   for (const e of episodes) { const p = prog.get(e.id); if (p && (!latest || p.updated_at > latest.p.updated_at)) latest = { e, p }; }
-  if (!latest) return episodes[0] || null;
+  // Nobody starts a series with its specials.
+  if (!latest) return episodes.find((e) => e.season > 0) || episodes[0] || null;
   if (!latest.p.watched) return latest.e;
   let i = episodes.indexOf(latest.e);
   // "S01E01-E02" was one file: having seen it, both are done.

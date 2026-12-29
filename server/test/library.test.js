@@ -7,14 +7,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeApp, mkUser, call, tmp } from './helpers.js';
 
-const { db, settings, now } = await import('../src/db.js');
+const { db, settings, now, sha256 } = await import('../src/db.js');
 const { default: libraryRoutes, scanAll, scanState, onScanFinished } = await import('../src/library.js');
 const { default: catalogRoutes, titleDetail, home } = await import('../src/catalog.js');
 const { default: streamRoutes } = await import('../src/stream.js');
+const { default: federationRoutes } = await import('../src/federation.js');
 const { mergeTitles, findOrCreateTitle } = await import('../src/titles.js');
 await import('../src/music.js');
 
-const app = await makeApp(libraryRoutes, catalogRoutes, streamRoutes);
+const app = await makeApp(libraryRoutes, catalogRoutes, streamRoutes, federationRoutes);
 const admin = mkUser('admin'), ann = mkUser();
 test.after(() => app.close());
 const idle = async () => { for (let i = 0; i < 400 && scanState.running; i++) await new Promise((r) => setTimeout(r, 25)); };
@@ -178,6 +179,7 @@ test('several episodes in one file, specials, series with the same name', async 
   assert.deepEqual(d.extras.map((x) => x.name), ['Interview met de makers']);
   assert.deepEqual(db.prepare("SELECT year FROM titles WHERE title = 'Ghosts' ORDER BY year").all().map((t) => t.year), [2019, 2021]);
   assert.ok(title('Extras'), 'a series called Extras');
+  assert.equal(d.nextUp.episodeId, e1.id, 'a new viewer starts with the first episode, not with a special');
   // Having seen the double episode, the third one is next.
   db.prepare('INSERT INTO progress (user_id, title_id, episode_id, watched, updated_at) VALUES (?,?,?,1,?)').run(ann.id, show.id, e1.id, now());
   assert.equal(titleDetail(show.id, ann.id).nextUp.episodeId, e3.id);
@@ -255,6 +257,16 @@ test('new files show up while metadata is still being fetched', async () => {
   release(); await first;
   assert.equal(rounds, 2, 'what follows a scan ran again for the new file');
   clear();
+});
+
+test('a linked server is not offered files that are away', async () => {
+  const root = tmp('deel-'); put(root, 'Aanwezig (2001).mkv'); const f = put(root, 'Verdwenen (2002).mkv'); mkLib('movies', root); await scan();
+  db.prepare("INSERT INTO peers (name, url, in_key_hash, created_at) VALUES ('Vriend', 'http://192.0.2.1', ?, 1)").run(sha256('sleutel'));
+  const offered = async () => (await app.inject({ url: '/api/federation/catalog', headers: { authorization: 'Peer sleutel' } })).json().titles.map((t) => t.title).sort();
+  assert.deepEqual(await offered(), ['Aanwezig', 'Verdwenen']);
+  fs.rmSync(f); await scan();
+  assert.deepEqual(await offered(), ['Aanwezig']);
+  db.prepare('DELETE FROM peers').run(); clear();
 });
 
 test('the folder picker starts somewhere that exists', async () => {

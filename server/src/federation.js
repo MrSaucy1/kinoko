@@ -109,7 +109,7 @@ setRemoteSubs({
 // ---------------------------------------------------------------------------
 function exportCatalog(base) {
   const abs = (p) => (p ? base + p : null);
-  const files = db.prepare(`SELECT f.* FROM files f JOIN libraries l ON l.id = f.library_id WHERE f.peer_id IS NULL AND l.shared = 1`).all();
+  const files = db.prepare(`SELECT f.* FROM files f JOIN libraries l ON l.id = f.library_id WHERE f.peer_id IS NULL AND l.shared = 1 AND f.missing_since IS NULL`).all();
   const titles = new Map();
   for (const f of files) {
     if (!titles.has(f.title_id)) {

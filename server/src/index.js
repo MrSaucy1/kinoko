@@ -22,7 +22,7 @@ import musicExtraRoutes from './musicextra.js';
 import castRoutes from './cast.js';
 import archiveRoutes, { fetchIfDue as archiveIfDue } from './archive.js';
 import dvrRoutes, { tick as dvrTick, resume as dvrResume, applyRules as dvrRules, stopAll as dvrStop } from './dvr.js';
-import { watchLibraries, watchState, stopWatching } from './watcher.js';
+import { watchLibraries, checkRoots, watchState, stopWatching } from './watcher.js';
 import metadataRoutes, { metaState } from './metadata.js';
 import streamRoutes, { cleanupTranscodes } from './stream.js';
 import subtitleRoutes from './subtitles.js';
@@ -138,8 +138,10 @@ setTimeout(() => syncAllPeers(), 20_000).unref();
 setInterval(() => syncAllPeers(), 30 * 60_000).unref();
 setInterval(() => syncAllSources(), 12 * 3600_000).unref();
 // New or removed files: scan about half a minute after the last change in a library folder.
-const rewatch = () => watchLibraries(() => { lastScan = Date.now(); scanAll(); });
+const changed = () => { lastScan = Date.now(); scanAll(); };
+const rewatch = () => watchLibraries(changed);
 rewatch(); setLibrariesChanged(rewatch);
+checkRoots(changed); setInterval(() => checkRoots(changed), 60_000).unref();
 setTimeout(() => backupIfDue(), 60_000).unref();
 setInterval(() => backupIfDue(), 3600_000).unref();
 // Recordings: start what is due, and look at the guide for series now and then.
