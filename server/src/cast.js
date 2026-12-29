@@ -10,6 +10,8 @@ import { config } from './config.js';
 import { requireUser } from './auth.js';
 import { requireFile } from './access.js';
 import { playLocal, applyLimit, limitFor, stripOriginal } from './stream.js';
+import { issueTicket, sessionOwner } from './tickets.js';
+import { trackPlay } from './activity.js';
 
 // ---------------------------------------------------------------------------
 // Chromecast speaks protobuf over TLS. One message type, six fields: small enough to write out.
@@ -215,19 +217,22 @@ export default async function routes(app) {
     const b = req.body || {}, base = baseFor(device.host), position = Math.max(0, Number(b.position) || 0);
     let url, type, meta;
     if (b.trackId) {
-      const { requireTrack } = await import('./musicapi.js'); const { issueTrackTicket, audioMime } = await import('./music.js');
+      const { requireTrack } = await import('./musicapi.js'); const { audioMime } = await import('./music.js');
       const t = requireTrack(req.user, b.trackId);
       if (t.peer_id) throw new HttpError(400, 'Nummers van een gekoppelde server kunnen nog niet gecast worden.');
       // Chromecasts do not play every lossless format; 320 kbps AAC plays everywhere.
       const direct = ['mp3', 'aac', 'opus', 'vorbis', 'flac'].includes(t.codec);
-      url = `${base}/api/music/stream/${issueTrackTicket(t.id)}${direct ? '' : '?q=320&f=aac'}`; type = direct ? audioMime(t.path) : 'audio/mp4';
+      url = `${base}/api/music/stream/${issueTicket(sessionOwner(req.user), { kind: 'track', id: t.id })}${direct ? '' : '?q=320&f=aac'}`; type = direct ? audioMime(t.path) : 'audio/mp4';
       const m = db.prepare('SELECT ar.name artist, al.id album, al.cover FROM artists ar, albums al WHERE ar.id = ? AND al.id = ?').get(t.artist_id, t.album_id) || {};
       meta = { music: true, title: t.title, subtitle: m.artist, image: m.cover ? `${base}/api/music/cover/album/${m.album}` : null };
     } else {
       const file = requireFile(req.user, b.fileId);
       if (file.peer_id) throw new HttpError(400, 'Titels van een gekoppelde server kunnen nog niet gecast worden.');
       const lim = applyLimit(file, { quality: b.quality || 'original', caps: device.kind === 'chromecast' ? CHROMECAST_CAPS : 'any' }, limitFor(req.user));
-      const play = stripOriginal(playLocal(file, lim.body), lim.capped);
+      const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, device: device.name, tickets: [] };
+      const play = stripOriginal(playLocal(file, lim.body, ctx), lim.capped);
+      // Its own entry next to what this browser or phone is playing itself; it lasts as long as the device keeps fetching.
+      trackPlay(ctx, file, play, ctx.tickets, { transfer: true });
       url = base + play.url; type = play.mode === 'hls' ? 'application/x-mpegURL' : (MIME[file.container] || 'video/mp4');
       const t = db.prepare('SELECT id, title, poster FROM titles WHERE id = ?').get(file.title_id);
       meta = { title: t ? t.title : 'Kinoko', image: t && t.poster ? `${base}/api/img/t/${t.id}/poster` : null };

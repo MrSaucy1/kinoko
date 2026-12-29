@@ -5,9 +5,11 @@ import path from 'node:path';
 import { db, json, HttpError } from './db.js';
 import { config, dataPath } from './config.js';
 import { run, shortLang } from './ffmpeg.js';
+import { readBytes } from './peerdata.js';
 import { requireUser } from './auth.js';
 import { requireFile } from './access.js';
 import { onScanFinished } from './library.js';
+import { issueTicket, useTicket, sessionOwner } from './tickets.js';
 
 const LANG_NAMES = { nl: 'Nederlands', en: 'Engels', de: 'Duits', fr: 'Frans', es: 'Spaans', it: 'Italiaans', pt: 'Portugees', tr: 'Turks', ar: 'Arabisch', ja: 'Japans', ko: 'Koreaans', ru: 'Russisch', zh: 'Chinees', pl: 'Pools', sv: 'Zweeds', da: 'Deens', no: 'Noors', fi: 'Fins', und: 'Onbekend' };
 export const langName = (l) => LANG_NAMES[l] || l.toUpperCase();
@@ -96,13 +98,16 @@ export async function searchOnline(file, langs) {
   return out.sort((a, b) => langs.indexOf(a.lang) - langs.indexOf(b.lang));
 }
 
+/** An address on the subtitle source's own domain; "iets-strem.io" is somebody else's. */
+export const isStremio = (url) => /^https:\/\/(?:[a-z0-9-]+\.)*strem\.io\//.test(String(url));
+
 export async function downloadOnline(file, { url, lang }) {
-  if (!/^https:\/\/[a-z0-9.-]*strem\.io\//.test(String(url))) throw new HttpError(400, 'Onbekende ondertitelbron.');
+  if (!isStremio(url)) throw new HttpError(400, 'Onbekende ondertitelbron.');
   let buf;
   try {
     const r = await fetch(url, { headers: { 'User-Agent': 'Kinoko/0.1' }, signal: AbortSignal.timeout(30000) });
     if (!r.ok) throw new Error(String(r.status));
-    buf = Buffer.from(await r.arrayBuffer());
+    buf = await readBytes(r, 3 * 1024 * 1024) || Buffer.alloc(0);
   } catch { throw new HttpError(502, 'Downloaden van de ondertitel is mislukt.'); }
   if (buf.length > 3 * 1024 * 1024 || !/-->/.test(buf.toString('latin1'))) throw new HttpError(502, 'Dit bestand is geen geldige ondertitel.');
   const l = shortLang(lang);
@@ -120,8 +125,10 @@ export const setRemoteSubs = (impl) => { remote = impl; };
 export default async function routes(app) {
   // Ticket in the path: players fetch subtitle tracks without auth headers.
   app.get('/api/subs/:id/:ticket.vtt', async (req, reply) => {
-    const s = db.prepare('SELECT * FROM subtitles WHERE id = ?').get(req.params.id);
-    if (!s) throw new HttpError(404, 'Ondertitel niet gevonden.');
+    const s = db.prepare('SELECT * FROM subtitles WHERE id = ?').get(Number(req.params.id));
+    // The ticket must be for the very file this subtitle belongs to.
+    const use = useTicket(req.params.ticket, 'file');
+    if (!s || !use || use.id !== s.file_id) throw new HttpError(404, 'Ondertitel niet gevonden.');
     let text; try { text = decodeText(await fs.promises.readFile(s.path)); } catch { throw new HttpError(404, 'Ondertitelbestand ontbreekt.'); }
     return reply.header('Content-Type', 'text/vtt; charset=utf-8').header('Access-Control-Allow-Origin', '*').send(toVtt(text));
   });
@@ -134,10 +141,9 @@ export default async function routes(app) {
   });
   app.post('/api/files/:id/subtitles/download', { preHandler: requireUser }, async (req) => {
     const file = requireFile(req.user, req.params.id, 'Bestand niet gevonden.');
-    if (file.peer_id) { if (!remote) throw new HttpError(501, 'Niet beschikbaar.'); return remote.download(file, req.body || {}); }
-    const { issueTicket } = await import('./stream.js');
+    if (file.peer_id) { if (!remote) throw new HttpError(501, 'Niet beschikbaar.'); return remote.download(file, req.body || {}, sessionOwner(req.user)); }
     const sub = await downloadOnline(file, req.body || {});
     const row = db.prepare('SELECT id, lang, label, source FROM subtitles WHERE id = ?').get(sub.id);
-    return { subtitle: { ...row, url: `/api/subs/${row.id}/${issueTicket(file.id)}.vtt` } };
+    return { subtitle: { ...row, url: `/api/subs/${row.id}/${issueTicket(sessionOwner(req.user), { kind: 'file', id: file.id })}.vtt` } };
   });
 }

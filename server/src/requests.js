@@ -10,6 +10,7 @@ import { scanPath, onScanFinished } from './library.js';
 import { emit } from './webhooks.js';
 import { notifyUser } from './events.js';
 import { audit } from './audit.js';
+import { scopeFor, fileSql } from './access.js';
 
 const UA = 'Kinoko (self-hosted media server)';
 async function getJson(url, { headers = {}, timeout = 12000, method = 'GET', body } = {}) {
@@ -23,11 +24,15 @@ async function getJson(url, { headers = {}, timeout = 12000, method = 'GET', bod
 const isKid = (u) => u.role !== 'admin' && Number.isInteger(u.max_age);
 const noKids = async (req) => { await requireUser(req); if (isKid(req.user)) throw new HttpError(403, 'Verzoeken zijn niet beschikbaar voor dit account.'); };
 
-/** Is this already in the library? By IMDb id when we have one, else by name and year. */
-function inLibrary(kind, title, year, imdbId) {
-  if (imdbId && db.prepare('SELECT 1 FROM titles WHERE kind = ? AND imdb_id = ? AND id IN (SELECT title_id FROM files)').get(kind, imdbId)) return true;
+/**
+ * Is this already in the library, as far as `user` can see? By IMDb id when we have one, else by name and
+ * year. Something in a library that is closed to them counts as absent, so asking does not reveal it.
+ */
+function inLibrary(kind, title, year, imdbId, user = null) {
+  const visible = `id IN (SELECT f.title_id FROM files f WHERE ${fileSql(scopeFor(user))})`;
+  if (imdbId && db.prepare(`SELECT 1 FROM titles WHERE kind = ? AND imdb_id = ? AND ${visible}`).get(kind, imdbId)) return true;
   const key = kind === 'show' ? normKey(title, null) : normKey(title, year);
-  return !!db.prepare('SELECT 1 FROM titles WHERE kind = ? AND norm_key = ? AND id IN (SELECT title_id FROM files)').get(kind, key);
+  return !!db.prepare(`SELECT 1 FROM titles WHERE kind = ? AND norm_key = ? AND ${visible}`).get(kind, key);
 }
 
 // ---- search -------------------------------------------------------------------
@@ -89,7 +94,7 @@ const out = (r, names) => ({
 // A requested title that has arrived is marked so.
 onScanFinished(() => {
   for (const r of db.prepare("SELECT * FROM requests WHERE status IN ('pending','approved')").all()) {
-    if (!inLibrary(r.kind, r.title, r.year, r.imdb_id)) continue;
+    if (!inLibrary(r.kind, r.title, r.year, r.imdb_id, db.prepare('SELECT * FROM users WHERE id = ?').get(r.user_id))) continue;
     db.prepare("UPDATE requests SET status = 'available', decided_at = COALESCE(decided_at, ?) WHERE id = ?").run(now(), r.id);
     notifyUser(r.user_id, { t: 'request', id: r.id, status: 'available', title: r.title });
     emit('request.updated', { text: `${r.title} staat nu in de bibliotheek.`, fields: { title: r.title, status: 'available' } });
@@ -119,7 +124,7 @@ export default async function routes(app) {
     if (!results) results = await searchCinemeta(q, kind);
     if (!results) throw new HttpError(502, 'Zoeken lukt nu niet: de filmdatabase is niet bereikbaar.');
     const mine = new Set(db.prepare("SELECT kind || '|' || title || '|' || COALESCE(year, '') k FROM requests WHERE status IN ('pending','approved')").all().map((r) => r.k));
-    return { results: results.filter((r) => r.title).map((r) => ({ ...r, available: inLibrary(r.kind, r.title, r.year, r.imdbId), requested: mine.has(`${r.kind}|${r.title}|${r.year ?? ''}`) })) };
+    return { results: results.filter((r) => r.title).map((r) => ({ ...r, available: inLibrary(r.kind, r.title, r.year, r.imdbId, req.user), requested: mine.has(`${r.kind}|${r.title}|${r.year ?? ''}`) })) };
   });
 
   app.get('/api/requests', { preHandler: requireUser }, async (req) => ({
@@ -135,8 +140,8 @@ export default async function routes(app) {
     const imdb = /^tt\d{5,10}$/.test(String(b.imdbId || '')) ? b.imdbId : null;
     const tmdb = Number.isInteger(b.tmdbId) && b.tmdbId > 0 ? b.tmdbId : null;
     // Posters come from the lookup above; anything else is not stored.
-    const poster = /^https:\/\/(image\.tmdb\.org|images\.metahub\.space|[a-z0-9.-]*strem\.io)\//.test(String(b.poster || '')) ? String(b.poster).slice(0, 300) : null;
-    if (inLibrary(kind, title, year, imdb)) throw new HttpError(409, 'Deze titel staat al in de bibliotheek.');
+    const poster = /^https:\/\/(image\.tmdb\.org|images\.metahub\.space|(?:[a-z0-9-]+\.)*strem\.io)\//.test(String(b.poster || '')) ? String(b.poster).slice(0, 300) : null;
+    if (inLibrary(kind, title, year, imdb, req.user)) throw new HttpError(409, 'Deze titel staat al in de bibliotheek.');
     if (db.prepare("SELECT 1 FROM requests WHERE kind = ? AND title = ? AND COALESCE(year, 0) = ? AND status IN ('pending','approved')").get(kind, title, year || 0)) throw new HttpError(409, 'Deze titel is al aangevraagd.');
     if (db.prepare("SELECT COUNT(*) c FROM requests WHERE user_id = ? AND status = 'pending'").get(req.user.id).c >= 25) throw new HttpError(429, 'Je hebt al 25 verzoeken openstaan. Wacht tot de beheerder er een paar heeft bekeken.');
     const id = Number(db.prepare('INSERT INTO requests (user_id, kind, title, year, imdb_id, tmdb_id, poster, overview, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
@@ -157,7 +162,7 @@ export default async function routes(app) {
     const names = new Map(db.prepare('SELECT id, name FROM users').all().map((u) => [u.id, u.name]));
     const r = arr('radarr'), s = arr('sonarr');
     return {
-      requests: db.prepare("SELECT * FROM requests ORDER BY (status = 'pending') DESC, id DESC LIMIT 500").all().map((x) => out(x, names)),
+      requests: db.prepare("SELECT * FROM requests ORDER BY (status = 'pending') DESC, id DESC LIMIT 500").all().map((x) => ({ ...out(x, names), onServer: x.status === 'pending' && inLibrary(x.kind, x.title, x.year, x.imdb_id) })),
       radarr: { url: r.url, key: maskKey(r.key) }, sonarr: { url: s.url, key: maskKey(s.key) },
       // The webhook address contains a secret; it is shown to admins so they can paste it into Sonarr/Radarr.
       hookPath: settings.get('arr_token', '') ? `/api/hooks/arr/${settings.get('arr_token')}` : null, pathMap: settings.get('arr_path_map', ''),

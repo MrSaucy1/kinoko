@@ -4,6 +4,7 @@ import 'package:kinoko_core/api.dart';
 import 'package:kinoko_core/theme.dart';
 import 'package:kinoko_core/widgets.dart';
 
+import '../data/library.dart';
 import '../data/models.dart';
 import '../player/handler.dart';
 import '../screens/browse.dart';
@@ -13,14 +14,56 @@ import 'cover.dart';
 String fmtLong(num seconds) => seconds >= 3600 ? '${seconds ~/ 3600} u ${((seconds % 3600) / 60).round()} min' : '${(seconds / 60).round()} min';
 
 /// Runs something that talks to the server and shows what went wrong, if anything.
-Future<void> attempt(BuildContext context, Future<void> Function() action, {String? done}) async {
+/// Returns whether it worked.
+Future<bool> attempt(BuildContext context, Future<void> Function() action, {String? done}) async {
+  // Looked up first: the row that was tapped may be gone by the time the answer is there.
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void show(Object m) {
+    if (messenger == null || !messenger.mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(m.toString())));
+  }
+
   try {
     await action();
-    if (done != null && context.mounted) showMessage(context, done);
+    if (done != null) show(done);
+    return true;
   } catch (e) {
-    if (context.mounted) showMessage(context, e);
+    show(e is ApiException ? e : 'Er ging iets mis. Probeer het opnieuw.');
+    return false;
   }
 }
+
+/// Asks before something is gone for good.
+Future<bool> confirm(BuildContext context, String title, String text, String yes) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(text),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuleren')), TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(yes, style: const TextStyle(color: K.bad)))],
+      ),
+    ) ??
+    false;
+
+/// Opens a page inside the shell, with the mini player in reach. Anything on
+/// top of the shell (the big player, lyrics) closes first.
+void openPage(BuildContext context, Widget page) {
+  final shell = shellNavigator.currentState, route = MaterialPageRoute<void>(builder: (_) => page);
+  if (shell == null) {
+    Navigator.of(context).push(route);
+    return;
+  }
+  Navigator.of(context, rootNavigator: true).popUntil((r) => r.isFirst);
+  shell.push(route);
+}
+
+/// Height of the two lines of text under a cover, at the text size of the user.
+double _captionHeight(BuildContext context) => (MediaQuery.textScalerOf(context).scale(13.5) + MediaQuery.textScalerOf(context).scale(12)) * 1.5 + 2;
+
+/// Height of a [MusicCard] of the given width, whatever text size the user has set.
+double cardHeight(BuildContext context, double width) => width + 8 + _captionHeight(context);
 
 Future<String?> askName(BuildContext context, String title, {String initial = ''}) {
   final ctl = TextEditingController(text: initial);
@@ -70,7 +113,7 @@ class TrackTile extends StatelessWidget {
       builder: (context, snap) {
         final playing = snap.data?.id == '${track.id}';
         return InkWell(
-          onTap: () => attempt(context, () => audio.playTracks(all, index: index)),
+          onTap: () => attempt(context, () => audio.playTracks(all, index: index, exact: true)),
           onLongPress: () => trackMenu(context, track, onRemove: onRemove),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
@@ -97,29 +140,31 @@ class TrackTile extends StatelessWidget {
 }
 
 void trackMenu(BuildContext context, Track t, {VoidCallback? onRemove}) {
-  final nav = Navigator.of(context);
-  Widget row(IconData icon, String label, VoidCallback onTap) => ListTile(
+  // The row that was pressed can be rebuilt or scrolled away while the menu is
+  // open, so what the menu does hangs on something that stays.
+  final host = Navigator.of(context, rootNavigator: true).context;
+  Widget row(BuildContext sheet, IconData icon, String label, VoidCallback onTap) => ListTile(
       leading: Icon(icon, color: K.lilac),
       title: Text(label),
       onTap: () {
-        Navigator.pop(context);
+        Navigator.pop(sheet); // the menu itself, not the page below it
         onTap();
       });
   showModalBottomSheet<void>(
     context: context,
     useRootNavigator: true,
     isScrollControlled: true,
-    builder: (_) => SafeArea(
+    builder: (sheet) => SafeArea(
       child: ListView(shrinkWrap: true, children: [
         ListTile(leading: Cover(t.cover, size: 48, radius: 6), title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)), subtitle: Text('${t.artist} · ${t.album}', maxLines: 1, overflow: TextOverflow.ellipsis)),
         const Divider(height: 1, color: K.line),
-        row(Icons.playlist_play_rounded, 'Speel hierna', () => attempt(context, () => audio.playNext(t), done: 'Speelt hierna')),
-        row(Icons.queue_music_rounded, 'Aan wachtrij toevoegen', () => attempt(context, () => audio.addToQueue([t]), done: 'Toegevoegd aan de wachtrij')),
-        row(Icons.playlist_add_rounded, 'Aan playlist toevoegen', () => addToPlaylist(context, [t])),
-        row(Icons.radio_rounded, 'Start radio', () => attempt(context, () => audio.startRadio(track: t))),
-        if (t.albumId > 0) row(Icons.album_rounded, 'Naar album', () => nav.push(MaterialPageRoute(builder: (_) => AlbumScreen(t.albumId)))),
-        if (t.artistId > 0) row(Icons.person_rounded, 'Naar artiest', () => nav.push(MaterialPageRoute(builder: (_) => ArtistScreen(t.artistId)))),
-        if (onRemove != null) row(Icons.remove_circle_outline_rounded, 'Uit deze playlist halen', onRemove),
+        row(sheet, Icons.playlist_play_rounded, 'Speel hierna', () => attempt(host, () => audio.playNext(t), done: 'Speelt hierna')),
+        row(sheet, Icons.queue_music_rounded, 'Aan wachtrij toevoegen', () => attempt(host, () => audio.addToQueue([t]), done: 'Toegevoegd aan de wachtrij')),
+        row(sheet, Icons.playlist_add_rounded, 'Aan playlist toevoegen', () => addToPlaylist(host, [t])),
+        row(sheet, Icons.radio_rounded, 'Start radio', () => attempt(host, () => audio.startRadio(track: t))),
+        if (t.albumId > 0) row(sheet, Icons.album_rounded, 'Naar album', () => openPage(host, AlbumScreen(t.albumId))),
+        if (t.artistId > 0) row(sheet, Icons.person_rounded, 'Naar artiest', () => openPage(host, ArtistScreen(t.artistId))),
+        if (onRemove != null) row(sheet, Icons.remove_circle_outline_rounded, 'Uit deze playlist halen', onRemove),
       ]),
     ),
   );
@@ -129,7 +174,7 @@ void trackMenu(BuildContext context, Track t, {VoidCallback? onRemove}) {
 Future<void> addToPlaylist(BuildContext context, List<Track> tracks) async {
   Json d;
   try {
-    d = await api.get('/api/music/playlists${tracks.length == 1 ? '?track=${tracks.first.id}' : ''}');
+    d = await musicGet('/api/music/playlists${tracks.length == 1 ? '?track=${tracks.first.id}' : ''}');
   } catch (e) {
     if (context.mounted) showMessage(context, e);
     return;
@@ -232,7 +277,10 @@ class MiniPlayer extends StatelessWidget {
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                      Text(t.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 12)),
+                      ValueListenableBuilder<String?>(
+                        valueListenable: audio.problem,
+                        builder: (_, p, __) => Text(p ?? t.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: p == null ? K.muted : K.bad, fontSize: 12)),
+                      ),
                     ]),
                   ),
                   LikeButton(t.id),

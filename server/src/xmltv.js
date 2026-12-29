@@ -4,6 +4,7 @@
 import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
 import { db, now } from './db.js';
+import { fetchPublic } from './outbound.js';
 
 const DAYS = 8, MAX_BYTES = 1024 ** 3, MAX_PROGRAMMES = 500_000, BATCH = 1000;
 const lower = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -59,8 +60,9 @@ export async function* xmltvElements(bytes) {
   }
 }
 
-async function download(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': 'Kinoko/0.1' }, signal: AbortSignal.timeout(10 * 60_000) });
+async function download(url, trusted) {
+  const opts = { headers: { 'User-Agent': 'Kinoko/0.1' }, signal: AbortSignal.timeout(10 * 60_000) }, r = trusted ? await fetch(url, opts) : await fetchPublic(url, opts);
+  if (!r) throw new Error('het adres uit de zenderlijst is niet bereikbaar of ligt in een thuisnetwerk; vul het zelf in als dat klopt');
   if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
   const it = Readable.fromWeb(r.body)[Symbol.asyncIterator]();
   const first = await it.next(), head = first.done ? Buffer.alloc(0) : Buffer.from(first.value);
@@ -72,8 +74,11 @@ async function download(url) {
   return all.pipe(unzip);
 }
 
-/** Reads the guides at `urls` for the channels of one source. What was known is only replaced when something came in. */
-export async function fetchGuide(sourceId, urls) {
+/**
+ * Reads the guides at `urls` for the channels of one source. What was known is only replaced when something came in.
+ * An address for which `trusted` says no was named by the provider, and may only lead to the public internet.
+ */
+export async function fetchGuide(sourceId, urls, trusted = () => false) {
   const ids = new Set(), names = new Map(), t = now(), run = Date.now();
   for (const c of db.prepare('SELECT name, tvg_id FROM iptv_channels WHERE source_id = ?').all(sourceId)) { if (c.tvg_id) ids.add(lower(c.tvg_id)); else names.set(lower(c.name), epgKey(c)); }
   const put = db.prepare('INSERT OR REPLACE INTO epg (source_id, channel, start_at, end_at, title, description, run) VALUES (?,?,?,?,?,?,?)');
@@ -82,7 +87,7 @@ export async function fetchGuide(sourceId, urls) {
   for (const url of urls) {
     const wanted = new Map();   // id in this file → what we file it under
     try {
-      for await (const [kind, tag, body] of xmltvElements(await download(url))) {
+      for await (const [kind, tag, body] of xmltvElements(await download(url, trusted(url)))) {
         if (kind === 'channel') {
           const id = lower(attr(tag, 'id')), keys = ids.has(id) ? [id] : [];
           for (const m of body.matchAll(/<display-name[^>]*>([\s\S]*?)<\/display-name>/g)) { const k = names.get(lower(text(m[1]))); if (k && !keys.includes(k)) keys.push(k); }

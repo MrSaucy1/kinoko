@@ -1,4 +1,4 @@
-import { api, h, state, route, render, go, setView, setToken, act, toast, icon } from './core.js';
+import { api, h, parseData, state, route, render, go, setView, setToken, act, toast, icon } from './core.js';
 import { homeView, gridView, browsePage, browseView, liveView, openDetail, listsView, listView, wrappedView, sharedWrappedView, requestsView } from './views.js';
 import { joinRoomView } from './player.js';
 import { adminView, setupView } from './admin.js';
@@ -47,7 +47,7 @@ export function connectEvents() {
   const ws = events = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/events/ws?token=${encodeURIComponent(state.token)}&device=Web&player=1`);
   const beat = setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 40_000);
   ws.onmessage = (ev) => {
-    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    let m; try { m = parseData(ev.data); } catch { return; }
     window.dispatchEvent(new CustomEvent('kinoko:event', { detail: m }));
     if (m.t === 'resume' && !document.querySelector('.player')) resumeOffer(m);
     if (m.t === 'request') toast(m.status === 'available' ? `${m.title} staat nu in de bibliotheek` : m.status === 'approved' ? `Je verzoek voor ${m.title} is goedgekeurd` : m.status === 'declined' ? `Je verzoek voor ${m.title} is afgewezen${m.note ? `: ${m.note}` : ''}` : `Je verzoek voor ${m.title} is bijgewerkt`);

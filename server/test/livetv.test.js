@@ -123,6 +123,12 @@ test('guide: XMLTV for playlists, packed, in pieces, and usable for series recor
   assert.equal((await call(app, admin, 'PUT', `/api/admin/iptv/${s.id}`, { epgUrl: `${base}/eigen.xml` })).json().programs, 1);
   assert.deepEqual((await guide(s.idOf('NPO 1'), 10)).map((p) => p.title), ['Alleen dit']);
   assert.equal(s.row().proxy, 0);
+  // A provider cannot send this server to an address at home; the admin can.
+  const elsewhere = `${base.replace('127.0.0.1', 'localhost')}/eigen.xml`;
+  s.set([['NPO 1', 'NPO1.nl', 'http://p/g1.ts']], `#EXTM3U x-tvg-url="${elsewhere}"`); await call(app, admin, 'PUT', `/api/admin/iptv/${s.id}`, { epgUrl: '' });
+  await syncSource(s.row(), { force: true }); assert.equal(s.row().epg_found, elsewhere);
+  assert.equal(await syncGuide(s.id), 0); assert.match(s.row().epg_error, /thuisnetwerk/);
+  assert.equal((await call(app, admin, 'PUT', `/api/admin/iptv/${s.id}`, { epgUrl: elsewhere })).json().programs, 1);
   // Cut anywhere, also in the middle of a letter.
   const whole = Buffer.from(xml([prog('a', t, t + 1, 'Één'), prog('b', t, t + 1, 'Twee')])), found = [];
   for await (const e of xmltvElements((async function* () { for (const x of whole) yield Buffer.from([x]); })())) found.push(e[2]);

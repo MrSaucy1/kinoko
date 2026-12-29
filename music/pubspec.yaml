@@ -24,6 +24,9 @@ dependencies:
   # koptelefoonknoppen en Android Auto.
   just_audio: ^0.10.4
   audio_service: ^0.18.18
+  # Audiofocus (telefoontje, navigatiestem, koptelefoon eruit). Zat al in de app
+  # via just_audio; de app handelt onderbrekingen nu zelf af.
+  audio_session: ^0.2.3
 
   # Weten of we op wifi of mobiel zitten: aparte kwaliteit per netwerk en
   # "alleen downloaden via wifi".
@@ -33,6 +36,8 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  # Alleen om in tests een speler zonder telefoon na te bootsen (al aanwezig via just_audio).
+  just_audio_platform_interface: ^4.5.0
 
 flutter:
   uses-material-design: true

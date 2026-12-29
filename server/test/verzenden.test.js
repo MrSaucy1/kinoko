@@ -12,7 +12,9 @@ const { default: fastifyStatic } = await import('@fastify/static');
 const { default: websocket } = await import('@fastify/websocket');
 const { db, HttpError } = await import('../src/db.js');
 const { default: catalogRoutes } = await import('../src/catalog.js');
-const { default: streamRoutes, issueTicket, createHlsSession } = await import('../src/stream.js');
+const { default: streamRoutes, createHlsSession } = await import('../src/stream.js');
+const { issueTicket, sessionOwner } = await import('../src/tickets.js');
+const { userFromToken } = await import('../src/auth.js');
 const { compressReply, pickEncoding } = await import('../src/compress.js');
 const { mediaCors, isMediaUrl } = await import('../src/cors.js');
 const { guarded } = await import('../src/guard.js');
@@ -28,6 +30,7 @@ app.get('/api/klein', async () => ({ ok: true }));
 await app.register(fastifyStatic, { root: dir, index: false, cacheControl: false, setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') });
 test.after(() => app.close());
 const ann = mkUser(), get = (url, headers = {}, method = 'GET') => app.inject({ method, url, headers: { ...bearer(ann.token), ...headers } });
+const owner = sessionOwner(userFromToken(ann.token)), filmTicket = () => issueTicket(owner, { kind: 'file', id: files[0].fileId });
 const files = Array.from({ length: 30 }, () => mkFile());
 fs.writeFileSync(files[0].path, Buffer.alloc(20_000, 65));
 
@@ -49,7 +52,7 @@ test('compression: leaves media, small answers, HEAD and secrets alone', async (
   assert.equal((await get('/foto.jpg', all)).headers['content-encoding'], undefined);
   assert.equal((await get('/api/klein', all)).headers['content-encoding'], undefined);
   const s = await get('/api/geheim', all); assert.equal(s.headers['content-encoding'], undefined); assert.equal(s.headers.etag, undefined); assert.equal(s.headers['cache-control'], 'no-store');
-  const film = await get(`/api/stream/${issueTicket(files[0].fileId)}`, { ...all, range: 'bytes=10-19' });
+  const film = await get(`/api/stream/${filmTicket()}`, { ...all, range: 'bytes=10-19' });
   assert.equal(film.statusCode, 206); assert.equal(film.headers['content-encoding'], undefined); assert.equal(film.payload, 'A'.repeat(10)); assert.equal(film.headers.etag, undefined);
   const head = await get('/api/browse', all, 'HEAD'); assert.equal(head.payload, ''); assert.equal(head.headers['content-encoding'], undefined);
 });
@@ -68,13 +71,13 @@ test('ETag: an unchanged answer is a 304, a change or another account is not', a
 });
 
 test('Chromecast: other sites may read the ticketed media routes and nothing else', async () => {
-  for (const u of ['/api/hls/abc/index.m3u8', '/api/hls/abc/00001.ts', '/api/stream/abc', '/api/stream/abc?download=1', '/api/subs/3/abc.vtt', '/api/peer/2/hls/abc/index.m3u8', '/api/music/stream/abc?q=320']) assert.ok(isMediaUrl(u), u);
-  for (const u of ['/api/home', '/api/play', '/api/music/home', '/api/peer/2/play', '/api/auth/login', '/api/streams', '/api/hls/', '/x?u=/api/hls/abc', '/api/peer/x/hls/a']) assert.ok(!isMediaUrl(u), u);
-  const s = createHlsSession({ path: files[0].path, height: 480, duration: 10 });
+  for (const u of ['/api/hls/abc/index.m3u8', '/api/hls/abc/00001.ts', '/api/stream/abc', '/api/stream/abc?download=1', '/api/subs/3/abc.vtt', '/api/peer/2/ticket_-1/hls/abc/index.m3u8', '/api/peer/2/ticket/music/stream/abc', '/api/music/stream/abc?q=320']) assert.ok(isMediaUrl(u), u);
+  for (const u of ['/api/home', '/api/play', '/api/music/home', '/api/peer/2/play', '/api/peer/2/hls/abc', '/api/peer/2/ticket/play/abc', '/api/auth/login', '/api/streams', '/api/hls/', '/x?u=/api/hls/abc', '/api/peer/x/hls/a']) assert.ok(!isMediaUrl(u), u);
+  const s = createHlsSession({ path: files[0].path, height: 480, duration: 10 }, {}, { owner, ref: { kind: 'file', id: files[0].fileId } });
   const list = await app.inject({ url: `/api/hls/${s.id}/index.m3u8`, headers: { origin: 'https://www.gstatic.com' } });
   assert.equal(list.statusCode, 200); assert.equal(list.headers['access-control-allow-origin'], '*'); assert.equal(list.headers['access-control-allow-credentials'], undefined);
   assert.match(list.headers['content-type'], /mpegurl/); assert.equal(list.headers['content-encoding'], undefined);
-  const film = await app.inject({ url: `/api/stream/${issueTicket(files[0].fileId)}`, headers: { range: 'bytes=0-1' } });
+  const film = await app.inject({ url: `/api/stream/${filmTicket()}`, headers: { range: 'bytes=0-1' } });
   assert.equal(film.headers['access-control-allow-origin'], '*'); assert.match(film.headers['access-control-expose-headers'], /Content-Range/);
   const ask = await app.inject({ method: 'OPTIONS', url: `/api/hls/${s.id}/00000.ts`, headers: { origin: 'https://x.example', 'access-control-request-method': 'GET', 'access-control-request-headers': 'range' } });
   assert.equal(ask.statusCode, 204); assert.match(ask.headers['access-control-allow-headers'], /Range/); assert.ok(!/DELETE|POST/.test(ask.headers['access-control-allow-methods']));

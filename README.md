@@ -35,7 +35,8 @@ install/  Proxmox-helperscript, installer en de root-beheerhulp
 | **Widgets** | Android-widgets voor het startscherm: Kinoko Music met het huidige nummer, hoes en afspelen/pauzeren/volgende; Kinoko met "Verder kijken". |
 | **Muziek** | Eigen muziekbibliotheek: tags en hoezen uit de bestanden, ontbrekende hoezen en artiestfoto's optioneel via MusicBrainz/Cover Art Archive/Wikidata. Albums, artiesten, genres, zoeken met typfouten, playlists (privé of gedeeld), likes, wachtrij en geschiedenis. Afspelen in het origineel of omgezet naar Opus/AAC (96/160/320 kbps). |
 | **Kinoko Music** | Muziek-app in Spotify-stijl: home met dagmixen, zoeken, bibliotheek, album- en artiestpagina's, speler met wachtrij, shuffle/herhalen, liken, playlists maken en delen. Naadloos afspelen en overvloeien, volume gelijktrekken (ReplayGain), meescrollende songteksten, radio en doorspelen, offline downloads, aparte kwaliteit voor wifi en mobiel, scrobbelen naar ListenBrainz/Last.fm, en Kinoko Connect (afspelen overzetten naar een ander apparaat). Android Auto met spraakzoeken. |
-| **Live tv** | Xtream Codes of M3U, één keer ingesteld door de beheerder. |
+| **Zoeken en bladeren** | Zoeken op titel, acteur en regisseur, ook zonder accenten en met typfouten. Alle titels zijn te sorteren en te filteren op genre, jaar, beoordeling, resolutie, bibliotheek en ongezien. |
+| **Live tv** | Xtream Codes of M3U, één keer ingesteld door de beheerder. Met programmagids: van de provider of een XMLTV-adres. |
 | **Archief** | Kanalen en playlists (YouTube, podcasts) bewaren met yt-dlp, periodiek bijgewerkt, in een eigen bibliotheek. yt-dlp installeer en update je vanuit het beheer. |
 | **Casten** | "Afspelen op…": films, afleveringen en muziek afspelen op een Chromecast of een DLNA-apparaat (tv, versterker) in huis, vanuit web en apps. De server stuurt het apparaat aan. |
 | **Opnemen** | Een programma uit de gids opnemen, één keer of als serie. Opnames komen in een eigen bibliotheek, met opslaglimiet en automatisch opruimen. |
@@ -147,10 +148,20 @@ Staat Kinoko achter een reverse proxy op een andere machine, dan gelooft Kinoko
 het doorgegeven adres alleen als die proxy op het lokale netwerk staat. Voor een
 proxy elders: zet `KINOKO_TRUST_PROXY` op het adres van die proxy.
 
+Kinoko accepteert WebSockets (Samen kijken, meldingen) alleen van pagina's op
+zijn eigen adres. Laat de proxy daarom de oorspronkelijke `Host` doorgeven
+(nginx: `proxy_set_header Host $host;`) of vul je adres in bij Beheer → Externe
+toegang. Gebruik je meer adressen, zet de andere dan met komma's ertussen in
+`KINOKO_ORIGINS`. Weigert Kinoko een verbinding, dan staat het adres in het
+logboek van de service.
+
 ## Goed om te weten
 
 - Een apparaat dat 90 dagen niet is gebruikt, wordt vanzelf uitgelogd (aan te passen in Beheer → Overzicht). Onder Apparaten zie je waar je bent ingelogd en log je een apparaat uit.
 - Posters en afbeeldingen zijn zonder inloggen op te vragen; al het andere vraagt een account, een gast-token of een tijdelijke afspeellink.
-- Streams van een gekoppelde server lopen via je eigen server.
+- Afspeel- en downloadlinks horen bij de sessie waarvoor ze zijn gemaakt. Ze stoppen meteen als je dat apparaat uitlogt, het account verdwijnt of de toegang tot de titel vervalt.
+- Streams en afbeeldingen van een gekoppelde server lopen via je eigen server. Wat die server aanlevert wordt gecontroleerd; twee servers in hetzelfde thuisnetwerk koppelen kan gewoon, maar niet met `localhost` als adres.
+- **Gasten bij Samen kijken** zien nooit meer dan wie de kijksessie begon en kunnen niets downloaden. Mag iemand met een account op je server een titel niet zien (kindermodus, afgeschermde bibliotheek), dan staan gasten voor die titel uit tot de host ze in het zijpaneel toelaat. Helemaal uitzetten kan in Beheer → Overzicht.
+- **Omzettingen** hebben een maximum: standaard de helft van het aantal processorkernen (minstens 2), met een videokaart het aantal kernen (minstens 4), en hooguit 3 per gebruiker. Muziek wacht in een rij. Aanpassen kan in Beheer → Transcoderen, stoppen in Beheer → Activiteit.
 - HDR (PQ/HLG) wordt bij transcoderen omgezet naar SDR: op VA-API met `tonemap_vaapi`, anders in software met `zscale`+`tonemap` (ffmpeg met libzimg, standaard op Debian/Ubuntu). Kan dat op jouw ffmpeg niet, dan valt Kinoko terug op omzetten zonder tonemapping. Direct afspelen blijft HDR.
 - Live tv in de browser werkt alleen bij providers die HLS aanbieden; in de apps speelt alles.

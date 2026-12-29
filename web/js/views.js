@@ -718,6 +718,6 @@ export function inviteDialog(code) {
   const url = `${location.origin}/w/${code}`;
   openModal(h('div.stack', h('h2', 'Nodig iemand uit'), h('p.muted', 'Stuur deze link. Wie hem opent kijkt direct mee — pauzeren, spoelen en afspelen gaat voor iedereen tegelijk.'),
     h('div.codebox', h('span.grow', url), h('button.btn.sm', { onclick: () => copyText(url, 'Link gekopieerd') }, icon('copy'), 'Kopieer')),
-    h('div.row', { style: { justifyContent: 'center', gap: '22px', marginTop: '6px' } }, window.qrcode ? (() => { const q = window.qrcode(0, 'M'); q.addData(url); q.make(); return h('div.qr', { html: q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }) }); })() : null,
+    h('div.row', { style: { justifyContent: 'center', gap: '22px', marginTop: '6px' } }, window.qrcode ? qrSvg(url) : null,
       h('div', h('div.faint', { style: { fontSize: '12px', textTransform: 'uppercase', letterSpacing: '.1em' } }, 'Code voor de app'), h('div', { style: { fontSize: '34px', fontWeight: 800, letterSpacing: '.12em' } }, code)))), { small: true });
 }
