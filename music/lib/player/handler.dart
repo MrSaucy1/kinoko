@@ -605,7 +605,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
     _gaveUp = true;
     _wantPlay = false;
     problem.value = message;
-    _player.pause();
+    _player.pause().ignore();
     _broadcast();
   }
 
@@ -687,7 +687,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
   double _remoteVolume = 1;
   double _volumeOf(Track? t) => level(t) * _remoteVolume * _duck;
   void _applyVolume() {
-    if (_fadeTimer == null) _player.setVolume(_volumeOf(current));
+    if (_fadeTimer == null) _player.setVolume(_volumeOf(current)).ignore(); // set again when the next source loads
   }
 
   /// A setting such as volume levelling changed.
@@ -724,8 +724,8 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
     _fadeTimer?.cancel();
     _fadeTimer = Timer.periodic(const Duration(milliseconds: 80), (_) {
       final k = (DateTime.now().difference(started).inMilliseconds / total).clamp(0.0, 1.0);
-      _player.setVolume(_volumeOf(a) * (1 - k));
-      _fader.setVolume(_volumeOf(next.track) * k);
+      _player.setVolume(_volumeOf(a) * (1 - k)).ignore();
+      _fader.setVolume(_volumeOf(next.track) * k).ignore();
     });
   }
 
@@ -759,7 +759,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
     _fadeTimer = null;
     _fadeTo = null;
     _applyVolume();
-    _fader.stop();
+    _fader.stop().ignore();
   }
 
   // ---------------------------------------------------------------- radio
@@ -920,6 +920,9 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
+  /// Lets go of everything that runs by itself. The app never needs it (the
+  /// service lives as long as the process); tests do.
+  @visibleForTesting
   void disposePlayer() {
     _wish++;
     _retryNow();
@@ -930,8 +933,8 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
     for (final t in [_tick, _saveTimer, _stateTimer, _fadeTimer, _qualityTimer]) {
       t?.cancel();
     }
-    _fader.dispose();
-    _player.dispose();
+    _fader.stop();
+    _player.stop();
   }
 
   // ---------------------------------------------------------------- Android Auto
