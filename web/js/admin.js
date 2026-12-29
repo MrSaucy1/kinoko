@@ -1,68 +1,11 @@
 // Admin GUI + first-run onboarding. The panels are shared between the two.
 import { api, h, icon, state, go, setView, openModal, toast, act, copyText, confirmDialog, fmtDate, fmtSize, setToken, qrSvg } from './core.js';
 import { shell } from './views.js';
+import { librariesPanel, reviewPanel, restoreBackup } from './library.js';
 
 // ---------------------------------------------------------------------------
 // Shared panels
 // ---------------------------------------------------------------------------
-function folderPicker(onPick) {
-  const list = h('div.folder-list'), where = h('div.codebox');
-  let current = '/';
-  async function open(path) {
-    try {
-      const d = await api(`/api/admin/browse?path=${encodeURIComponent(path)}`);
-      current = d.path; where.textContent = d.path;
-      list.replaceChildren(d.parent !== null && h('button', { type: 'button', onclick: () => open(d.parent) }, icon('back'), '..'),
-        d.dirs.map((n) => h('button', { type: 'button', onclick: () => open(d.path === '/' ? `/${n}` : `${d.path}/${n}`) }, icon('folder'), n)),
-        !d.dirs.length && h('p.muted', { style: { padding: '12px 14px' } }, 'Geen submappen.'));
-    } catch (e) { toast(e.message, 'bad'); }
-  }
-  const m = openModal(h('div.stack', h('h2', 'Kies een map'), h('p.muted', 'Blader naar de map waar je films of series staan (bijvoorbeeld een gekoppelde NAS-share onder /mnt).'), where, list,
-    h('div.row', h('span.spacer'), h('button.btn.primary', { onclick: () => { onPick(current); m.close(); } }, 'Deze map kiezen'))), { small: true });
-  open('/mnt').catch(() => open('/'));
-}
-
-function libraryForm(onDone) {
-  let type = 'movies'; const paths = [];
-  const name = h('input.input', { placeholder: 'Films', required: true });
-  const pathBox = h('div.stack', { style: { gap: '8px' } });
-  const types = h('div.row');
-  const KIND = { movies: ['Films', 'film', 'Eén bestand per film'], shows: ['Series', 'tv', 'Mappen met seizoenen'], music: ['Muziek', 'vol', 'Artiest / album / nummers'] };
-  const drawTypes = () => types.replaceChildren(Object.keys(KIND).map((t) => h(`button.option${t === type ? '.on' : ''}`, { type: 'button', style: { flex: 1 }, onclick: () => { type = t; if (!name.value || ['Films', 'Series', 'Muziek'].includes(name.value)) name.value = KIND[t][0]; drawTypes(); } },
-    h('div.ico', icon(KIND[t][1])), h('div', h('b', KIND[t][0]), h('span', KIND[t][2])))));
-  const drawPaths = () => pathBox.replaceChildren(paths.map((p, i) => h('div.codebox', h('span.grow', p), h('button', { type: 'button', 'aria-label': 'Verwijder map', onclick: () => { paths.splice(i, 1); drawPaths(); } }, icon('x')))),
-    h('button.btn', { type: 'button', onclick: () => folderPicker((p) => { if (!paths.includes(p)) paths.push(p); drawPaths(); }) }, icon('folder'), paths.length ? 'Nog een map' : 'Map kiezen'));
-  const shared = h('input', { type: 'checkbox', checked: true });
-  name.value = 'Films'; drawTypes(); drawPaths();
-  const m = openModal(h('form.stack', { onsubmit: (e) => { e.preventDefault(); act(e.submitter, async () => {
-    await api('/api/admin/libraries', { method: 'POST', body: { name: name.value, type, paths, shared: shared.checked } });
-    toast('Bibliotheek toegevoegd — scannen is gestart'); m.close(); onDone();
-  }); } }, h('h2', 'Bibliotheek toevoegen'), types, h('label.field', h('span', 'Naam'), name), h('div.field', h('span', 'Mappen'), pathBox),
-    h('label.row', h('span.switch', shared, h('i')), h('span', 'Delen met gekoppelde servers')), h('button.btn.primary', 'Toevoegen en scannen')), { small: true });
-}
-
-function librariesPanel() {
-  const box = h('div.stack'); let timer;
-  async function draw() {
-    let d; try { d = await api('/api/admin/libraries'); } catch { return; }
-    const scan = d.scan;
-    box.replaceChildren(
-      d.libraries.length ? h('div.list', d.libraries.map((l) => h('div.list-item', h('div.option', { style: { width: 'auto', padding: '8px', border: 0, background: 'none', cursor: 'default' } }, h('div.ico', icon(l.type === 'movies' ? 'film' : l.type === 'music' ? 'vol' : 'tv'))),
-        h('div.grow', h('b', l.name), h('small', l.paths.join(' · ')), h('small', `${l.titles} ${l.type === 'music' ? 'albums' : 'titels'} · ${l.files} ${l.type === 'music' ? 'nummers' : 'bestanden'}${l.shared ? ' · gedeeld met koppelingen' : ''}`)),
-        l.type !== 'music' && h('label.row', { title: 'Kleine voorbeeldplaatjes bij het spoelen. Het maken kost eenmalig rekentijd per bestand.' }, h('span.switch', h('input', { type: 'checkbox', checked: l.trickplay, onchange: (e) => act(null, async () => { await api(`/api/admin/libraries/${l.id}`, { method: 'PUT', body: { trickplay: e.target.checked } }); toast(e.target.checked ? 'Previews worden op de achtergrond gemaakt' : 'Previews uitgezet'); }) }), h('i')), h('small', 'Spoel-previews')),
-        h('button.btn.sm.danger', { onclick: async () => { if (await confirmDialog('Bibliotheek verwijderen?', `"${l.name}" verdwijnt uit Kinoko. Je bestanden op schijf blijven staan.`, 'Verwijderen')) { await api(`/api/admin/libraries/${l.id}`, { method: 'DELETE' }); draw(); } } }, icon('trash')))))
-        : h('p.muted', 'Nog geen bibliotheken. Voeg een map met films of series toe.'),
-      scan.running && h('div.note', h('b', scan.phase === 'scan' ? `Scannen: ${scan.library}` : `Bezig met ${scan.phase}…`), scan.total > 0 && scan.phase === 'scan' && h('div.progress', { style: { marginTop: '10px' } }, h('i', { style: { width: `${(scan.done / scan.total) * 100}%` } }))),
-      scan.error && h('div.note.warn', scan.error),
-      h('div.row', h('button.btn.primary', { onclick: () => libraryForm(draw) }, icon('plus'), 'Bibliotheek toevoegen'),
-        d.libraries.length ? h('button.btn', { disabled: scan.running, onclick: () => act(null, async () => { await api('/api/admin/scan', { method: 'POST' }); toast('Scan gestart'); draw(); }) }, icon('refresh'), 'Nu scannen') : null));
-    clearTimeout(timer);
-    if (scan.running && box.isConnected) timer = setTimeout(draw, 1500);
-  }
-  draw();
-  return box;
-}
-
 function metadataPanel(compact = false) {
   const box = h('div.stack');
   async function draw() {
@@ -75,10 +18,8 @@ function metadataPanel(compact = false) {
       h('label.field', h('span', 'Taal van metadata (alleen met TMDB)'), lang),
       h('div.row', h('button.btn.primary', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/metadata', { method: 'PUT', body: { tmdbKey: key.value, lang: lang.value } }); toast('Opgeslagen'); draw(); }) }, 'Opslaan'),
         !compact && h('button.btn', { onclick: () => act(null, async () => { await api('/api/admin/metadata/refresh', { method: 'POST', body: { all: true } }); toast('Alle metadata wordt opnieuw opgehaald'); }) }, icon('refresh'), 'Alles opnieuw ophalen')),
-      !compact && d.unmatched.length ? h('div.section', h('h2', 'Niet herkend', h('span.badge.warn', d.unmatched.length)), h('p.muted', { style: { marginBottom: '10px' } }, 'Plak de IMDb-link van de juiste titel om hem handmatig te koppelen.'),
-        h('div.list', d.unmatched.map((t) => { const inp = h('input.input', { placeholder: 'https://www.imdb.com/title/tt…', style: { maxWidth: '300px', height: '38px' } });
-          return h('div.list-item', h('div.grow', h('b', t.title), h('small', `${t.kind === 'movie' ? 'Film' : 'Serie'}${t.year ? ' · ' + t.year : ''}`)), inp,
-            h('button.btn.sm', { onclick: (e) => act(e.currentTarget, async () => { await api(`/api/admin/titles/${t.id}/match`, { method: 'POST', body: { imdb: inp.value } }); toast('Gekoppeld'); draw(); }) }, 'Koppel')); }))) : null);
+      !compact && h('p.muted', { style: { fontSize: '13px' } }, 'This product uses the TMDB API but is not endorsed or certified by TMDB. ', h('a', { href: 'https://www.themoviedb.org', target: '_blank', rel: 'noopener' }, 'themoviedb.org')),
+      !compact && d.unmatched.length ? h('div.row', h('a.btn', { href: '/beheer/nakijken' }, icon('search'), `${d.unmatched.length} titels zonder gegevens`)) : null);
   }
   draw();
   return box;
@@ -159,6 +100,7 @@ function remotePanel(compact = false) {
 const PAGES = {
   '': ['Overzicht', 'home', dashboard],
   bibliotheken: ['Bibliotheken', 'folder', () => page('Bibliotheken', 'Mappen met films en series. Kinoko scant ze automatisch en haalt posters, cast en genres erbij.', librariesPanel())],
+  nakijken: ['Nakijken', 'search', () => page('Nakijken', 'Wat Kinoko niet herkende of niet meer kan vinden.', reviewPanel())],
   metadata: ['Metadata', 'tag', () => page('Metadata', 'Waar titels, posters, acteurs en genres vandaan komen.', metadataPanel(), ratingsSection(), musicSection())],
   transcoderen: ['Transcoderen', 'chip', () => page('Transcoderen', 'Als iemand een lagere kwaliteit kiest, zet de server de video live om — het liefst op de videokaart.', transcodePanel(), markersSection())],
   activiteit: ['Activiteit', 'play', activityPage],
@@ -471,15 +413,19 @@ async function backupsPage() {
       if (!r.ok) throw new Error('Downloaden is mislukt.');
       const a = h('a', { href: URL.createObjectURL(await r.blob()), download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     });
+    const pick = h('input', { type: 'file', accept: '.db', hidden: true, onchange: () => { const [file] = pick.files; pick.value = ''; if (file) restoreBackup({ file }, draw); } });
     main.replaceChildren(h('h1', 'Back-ups'), h('p.lead', lead),
+      d.pending && h('div.note.warn', { style: { marginBottom: '18px' } }, h('b', 'Er staat een back-up klaar om terug te zetten. '), d.pending.message, h('div.row', { style: { marginTop: '10px' } }, h('button.btn.sm', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/backups/restore', { method: 'DELETE' }); toast('Geannuleerd'); draw(); }) }, 'Toch niet terugzetten'))),
       h('div.section', h('div.card-box.stack',
         h('label.row', h('input', { type: 'checkbox', checked: d.daily, onchange: (e) => act(null, async () => { await api('/api/admin/backups', { method: 'PUT', body: { daily: e.target.checked } }); toast('Opgeslagen'); }) }), h('span', 'Elke dag automatisch een back-up maken')),
         h('label.field', h('span', 'Aantal back-ups om te bewaren'), h('div.row', keep, h('button.btn', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/backups', { method: 'PUT', body: { keep: Number(keep.value) } }); toast('Opgeslagen'); }) }, 'Opslaan'))),
-        h('div.row', h('button.btn.primary', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/backups', { method: 'POST' }); toast('Back-up gemaakt'); await draw(); }) }, icon('download'), 'Nu een back-up maken')))),
+        h('div.row.wrap', h('button.btn.primary', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/backups', { method: 'POST' }); toast('Back-up gemaakt'); await draw(); }) }, icon('download'), 'Nu een back-up maken'),
+          h('button.btn', { onclick: () => pick.click() }, icon('folder'), 'Bestand terugzetten'), pick))),
       h('div.section', h('h2', 'Bewaarde back-ups'), d.backups.length ? h('div.list', d.backups.map((b) => h('div.list-item', h('div.grow', h('b', fmtDate(b.created_at)), h('small', `${b.name} · ${fmtSize(b.size)}`)),
+        h('button.btn.sm', { onclick: () => restoreBackup({ name: b.name }, draw) }, icon('refresh'), 'Terugzetten'),
         h('button.btn.sm', { onclick: () => download(b.name) }, icon('download'), 'Downloaden'),
         h('button.btn.sm.danger', { 'aria-label': 'Verwijderen', onclick: async () => { if (await confirmDialog('Back-up verwijderen?', `${b.name} wordt van de server gewist.`, 'Verwijderen')) { await api(`/api/admin/backups/${b.name}`, { method: 'DELETE' }); draw(); } } }, icon('trash'))))) : h('p.muted', 'Nog geen back-ups.')),
-      h('p.muted', { style: { fontSize: '13px' } }, 'Een back-up bevat ook wachtwoord-hashes en de sleutels van gekoppelde servers en diensten (live tv, TMDB, Radarr). Inloggen met een back-up kan niet, behalve met kopieën van vóór deze versie; die verdwijnen vanzelf uit de lijst. Bewaar een gedownloade kopie op een veilige plek.'));
+      h('p.muted', { style: { fontSize: '13px' } }, 'Een back-up bevat ook wachtwoord-hashes en de sleutels van gekoppelde servers en diensten (live tv, TMDB, Radarr). Posters, ondertitels en spoel-previews zitten er niet in; die maakt Kinoko opnieuw. Met een back-up kan niemand inloggen, behalve met kopieën van vóór deze versie; die verdwijnen vanzelf uit de lijst. Bewaar een gedownloade kopie op een veilige plek.'));
   }
   draw().catch((e) => toast(e.message, 'bad'));
 }

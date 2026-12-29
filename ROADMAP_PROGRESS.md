@@ -47,7 +47,7 @@ Je kunt ook in één keer alles tot een bepaalde fase nemen door die branch rech
 
 ### Wat je op een bestaande installatie doet
 
-1. **Maak eerst een back-up van de database** (kopieer `/var/lib/kinoko/kinoko.db` terwijl Kinoko stilstaat; vanaf fase 1 kan het ook via Beheer → Back-ups). Fase 6 herbouwt de tabel met bibliotheken; de migraties 1–9 draaien vanzelf bij de eerste start.
+1. **Maak eerst een back-up van de database** (Beheer → Back-ups. Staat er een versie van vóór fase 1, stop Kinoko dan en kopieer `kinoko.db`, `kinoko.db-wal` en `kinoko.db-shm` samen: alleen `kinoko.db` is niet compleet). Fase 6 herbouwt de tabel met bibliotheken; de migraties 1–9 draaien vanzelf bij de eerste start.
 2. Druk op **Kinoko bijwerken**. De eerste keer gebruikt die run nog de oude helper en zet de nieuwe neer; daarna haalt de helper zijn eigen updates rechtstreeks uit de repository. Controleer: `ls -l /usr/local/bin/kinoko-helper` → `root root`, `-rwxr-xr-x`.
 3. Draait iemand van een **eigen fork**: één keer `install.sh` opnieuw als root, zodat `/etc/kinoko/repo` naar die fork wijst.
 4. **Reverse proxy buiten je netwerk?** Zet `KINOKO_TRUST_PROXY` (fase 2), anders ziet Kinoko het adres van de proxy als bezoeker. Voor je cloudflared-container in hetzelfde netwerk hoeft dit niet.

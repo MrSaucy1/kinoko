@@ -44,7 +44,7 @@ install/  Proxmox-helperscript, installer en de root-beheerhulp
 | **Voorkeuren per serie** | De gekozen audiotaal en ondertitel gelden vanzelf voor de volgende afleveringen. Ondertitels zijn per 0,1 s te verschuiven. |
 | **Verder op een ander apparaat** | Pauzeer je ergens, dan vraagt een ander open apparaat of je daar verder wilt kijken. |
 | **Limiet per gebruiker** | De beheerder stelt per account een maximale streamkwaliteit in. |
-| **Back-ups** | Dagelijks een kopie van de database; in het beheer te maken en te downloaden. |
+| **Back-ups** | Dagelijks een kopie van de database; in het beheer te maken, te downloaden en terug te zetten. |
 | **Meldingen** | Webhooks (Discord of algemene JSON) bij een nieuwe titel, een kijker, een afgeronde scan of een fout. |
 | **Kindermodus** | Leeftijdsclassificatie per titel (Kijkwijzer: AL/6/9/12/14/16/18, uit TMDB, Wikidata of `.nfo`). Per gebruiker een maximale leeftijd; alles daarboven is overal verborgen. Optioneel een eenvoudige home. |
 | **Spoel-previews** | Voorbeeldplaatjes bij het spoelen in web, mobiel en tv; per bibliotheek aan te zetten. |
@@ -84,6 +84,58 @@ gekoppeld op `/mnt/media`; de bestanden moeten voor "anderen" leesbaar zijn.
 
 Bijwerken kan via *Beheer → Overzicht → Kinoko bijwerken*.
 
+De instellingen van de service (poort, datamap, `KINOKO_…`) staan in
+`/etc/kinoko/kinoko.env`. Het installatiescript opnieuw draaien laat dat bestand
+met rust; alleen een `KINOKO_PORT` die je op dat moment meegeeft vervangt de
+poort. Na een wijziging: `systemctl restart kinoko`.
+
+## Back-up en terugzetten
+
+Kinoko maakt elke dag een back-up van de database in `KINOKO_DATA/backups`
+(standaard `/var/lib/kinoko/backups`), en ook vlak voordat een nieuwe versie de
+database aanpast. Er zitten accounts, voortgang, lijsten en instellingen in;
+geen media, posters, ondertitels of spoel-previews.
+
+**Terugzetten**: *Beheer → Back-ups → Terugzetten*, met een back-up uit de lijst
+of een eigen bestand. Kinoko controleert het bestand, bewaart eerst de huidige
+stand als back-up en herstart. Draait Kinoko niet als service (bijvoorbeeld met
+`npm start`), dan staat er dat je het zelf moet stoppen en starten. Daarna logt
+iedereen opnieuw in.
+
+**Met de hand**, als het beheer niet meer opent:
+
+```bash
+systemctl stop kinoko
+cd /var/lib/kinoko
+mkdir -p oud && mv kinoko.db* oud/          # ook kinoko.db-wal en kinoko.db-shm
+cp backups/kinoko-JJJJMMDD-UUMMSS.db kinoko.db
+chown kinoko:kinoko kinoko.db
+systemctl start kinoko
+```
+
+Laat nooit een oude `kinoko.db-wal` naast een teruggezette `kinoko.db` staan:
+SQLite speelt die wijzigingen dan opnieuw af. Zelf `kinoko.db` kopiëren kan
+alleen terwijl Kinoko netjes is gestopt; draait het nog, gebruik dan een back-up
+uit het beheer.
+
+## Mappen en bestandsnamen
+
+De gewone namen van Plex, Jellyfin, Sonarr en Radarr werken:
+
+```
+Films/Titel (2009)/Titel (2009).mkv            ook met {tmdb-123}, [imdbid-tt1234567], {edition-Director's Cut}, - cd1
+Series/Titel (2011)/Season 01/Titel S01E02.mkv      seizoensmappen in veel talen; Specials = seizoen 0
+Series/Titel/Titel S01E01-E02.mkv                   meer afleveringen in één bestand
+Series/Titel/Titel 2024-03-05.mkv                   programma's op datum
+Anime/Titel/[Groep] Titel - 1015.mkv                doorlopende nummering
+Titel (2009).nl.forced.srt, Titel (2009).en.sdh.srt, Subs/2_English.srt      losse ondertitels, ook later toegevoegd
+```
+
+- **Schijf of netwerkmap weg?** Kinoko verwijdert dan niets. Titels staan er als "niet beschikbaar" en alles gaat verder zodra de map terug is. Is een map ineens leeg of voor een groot deel weg, dan staat er een melding in *Beheer → Bibliotheken*.
+- Een los verwijderd bestand verdwijnt na 30 dagen uit de database (aan te passen). Wat iemand heeft bekeken of op een lijst zette, blijft bewaard tot je het zelf opruimt bij *Beheer → Nakijken*.
+- **Hernoemen en verplaatsen** kan: voortgang, lijsten en likes gaan mee.
+- **Niet herkend of verkeerd gekoppeld?** *Beheer → Nakijken*, of het tandwiel op de pagina van een titel. Wat je zelf invult of kiest, wordt vastgezet.
+
 ## Apps
 
 De APK's staan bij de [release `latest`](../../releases/tag/latest):
@@ -122,7 +174,9 @@ cd music && flutter pub get && flutter analyze && flutter test
 ```
 
 Instellingen via omgevingsvariabelen: `KINOKO_PORT`, `KINOKO_DATA`,
-`KINOKO_FFMPEG`, `KINOKO_FFPROBE`.
+`KINOKO_FFMPEG`, `KINOKO_FFPROBE`. Start iets anders dan systemd of Docker Kinoko
+vanzelf opnieuw, zet dan `KINOKO_RESTART=auto`, zodat terugzetten zelf herstart
+(`manual` voor het omgekeerde).
 
 ## fail2ban / CrowdSec
 
@@ -164,3 +218,4 @@ logboek van de service.
 - **Omzettingen** hebben een maximum: standaard de helft van het aantal processorkernen (minstens 2), met een videokaart het aantal kernen (minstens 4), en hooguit 3 per gebruiker. Muziek wacht in een rij. Aanpassen kan in Beheer → Transcoderen, stoppen in Beheer → Activiteit.
 - HDR (PQ/HLG) wordt bij transcoderen omgezet naar SDR: op VA-API met `tonemap_vaapi`, anders in software met `zscale`+`tonemap` (ffmpeg met libzimg, standaard op Debian/Ubuntu). Kan dat op jouw ffmpeg niet, dan valt Kinoko terug op omzetten zonder tonemapping. Direct afspelen blijft HDR.
 - Live tv in de browser werkt alleen bij providers die HLS aanbieden; in de apps speelt alles.
+- Bronnen: This product uses the TMDB API but is not endorsed or certified by TMDB. Verder Cinemeta, Wikidata, MusicBrainz en OpenSubtitles.
