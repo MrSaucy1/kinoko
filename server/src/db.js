@@ -662,6 +662,7 @@ export const MIGRATIONS = [
         CREATE INDEX IF NOT EXISTS files_size ON files(size);
         CREATE INDEX IF NOT EXISTS files_missing ON files(title_id) WHERE missing_since IS NOT NULL;
       `);
+      d.exec("UPDATE files SET subs_done = 1 WHERE id IN (SELECT file_id FROM subtitles WHERE source = 'embedded')");
       d.prepare("UPDATE episodes SET added_at = CAST(strftime('%s', 'now') AS INTEGER)").run();
     },
   },
