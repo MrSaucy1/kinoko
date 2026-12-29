@@ -167,4 +167,24 @@ void main() {
     expect(engine.opened.last.start, 310);
     expect(engine.isPlaying, isTrue);
   });
+
+  room('the room moves to a season that was not fetched yet, and the old session ends', (tester, server) async {
+    await join(tester, server);
+    final two = show(7);
+    two['seasons'] = [...two['seasons'] as List, {'season': 2, 'count': 1, 'episodes': []}];
+    c.detail!['seasons'] = two['seasons'];
+    server.on('GET /api/titles/7', (q) => q.query['season'] == '2'
+        ? {...show(7), 'seasons': [{'season': 2, 'count': 1, 'episodes': [{'id': 4, 'season': 2, 'episode': 1, 'name': 'Afl 4', 'versions': [version(104)]}]}]}
+        : FakeError(500, 'x'));
+    c.source!['sessionId'] = 'peer-session';
+    server.on('POST /api/watch/ABC234/play', (_) => {'fileId': 104, 'method': 'remux', 'mode': 'hls', 'url': '/f4', 'sessionId': 'n', 'duration': 1200, 'state': state(false, 0)});
+    socket.say({'t': 'load', 'byId': 'u2', 'room': {...info(104), 'episode': {'id': 4, 'season': 2, 'episode': 1, 'name': 'Afl 4'}}, 'state': state(false, 0)});
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(c.episode!['id'], 4);
+    expect(c.versions.single['fileId'], 104);
+    final play = server.to('POST /api/watch/ABC234/play').last.body;
+    expect((play['caps'] as Json)['v'], 2);
+    expect(server.to('DELETE /api/hls/peer-session'), hasLength(1));
+  });
 }

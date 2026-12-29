@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:kinoko/player/engine.dart';
 import 'package:kinoko/player/tracks.dart';
+import 'package:kinoko/services/player_prefs.dart';
 
 /// A player that does what the test says, with the event order of media_kit:
 /// opening first resets everything to zero, then the new file reports its duration.
@@ -114,6 +115,8 @@ class FakeEngine implements MediaEngine {
 
   @override
   Future<void> setSubtitleDelay(int ms) async => log.add('delay $ms');
+  @override
+  void setSubtitleLook(PlayerPrefs prefs) => log.add('look ${prefs['subSize']}');
   @override
   Future<void> setVolume(double percent) async => log.add('volume $percent');
   @override

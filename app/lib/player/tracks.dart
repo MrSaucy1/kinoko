@@ -72,10 +72,17 @@ SubPick pickSubtitle(SubWish wish, List<Json> server, List<MediaTrack> embedded,
     if (s != null) return SubPick(server: s);
   }
   if (wish.lang.isEmpty) return const SubPick();
-  final s = server.where((s) => normLang(s['lang']) == wish.lang).firstOrNull;
-  if (s != null) return SubPick(server: s);
-  return SubPick(embedded: embedded.where((t) => normLang(t.language) == wish.lang).firstOrNull);
+  // "Forced" lines only cover the foreign parts of a film: the last resort.
+  final mine = server.where((s) => normLang(s['lang']) == wish.lang);
+  final whole = mine.where((s) => s['forced'] != true).firstOrNull;
+  if (whole != null) return SubPick(server: whole);
+  final e = embedded.where((t) => normLang(t.language) == wish.lang).firstOrNull;
+  return e != null ? SubPick(embedded: e) : SubPick(server: mine.firstOrNull);
 }
+
+/// Whether the player's words mean that it cannot show this file, rather than
+/// that it could not get at it.
+bool cannotPlay(String error) => RegExp(r'recogni[sz]e file format|initiali[sz]e .*(decoder|codec)|open codec|no video or audio streams', caseSensitive: false).hasMatch(error);
 
 /// Keeps the viewer's quality when switching to a file that may not offer it:
 /// the same, else the nearest lower one, else the original.

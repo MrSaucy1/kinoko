@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kinoko/core/api.dart';
 import 'package:kinoko/core/theme.dart';
+import 'package:kinoko/services/player_prefs.dart';
 import 'package:kinoko/services/progress.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -83,6 +84,7 @@ Future<void> signIn({Map<String, Object> prefs = const {}}) async {
   SharedPreferences.setMockInitialValues({'server_url': 'http://k.test:8096', 'token': 'x', 'user': '{"id":1,"name":"Test"}', 'intro_seen': true, ...prefs});
   await api.load();
   Progress.instance.reset();
+  PlayerPrefs.instance.reset();
 }
 
 bool _fonts = false;
