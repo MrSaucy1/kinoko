@@ -3,15 +3,18 @@
 import { test, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import http from 'node:http';
 import { makeApp, mkUser, mkFile, call, tmp } from './helpers.js';
 const { db, sha256 } = await import('../src/db.js');
 const { run, ffmpegAvailable } = await import('../src/ffmpeg.js');
+const hasFfmpeg = !!(await ffmpegAvailable());
 const { default: streamRoutes, transcodeSessions } = await import('../src/stream.js');
 const { default: activityRoutes } = await import('../src/activity.js');
 const { default: watchRoutes } = await import('../src/watch.js');
 const { default: federationRoutes } = await import('../src/federation.js');
+const { default: castRoutes, addDevice } = await import('../src/cast.js');
 
-const app = await makeApp(streamRoutes, activityRoutes, watchRoutes, federationRoutes);
+const app = await makeApp(streamRoutes, activityRoutes, watchRoutes, federationRoutes, castRoutes);
 const base = await app.listen({ port: 0, host: '127.0.0.1' });
 after(() => app.close());
 const admin = mkUser('admin', 'Baas'), ann = mkUser('user', 'Ann'), bob = mkUser('user', 'Bob'), cor = mkUser('user', 'Cor');
@@ -102,7 +105,7 @@ test('somebody who lost access does not get in through a shared conversion', asy
   await stopAll();
 });
 
-test('viewers of one conversion at different places in the film take turns and both get their pictures', { skip: !(await ffmpegAvailable()) && 'ffmpeg is niet geïnstalleerd' }, async () => {
+test('viewers of one conversion at different places in the film take turns and both get their pictures', { skip: !hasFfmpeg && 'ffmpeg is niet geïnstalleerd' }, async () => {
   const file = path.join(tmp('duo-'), 'film.mkv');
   assert.equal((await run('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=192x108:r=24:d=400', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', file], { timeout: 120_000 })).code, 0);
   const f = mkFile({ libraryId: lib, file }); db.prepare("UPDATE files SET duration = 400, height = 108, width = 192, acodec = '' WHERE id = ?").run(f.fileId);
@@ -112,7 +115,7 @@ test('viewers of one conversion at different places in the film take turns and b
   for (let i = 0; i < 3; i++) assert.deepEqual(await Promise.all([get(a, 85 + i), get(b, i)]), [[200, 0x47], [200, 0x47]], `ronde ${i}`);
 });
 
-test('a remux passes through a linked server, and an older server on the other side is not given one', { skip: !(await ffmpegAvailable()) && 'ffmpeg is niet geïnstalleerd' }, async () => {
+test('a remux passes through a linked server, and an older server on the other side is not given one', { skip: !hasFfmpeg && 'ffmpeg is niet geïnstalleerd' }, async () => {
   const file = path.join(tmp('door-'), 'film.mkv');
   assert.equal((await run('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=192x108:r=24:d=20', '-f', 'lavfi', '-i', 'sine=d=20', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-c:a', 'ac3', file])).code, 0);
   const f = linked(); db.prepare("UPDATE files SET path = ?, duration = 20, height = 108, width = 192, acodec = 'ac3' WHERE id = ?").run(file, f.source.fileId);
@@ -123,4 +126,31 @@ test('a remux passes through a linked server, and an older server on the other s
   assert.deepEqual([init.statusCode, init.headers['content-type'], init.rawPayload.toString('latin1', 4, 8)], [200, 'video/mp4', 'ftyp']); assert.deepEqual([piece.statusCode, piece.rawPayload.toString('latin1', 4, 8)], [200, 'moof']);
   const old = (await app.inject({ method: 'POST', url: '/api/federation/play', headers: { authorization: `Peer ${key}` }, payload: { fileId: f.source.fileId, quality: 'original', caps } })).json();
   assert.equal(old.method, 'transcode');
+});
+
+test('casting: the next film on a device, and stopping, free the previous conversion; other viewers keep theirs', async () => {
+  const sockets = new Set(); let refuse = false;
+  const tv = http.createServer((req, res) => { req.resume(); req.on('end', () => { res.statusCode = refuse ? 500 : 200; res.end(); }); }); tv.on('connection', (s) => sockets.add(s));
+  await new Promise((r) => tv.listen(0, '127.0.0.1', r));
+  for (const id of ['tv1', 'tv2']) addDevice({ id, kind: 'dlna', name: id, host: '127.0.0.1', control: `http://127.0.0.1:${tv.address().port}/avt` });
+  try {
+    await limit(2, 2);
+    const films = Array.from({ length: 4 }, () => mkFile({ libraryId: lib }).fileId), cast = async (who, dev, fileId) => (await call(app, who, 'POST', `/api/cast/${dev}/play`, { fileId, quality: '360' })).statusCode;
+    const mine = await play(bob, films[0], '480');
+    for (const f of films) assert.equal(await cast(ann, 'tv1', f), 200);
+    assert.equal(transcodeSessions().length, 2);
+    // Full, and the device is Ann's: Cor does not get in, and that costs Ann nothing.
+    assert.equal(await cast(cor, 'tv1', films[1]), 503); assert.equal(transcodeSessions().length, 2); assert.equal((await call(app, ann, 'POST', '/api/cast/tv1/control', { cmd: 'pause' })).statusCode, 200);
+    assert.equal((await call(app, cor, 'POST', '/api/cast/tv1/control', { cmd: 'stop' })).statusCode, 404);
+    assert.equal(await cast(ann, 'tv2', films[1]), 503, 'another device is another film');
+    // Stopping frees the place, also when the device no longer answers.
+    refuse = true; assert.equal((await call(app, ann, 'POST', '/api/cast/tv1/control', { cmd: 'stop' })).statusCode, 502);
+    assert.equal(transcodeSessions().length, 1); assert.equal((await app.inject({ url: mine.url })).statusCode, 200, 'Bob watches on');
+    // A device that refuses the film leaves no conversion behind.
+    assert.equal(await cast(ann, 'tv1', films[2]), 502); assert.equal(transcodeSessions().length, 1); refuse = false;
+    // Taking over somebody's device ends what played there.
+    await limit(4, 2); assert.equal(await cast(ann, 'tv1', films[1]), 200); assert.equal(await cast(cor, 'tv1', films[2]), 200); assert.equal(transcodeSessions().length, 2);
+    assert.equal((await call(app, cor, 'POST', '/api/cast/tv1/control', { cmd: 'stop' })).statusCode, 200); assert.equal(transcodeSessions().length, 1);
+    assert.equal((await app.inject({ url: mine.url })).statusCode, 200);
+  } finally { for (const s of sockets) s.destroy(); tv.close(); }
 });
