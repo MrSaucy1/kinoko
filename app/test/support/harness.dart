@@ -96,7 +96,7 @@ Future<void> _loadFonts() async {
   final l = FontLoader('Roboto');
   for (final f in ['Regular', 'Medium', 'Bold', 'Black']) {
     final file = File('${dir.path}/Roboto-$f.ttf');
-    if (file.existsSync()) l.addFont(file.readAsBytes().then((b) => ByteData.view(b.buffer)));
+    if (file.existsSync()) l.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
   }
   await l.load();
 }
