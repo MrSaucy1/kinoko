@@ -230,7 +230,7 @@ export default async function routes(app) {
       if (file.peer_id) throw new HttpError(400, 'Titels van een gekoppelde server kunnen nog niet gecast worden.');
       const lim = applyLimit(file, { quality: b.quality || 'original', caps: device.kind === 'chromecast' ? CHROMECAST_CAPS : 'any' }, limitFor(req.user));
       const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, device: device.name, tickets: [] };
-      const play = stripOriginal(playLocal(file, lim.body, ctx), lim.capped);
+      const play = stripOriginal(await playLocal(file, lim.body, ctx), lim.capped);
       // Its own entry next to what this browser or phone is playing itself; it lasts as long as the device keeps fetching.
       trackPlay(ctx, file, play, ctx.tickets, { transfer: true });
       url = base + play.url; type = play.mode === 'hls' ? 'application/x-mpegURL' : (MIME[file.container] || 'video/mp4');

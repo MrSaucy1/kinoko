@@ -78,7 +78,7 @@ export const relay = (peer, path, owner, ref, opts = {}) => `/api/peer/${peer.id
 export async function remotePlay(file, body, ctx) {
   const peer = db.prepare('SELECT * FROM peers WHERE id = ?').get(file.peer_id);
   if (!peer || !peer.out_key) throw new HttpError(502, 'De koppeling met deze server bestaat niet meer.');
-  const r = cleanPlay(await peerFetch(peer, '/api/federation/play', { method: 'POST', body: { fileId: file.remote_id, quality: body.quality, audio: body.audio, caps: body.caps } }));
+  const r = cleanPlay(await peerFetch(peer, '/api/federation/play', { method: 'POST', body: { fileId: file.remote_id, quality: body.quality, audio: body.audio, caps: body.caps, avoid: body.avoid, burnSub: body.burnSub, relay: 2 } }));
   if (!r) throw new HttpError(502, `Server "${peer.name}" gaf een onbruikbaar antwoord.`);
   const ref = { kind: 'file', id: file.id }, via = (path, opts) => relay(peer, path, ctx.owner, ref, { list: ctx.tickets, ...opts });
   const { path, download, trickplay, subtitles, ...rest } = r;
@@ -324,7 +324,9 @@ export default async function routes(app) {
   app.post('/api/federation/play', { preHandler: requirePeer }, async (req) => {
     const file = sharedFile(Number(req.body?.fileId));
     const ctx = { owner: peerOwner(req.peer), name: `${req.peer.name} (gekoppelde server)`, tickets: [] };
-    const play = playLocal(file, req.body || {}, ctx);
+    const { quality, audio, caps, avoid, burnSub, relay: version } = req.body || {};
+    // An older server cannot pass a remux on, so its viewers get what that version knows: the file itself or a conversion.
+    const play = await playLocal(file, version >= 2 ? { quality, audio, caps, avoid, burnSub } : { quality, audio, caps: caps?.v ? { ...caps, v: undefined } : caps }, ctx);
     trackPlay(ctx, file, play, ctx.tickets, { transfer: play.mode === 'direct' });
     return play;
   });
@@ -379,7 +381,7 @@ export default async function routes(app) {
       if (sniff(buf) !== 'image/jpeg') throw new HttpError(404, 'Niet gevonden.');
       return reply.header('Content-Type', 'image/jpeg').header('Cache-Control', 'private, max-age=86400').send(buf);
     }
-    reply.code(r.status).header('Content-Type', kind === 'segment' ? 'video/mp2t' : streamType(r.headers.get('content-type')));
+    reply.code(r.status).header('Content-Type', kind === 'segment' ? (rest.endsWith('.ts') ? 'video/mp2t' : 'video/mp4') : streamType(r.headers.get('content-type')));
     for (const [h, re] of [['content-length', /^\d+$/], ['content-range', /^bytes \d+-\d+\/\d+$/], ['accept-ranges', /^bytes$/]]) { const v = r.headers.get(h); if (v && re.test(v)) reply.header(h, v); }
     if (kind === 'segment') reply.header('Cache-Control', 'no-store');
     if (download) { const name = /^attachment; filename\*=UTF-8''([\w%.!~*'()-]{1,600})$/.exec(r.headers.get('content-disposition') || ''); reply.header('Content-Disposition', name ? name[0] : 'attachment'); }
