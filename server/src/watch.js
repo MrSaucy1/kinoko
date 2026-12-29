@@ -1,16 +1,77 @@
 // Watch Together: a room keeps one shared playback state; whoever presses
 // play, pause or seeks moves everyone. Guests join through the invite link
 // without needing an account on this server.
+import crypto from 'node:crypto';
 import { db, now, randomToken, HttpError, settings } from './db.js';
-import { requireUser, userFromToken, tokenFromRequest } from './auth.js';
+import { requireUser, userFromToken, tokenFromRequest, sessionUser, onAccessChange, accessChanged, ipKey } from './auth.js';
 import { card } from './catalog.js';
-import { playLocal, applyLimit, limitFor, stripOriginal } from './stream.js';
-import { remotePlay } from './federation.js';
+import { openFile, applyLimit, limitFor, stripOriginal } from './stream.js';
+import { trackPlay, endPlays } from './activity.js';
+import { sessionOwner, guestOwner, setGuestCheck } from './tickets.js';
+import { sameOrigin } from './origin.js';
 import { requireFile, requireTitle, canSeeFile, scopeFor } from './access.js';
 
 const rooms = new Map();
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const newCode = () => Array.from({ length: 6 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+const newCode = () => Array.from({ length: 6 }, () => CODE_CHARS[crypto.randomInt(CODE_CHARS.length)]).join('');
+
+// ---- guests ------------------------------------------------------------------
+// A guest has no account, so nothing is known about who it is. Three rules keep that safe:
+//  1. A guest never gets more than the person who opened the room: their libraries, age limit and quality.
+//  2. A guest only watches; there is no download link.
+//  3. Unless the host decides otherwise, guests are let in only when everybody with an account here may
+//     see the film. Otherwise an account that is kept away from it could simply come back as a guest.
+const accountOf = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id) || null;
+const playable = (room) => (room.fileId ? [room.fileId] : room.vote ? room.vote.options.map((o) => o.fileId) : []).map((id) => db.prepare('SELECT * FROM files WHERE id = ?').get(id)).filter(Boolean);
+/** Why guests cannot come in now, or '' when they can. */
+export function guestsBlocked(room) {
+  if (settings.get('watch_guests', true) === false) return 'Gasten zijn op deze server uitgezet. Log in om mee te kijken.';
+  const host = accountOf(room.hostId), files = playable(room);
+  if (!host || !files.length || files.some((f) => !canSeeFile(scopeFor(host), f))) return 'Deze kijksessie is niet beschikbaar voor gasten.';
+  if (room.guestsAllowed === true) return '';
+  const off = 'Gasten staan uit voor deze kijksessie. Vraag de host om gasten toe te laten, of log in.';
+  if (room.guestsAllowed === false) return off;
+  const limited = db.prepare("SELECT * FROM users WHERE role != 'admin' AND (all_libraries = 0 OR max_age IS NOT NULL)").all().map(scopeFor);
+  return files.some((f) => limited.some((s) => !canSeeFile(s, f))) ? off : '';
+}
+setGuestCheck((owner, ref) => {
+  const room = rooms.get(owner.code);
+  return room && room.guests.has(owner.guest) && ref.kind === 'file' && ref.id === room.fileId && !guestsBlocked(room) ? accountOf(room.hostId) : null;
+});
+/** Sends away whoever may not (or no longer) be in the room. */
+function screen(room) {
+  const files = playable(room), closed = guestsBlocked(room);
+  for (const [sock, c] of [...room.clients]) {
+    const user = c.guest ? null : sessionUser(c.session);
+    if (c.guest ? !closed : user && files.every((f) => canSeeFile(scopeFor(user), f))) continue;
+    room.clients.delete(sock);
+    try { sock.close(4003, 'forbidden'); } catch { /* closing */ }
+  }
+  if (!room.clients.size) room.emptySince = Date.now();
+}
+onAccessChange(() => {
+  for (const [code, room] of rooms) {
+    if (!accountOf(room.hostId)) { for (const sock of room.clients.keys()) { try { sock.close(4004, 'closed'); } catch { /* closing */ } } if (room.vote) clearTimeout(room.vote.timer); rooms.delete(code); continue; }
+    const n = room.clients.size;
+    screen(room);
+    if (room.clients.size !== n) broadcast(room, { t: 'members', members: members(room) });
+  }
+});
+
+// Guessing codes: after a number of wrong ones an address has to wait a minute.
+const misses = new Map();
+const MISS_LIMIT = 15, MISS_WINDOW = 60_000;
+function lookup(req) {
+  const key = ipKey(req.ip), t = Date.now();
+  let m = misses.get(key);
+  if (m && t - m.at >= MISS_WINDOW) { misses.delete(key); m = null; }
+  if (m && m.count >= MISS_LIMIT) throw new HttpError(429, 'Te veel onbekende codes geprobeerd. Wacht een minuut en probeer het opnieuw.');
+  const room = rooms.get(String(req.params.code || '').toUpperCase());
+  if (room) return room;
+  if (!m) { if (misses.size > 5000) misses.clear(); misses.set(key, m = { at: t, count: 0 }); }
+  m.count++;
+  throw new HttpError(404, 'Deze kijksessie bestaat niet (meer).');
+}
 
 function describe(room) {
   const t = room.titleId ? db.prepare('SELECT * FROM titles WHERE id = ?').get(room.titleId) : null;
@@ -19,7 +80,7 @@ function describe(room) {
     code: room.code, host: room.hostName, server: settings.get('server_name'),
     title: t ? card(t) : null,
     episode: e ? { id: e.id, season: e.season, episode: e.episode, name: e.name } : null,
-    fileId: room.fileId, members: members(room), vote: voteState(room),
+    fileId: room.fileId, members: members(room), vote: voteState(room), guests: !guestsBlocked(room),
   };
 }
 const members = (room) => [...room.clients.values()].map((c) => ({ id: c.id, name: c.name, avatar: c.avatar, guest: c.guest }));
@@ -63,8 +124,7 @@ function finishVote(room) {
   v.winner = win.id;
   Object.assign(room, { fileId: win.fileId, titleId: win.id, episodeId: 0 });
   room.state = { playing: false, position: 0, at: Date.now() };
-  const file = db.prepare('SELECT * FROM files WHERE id = ?').get(win.fileId);
-  for (const [sock, c] of room.clients) if (file && c.user && !canSeeFile(scopeFor(c.user), file)) { room.clients.delete(sock); try { sock.close(4003, 'forbidden'); } catch { /* closing */ } }
+  screen(room);
   broadcast(room, { t: 'load', by: 'De stemming', byId: '', room: describe(room), state: currentState(room), winner: win.title });
 }
 function castVote(room, me, titleId) {
@@ -93,17 +153,11 @@ function broadcast(room, msg, except = null) {
 
 function identify(room, req) {
   const user = userFromToken(tokenFromRequest(req) || req.query.token);
-  if (user) return { id: `u${user.id}`, name: user.name, avatar: user.avatar, guest: false, user };
-  const g = room.guests.get(String(req.headers['x-guest'] || req.query.guest || ''));
-  if (g) return { id: `g${g.n}`, name: g.name, avatar: 'lilac', guest: true };
+  if (user) return { id: `u${user.id}`, name: user.name, avatar: user.avatar, guest: false, session: user.session, user };
+  const token = String(req.headers['x-guest'] || req.query.guest || ''), g = room.guests.get(token);
+  if (g) return { id: `g${g.n}`, name: g.name, avatar: 'lilac', guest: true, token };
   return null;
 }
-
-const getRoom = (code) => {
-  const room = rooms.get(String(code || '').toUpperCase());
-  if (!room) throw new HttpError(404, 'Deze kijksessie bestaat niet (meer).');
-  return room;
-};
 
 setInterval(() => {
   for (const [code, room] of rooms) if (!room.clients.size && Date.now() - room.emptySince > 30 * 60_000) { if (room.vote) clearTimeout(room.vote.timer); rooms.delete(code); }
@@ -111,11 +165,11 @@ setInterval(() => {
 
 export default async function routes(app) {
   app.post('/api/watch', { preHandler: requireUser }, async (req) => {
-    const { fileId, position = 0 } = req.body || {};
+    const { fileId, position = 0, guests } = req.body || {};
     const file = requireFile(req.user, fileId);
     let code; do { code = newCode(); } while (rooms.has(code));
     rooms.set(code, {
-      code, hostName: req.user.name, hostLimit: limitFor(req.user), titleId: file.title_id, episodeId: file.episode_id || 0, fileId: file.id,
+      code, hostName: req.user.name, hostId: req.user.id, guestsAllowed: typeof guests === 'boolean' ? guests : null, titleId: file.title_id, episodeId: file.episode_id || 0, fileId: file.id,
       state: { playing: false, position: Number(position) || 0, at: Date.now() },
       clients: new Map(), guests: new Map(), guestSeq: 0, emptySince: Date.now(), createdAt: now(), chat: [],
     });
@@ -147,7 +201,7 @@ export default async function routes(app) {
     });
     let code; do { code = newCode(); } while (rooms.has(code));
     const room = {
-      code, hostName: req.user.name, hostLimit: limitFor(req.user), titleId: 0, episodeId: 0, fileId: null,
+      code, hostName: req.user.name, hostId: req.user.id, guestsAllowed: typeof req.body?.guests === 'boolean' ? req.body.guests : null, titleId: 0, episodeId: 0, fileId: null,
       state: { playing: false, position: 0, at: Date.now() }, clients: new Map(), guests: new Map(), guestSeq: 0, emptySince: Date.now(), createdAt: now(), chat: [],
       vote: { options, votes: new Map(), endsAt: Date.now() + VOTE_SECONDS * 1000, winner: null, timer: null },
     };
@@ -157,13 +211,28 @@ export default async function routes(app) {
   });
 
   app.get('/api/watch/:code', async (req) => {
-    const room = getRoom(req.params.code);
-    allowedIn(room, userFromToken(tokenFromRequest(req)));
+    const room = lookup(req), user = userFromToken(tokenFromRequest(req)), closed = !user && guestsBlocked(room);
+    allowedIn(room, user);
+    // Someone without an account who cannot come in learns that there is a room, not what it plays or who is there.
+    if (closed) return { code: room.code, host: room.hostName, server: settings.get('server_name'), title: null, episode: null, fileId: null, members: [], vote: null, guests: false, message: closed };
     return describe(room);
   });
 
+  // The host opens the room to guests, or closes it to them.
+  app.put('/api/watch/:code', { preHandler: requireUser }, async (req) => {
+    const room = lookup(req);
+    if (room.hostId !== req.user.id && req.user.role !== 'admin') throw new HttpError(403, 'Alleen wie de kijksessie begon kan dit aanpassen.');
+    if (typeof req.body?.guests !== 'boolean') throw new HttpError(400, 'Kies of gasten mogen meekijken.');
+    room.guestsAllowed = req.body.guests;
+    accessChanged();
+    const why = guestsBlocked(room);
+    if (room.guestsAllowed && why) throw new HttpError(403, why);
+    return { guests: !why };
+  });
+
   app.post('/api/watch/:code/guest', async (req) => {
-    const room = getRoom(req.params.code);
+    const room = lookup(req), why = guestsBlocked(room);
+    if (why) throw new HttpError(403, why);
     const name = String(req.body?.name || '').trim().slice(0, 24);
     if (name.length < 2) throw new HttpError(400, 'Vul een naam in van minstens 2 tekens.');
     if (room.guests.size >= 20) throw new HttpError(429, 'Deze kijksessie zit vol.');
@@ -174,37 +243,46 @@ export default async function routes(app) {
 
   // Members (guests included) get a stream for whatever the room is watching.
   app.post('/api/watch/:code/play', async (req) => {
-    const room = getRoom(req.params.code);
+    const room = lookup(req);
     const me = identify(room, req);
     if (!me) throw new HttpError(401, 'Doe eerst mee met de kijksessie.');
+    if (me.guest) { const why = guestsBlocked(room); if (why) throw new HttpError(403, why); }
     allowedIn(room, me.user);
     if (!room.fileId) throw new HttpError(409, 'Er wordt nog gestemd over de film.');
     const file = db.prepare('SELECT * FROM files WHERE id = ?').get(room.fileId);
     if (!file) throw new HttpError(404, 'Deze versie bestaat niet meer.');
     // A guest watches under the limit of whoever opened the room.
-    const lim = applyLimit(file, req.body || {}, me.user ? limitFor(me.user) : room.hostLimit);
-    const play = file.peer_id ? await remotePlay(file, lim.body) : playLocal(file, lim.body);
+    const lim = applyLimit(file, req.body || {}, limitFor(me.user || accountOf(room.hostId)));
+    const ctx = { owner: me.guest ? guestOwner(room.code, me.token, room.hostId) : sessionOwner(me.user), name: me.guest ? `${me.name} (gast van ${room.hostName})` : me.name, user: me.user, tickets: [] };
+    endPlays(ctx.owner);
+    const play = await openFile(file, lim.body, ctx);
+    trackPlay(ctx, file, play, ctx.tickets);
+    if (me.guest) delete play.download;
     return { ...stripOriginal(play, lim.capped), room: describe(room), state: currentState(room) };
   });
 
   app.get('/api/watch/:code/ws', { websocket: true }, (socket, req) => {
-    const room = rooms.get(String(req.params.code || '').toUpperCase());
+    let room; try { room = sameOrigin(req) && lookup(req); } catch { room = null; }
     const me = room && identify(room, req);
     if (!me) { socket.close(4001, 'unauthorized'); return; }
-    try { allowedIn(room, me.user); } catch { socket.close(4003, 'forbidden'); return; }
+    try { if (me.guest && guestsBlocked(room)) throw new Error('guests'); allowedIn(room, me.user); } catch { socket.close(4003, 'forbidden'); return; }
     room.clients.set(socket, me);
-    const limits = { chat: {}, react: {}, vote: {} };
+    const limits = { chat: {}, react: {}, vote: {}, control: {} };
     socket.send(JSON.stringify({ t: 'hello', you: me.id, room: describe(room), state: currentState(room), chat: room.chat, now: Date.now() }));
     broadcast(room, { t: 'members', members: members(room), joined: me.name }, socket);
 
     socket.on('message', (raw) => {
-      if (String(raw).length > 2000) return;
+      // Someone who was sent away has nothing to say any more, and an account is looked up again every
+      // time: it may have been removed or limited since it joined.
+      if (raw.length > 8000 || String(raw).length > 2000 || !room.clients.has(socket)) return;
+      const user = me.guest ? null : sessionUser(me.session);
+      if (!me.guest && !user) { room.clients.delete(socket); socket.close(4001, 'unauthorized'); return; }
       let m; try { m = JSON.parse(String(raw)); } catch { return; }
       if (!m || typeof m !== 'object') return;
       const pos = Math.max(0, Number(m.position) || 0);
       switch (m.t) {
         case 'play': case 'pause': case 'seek': {
-          if (!room.fileId) return;   // still voting
+          if (!room.fileId || !allow(limits.control, 60, 10_000)) return;   // still voting, or a flood
           const playing = m.t === 'seek' ? room.state.playing : m.t === 'play';
           room.state = { playing, position: pos, at: Date.now() };
           broadcast(room, { t: 'state', action: m.t, by: me.name, byId: me.id, state: currentState(room) });
@@ -214,11 +292,11 @@ export default async function routes(app) {
           // Switching episode/version is for account holders; guests follow.
           if (me.guest) return;
           const file = db.prepare('SELECT * FROM files WHERE id = ?').get(Number(m.fileId));
-          if (!file || !canSeeFile(scopeFor(me.user), file)) return;
+          if (!file || !canSeeFile(scopeFor(user), file)) return;
           Object.assign(room, { fileId: file.id, titleId: file.title_id, episodeId: file.episode_id || 0 });
           room.state = { playing: false, position: 0, at: Date.now() };
           // Whoever may not see the new file leaves the room before it is announced.
-          for (const [sock, c] of room.clients) if (c.user && !canSeeFile(scopeFor(c.user), file)) { room.clients.delete(sock); try { sock.close(4003, 'forbidden'); } catch { /* closing */ } }
+          screen(room);
           broadcast(room, { t: 'load', by: me.name, byId: me.id, room: describe(room), state: currentState(room) });
           break;
         }

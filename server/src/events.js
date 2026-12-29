@@ -1,7 +1,8 @@
 // One WebSocket per open client, so the server can tell a signed-in user
 // something right now: "continue on this device?", a stopped stream, …
 // Messages only ever go to sockets of the user they are meant for.
-import { userFromToken, tokenFromRequest, sessionId } from './auth.js';
+import { userFromToken, tokenFromRequest, sessionId, sessionUser, onAccessChange } from './auth.js';
+import { sameOrigin } from './origin.js';
 
 const sockets = new Map();   // userId -> Set<{ socket, session, device }>
 
@@ -23,6 +24,9 @@ export function notifyUser(userId, msg, { exceptSession = null, onlySession = nu
   return n;
 }
 
+// A session that ended takes its open connection with it.
+onAccessChange(() => { for (const set of sockets.values()) for (const e of [...set]) if (e.hash && !sessionUser(e.hash)) { try { e.socket.close(4001, 'unauthorized'); } catch { /* closing */ } } });
+
 export const openClients = (userId) => [...(sockets.get(userId) || [])].map((e) => ({ session: e.session, device: e.device }));
 /** The user's open music players. */
 export const players = (userId) => [...(sockets.get(userId) || [])].filter((e) => e.player);
@@ -32,14 +36,16 @@ export function sendTo(userId, id, msg) { const e = [...(sockets.get(userId) || 
 export default async function routes(app) {
   // Browsers cannot set headers on a WebSocket, so the token may come as ?token=.
   app.get('/api/events/ws', { websocket: true }, (socket, req) => {
+    if (!sameOrigin(req)) { socket.close(4003, 'origin'); return; }
     const token = tokenFromRequest(req) || String(req.query.token || '');
     const user = userFromToken(token);
     if (!user) { socket.close(4001, 'unauthorized'); return; }
     // A client that can play music says so (?player=1); it then appears under "Apparaten" in Kinoko Connect.
-    const entry = { socket, session: sessionId(token), device: String(req.query.device || '').slice(0, 40), player: req.query.player === '1', state: null, id: Math.random().toString(36).slice(2, 10) };
+    const entry = { socket, hash: user.session, session: sessionId(token), device: String(req.query.device || '').slice(0, 40), player: req.query.player === '1', state: null, id: Math.random().toString(36).slice(2, 10) };
     const drop = register(user.id, entry);
     socket.send(JSON.stringify({ t: 'hello', id: entry.id }));
     socket.on('message', (raw) => {
+      if (raw.length > 16_000) return;
       const text = String(raw);
       if (text.length > 4000) return;
       if (text === 'ping') { try { socket.send('{"t":"pong"}'); } catch { /* closing */ } return; }

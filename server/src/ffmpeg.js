@@ -5,10 +5,10 @@ import path from 'node:path';
 import { config } from './config.js';
 import { settings } from './db.js';
 
-export function run(bin, args, { timeout = 60_000, input = null, maxBuffer = 64 * 1024 * 1024, binary = false } = {}) {
+export function run(bin, args, { timeout = 60_000, input = null, maxBuffer = 64 * 1024 * 1024, binary = false, signal = undefined } = {}) {
   return new Promise((resolve) => {
     let child;
-    try { child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] }); }
+    try { child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], signal, killSignal: 'SIGKILL' }); }
     catch (e) { return resolve({ code: -1, stdout: binary ? Buffer.alloc(0) : '', stderr: String(e) }); }
     const out = []; let outLen = 0; let err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
@@ -136,6 +136,13 @@ export async function detectHardware(force = false) {
   }
   hwCache = result;
   return result;
+}
+
+/** Is a video card doing the work? Null while that has not been looked into yet. */
+export function usesHardware() {
+  if (!hwCache) return null;
+  const pref = settings.get('hwaccel', 'auto'), any = Object.values(hwCache.backends).some((b) => b.available);
+  return pref === 'none' ? false : pref === 'auto' ? any : !!hwCache.backends[pref]?.available;
 }
 
 /** The backend to use right now, honouring the admin's choice. */

@@ -2,14 +2,32 @@
 // admin and available on every device.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { db, now, sha256, settings, randomToken, HttpError } from './db.js';
-import { requireUser, requireAdmin } from './auth.js';
+import { requireUser, requireAdmin, sessionUser, onAccessChange } from './auth.js';
+import { addConversions } from './activity.js';
 import { config, dataPath } from './config.js';
 
 if (!settings.get('iptv_secret')) settings.set('iptv_secret', randomToken(24));
-const sign = (id) => sha256(`${settings.get('iptv_secret')}:${id}`).slice(0, 24);
+// A channel address carries the session it was made for, signed. It survives a restart, and stops
+// working when that session ends or the account may no longer watch live tv.
+const mark = (hash, id) => crypto.createHmac('sha256', settings.get('iptv_secret')).update(`${hash}:${id}`).digest('base64url').slice(0, 32);
+const sign = (user, id) => `${user.session.slice(0, 12)}${mark(user.session, id)}`;
+const isKid = (u) => u.role !== 'admin' && Number.isInteger(u.max_age);
+const bySession = db.prepare('SELECT token FROM sessions WHERE substr(token, 1, 12) = ?');
+/** The user a channel address was made for, or null when it is not (or no longer) valid. */
+function signedUser(id, sig) {
+  if (!/^[0-9a-f]{12}[\w-]{32}$/.test(String(sig))) return null;
+  for (const { token } of bySession.all(sig.slice(0, 12))) {
+    if (!crypto.timingSafeEqual(Buffer.from(mark(token, id)), Buffer.from(sig.slice(12)))) continue;
+    const u = sessionUser(token);
+    return u && !isKid(u) ? u : null;
+  }
+  return null;
+}
 
 async function getText(url, timeout = 60000) {
   const r = await fetch(url, { headers: { 'User-Agent': 'Kinoko/0.1' }, signal: AbortSignal.timeout(timeout) });
@@ -138,11 +156,14 @@ export async function syncAllSources() {
   for (const s of db.prepare('SELECT * FROM iptv_sources').all()) { try { await syncSource(s); } catch (e) { console.warn('[iptv]', s.name, e.message); } }
 }
 
-function channelOut(c, favs, proxy) {
+/** What the provider calls it, as long as that is a media type. */
+const liveType = (v) => { const t = String(v || '').split(';')[0].trim().toLowerCase(); return /^(?:video|audio)\/[\w.+-]+$/.test(t) || t === 'application/vnd.apple.mpegurl' || t === 'application/x-mpegurl' ? t : 'video/mp2t'; };
+
+function channelOut(c, favs, proxy, user) {
   return {
     id: c.id, name: c.name, logo: c.logo, category: c.category, favorite: favs.has(c.id),
     // With relay on, the provider URL (and its credentials) never leaves the server.
-    url: proxy.get(c.source_id) ? `/api/iptv/stream/${c.id}/${sign(c.id)}` : c.url,
+    url: proxy.get(c.source_id) ? `/api/iptv/stream/${c.id}/${sign(user, c.id)}` : c.url,
   };
 }
 
@@ -154,6 +175,9 @@ function channelOut(c, favs, proxy) {
 // ---------------------------------------------------------------------------
 const live = new Map(); // channel id → session
 const LIVE_IDLE = 30_000;
+// Repackaging a channel is light work (the picture is copied), so more fit than real conversions.
+const MAX_LIVE = Math.max(4, os.cpus().length * 3);
+const relays = new Map();   // session hash -> Set(raw response) of channels passed straight through
 
 function stopLive(id) {
   const s = live.get(id);
@@ -172,7 +196,7 @@ function startLive(channel) {
     '-f', 'hls', '-hls_time', '2', '-hls_list_size', '8', '-hls_flags', 'delete_segments+omit_endlist',
     '-hls_segment_filename', path.join(dir, '%05d.ts'), path.join(dir, 'index.m3u8')];
   const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  const s = { dir, proc, last: Date.now(), error: '', exited: false };
+  const s = { id: randomToken(6), name: channel.name || '', viewers: new Map(), dir, proc, last: Date.now(), error: '', exited: false };
   proc.stderr.on('data', (d) => { s.error = (s.error + d).slice(-600); });
   proc.on('error', (e) => { s.exited = true; s.error = e.message; });
   proc.on('exit', () => { s.exited = true; if (live.get(channel.id) === s) stopLive(channel.id); });
@@ -184,15 +208,26 @@ setInterval(() => { const n = Date.now(); for (const [id, s] of live) if (n - s.
 for (const d of fs.readdirSync(dataPath('transcode'))) if (d.startsWith('live-')) fs.rmSync(dataPath('transcode', d), { recursive: true, force: true });
 process.on('exit', () => { for (const s of live.values()) { try { s.proc.kill('SIGKILL'); } catch { /* gone */ } } });
 
+addConversions({
+  list: () => [...live.values()].map((s) => ({ id: s.id, kind: 'live', user: [...new Set(s.viewers.values())].join(', '), file: s.name, pipeline: 'live tv', running: !s.exited, paused: false, hdr: false })),
+  stop(id) { const hit = [...live].find(([, s]) => s.id === id); if (!hit) return null; stopLive(hit[0]); return hit[1].name; },
+});
+onAccessChange(() => {
+  for (const [hash, set] of relays) { const u = sessionUser(hash); if (!u || isKid(u)) for (const raw of set) raw.destroy(); }
+});
+
 export default async function routes(app) {
   // Channels carry no age rating, so an account with an age limit gets no live tv at all.
-  const isKid = (u) => u.role !== 'admin' && Number.isInteger(u.max_age);
   const noKids = async (req) => { await requireUser(req); if (isKid(req.user)) throw new HttpError(403, 'Live tv is niet beschikbaar voor dit account.'); };
 
   app.post('/api/iptv/:id/live', { preHandler: noKids }, async (req) => {
-    const c = db.prepare('SELECT id, url FROM iptv_channels WHERE id = ?').get(req.params.id);
+    const c = db.prepare('SELECT id, name, url FROM iptv_channels WHERE id = ?').get(req.params.id);
     if (!c) throw new HttpError(404, 'Zender niet gevonden.');
+    // Zapping: what only this device was watching stops at once instead of after half a minute.
+    for (const [id, other] of [...live]) if (id !== c.id && other.viewers.delete(req.user.session) && !other.viewers.size) stopLive(id);
+    if (!live.has(c.id) && live.size >= MAX_LIVE) throw new HttpError(503, `Er worden al ${live.size} zenders tegelijk bekeken. Probeer het zo opnieuw.`);
     const s = live.get(c.id) || startLive(c);
+    s.viewers.set(req.user.session, req.user.name);
     s.last = Date.now();
     const playlist = path.join(s.dir, 'index.m3u8');
     for (let i = 0; i < 100 && !s.exited && !fs.existsSync(playlist); i++) { await new Promise((r) => setTimeout(r, 200)); s.last = Date.now(); }
@@ -202,11 +237,11 @@ export default async function routes(app) {
       console.warn('[iptv] zender start niet:', why);
       throw new HttpError(502, /40[134]|Forbidden|Unauthorized/i.test(why) ? 'De provider weigert deze zender (abonnement verlopen of te veel gelijktijdige kijkers?).' : 'Deze zender geeft op dit moment geen beeld.');
     }
-    return { url: `/api/iptv/live/${c.id}/${sign(c.id)}/index.m3u8` };
+    return { url: `/api/iptv/live/${c.id}/${sign(req.user, c.id)}/index.m3u8` };
   });
 
   app.get('/api/iptv/live/:id/:sig/:file', async (req, reply) => {
-    if (req.params.sig !== sign(req.params.id)) throw new HttpError(403, 'Ongeldige link.');
+    if (!signedUser(Number(req.params.id), req.params.sig)) throw new HttpError(403, 'Ongeldige link.');
     const s = live.get(Number(req.params.id));
     const file = req.params.file;
     if (!s || !/^(index\.m3u8|\d{5}\.ts)$/.test(file)) throw new HttpError(404, 'De zender is gestopt.');
@@ -227,7 +262,7 @@ export default async function routes(app) {
     else if (category) rows = db.prepare('SELECT * FROM iptv_channels WHERE category = ? ORDER BY ord LIMIT 2000').all(category);
     else rows = [];
     const categories = cats.map((c) => ({ name: c.category, count: c.n }));
-    return { enabled: cats.length > 0, categories, groups: groupCategories(categories), favorites: favs.size, channels: rows.map((c) => channelOut(c, favs, proxy)) };
+    return { enabled: cats.length > 0, categories, groups: groupCategories(categories), favorites: favs.size, channels: rows.map((c) => channelOut(c, favs, proxy, req.user)) };
   });
 
   app.put('/api/iptv/fav/:id', { preHandler: noKids }, async (req) => {
@@ -246,16 +281,18 @@ export default async function routes(app) {
   });
 
   app.get('/api/iptv/stream/:id/:sig', async (req, reply) => {
-    if (req.params.sig !== sign(req.params.id)) throw new HttpError(403, 'Ongeldige link.');
+    if (!signedUser(Number(req.params.id), req.params.sig)) throw new HttpError(403, 'Ongeldige link.');
     const c = db.prepare('SELECT url FROM iptv_channels WHERE id = ?').get(req.params.id);
     if (!c) throw new HttpError(404, 'Zender niet gevonden.');
-    const ctl = new AbortController();
-    req.raw.on('close', () => ctl.abort());
+    const ctl = new AbortController(), { session } = signedUser(Number(req.params.id), req.params.sig);
+    if (!relays.has(session)) relays.set(session, new Set());
+    relays.get(session).add(reply.raw);
+    reply.raw.once('close', () => { ctl.abort(); const set = relays.get(session); if (set) { set.delete(reply.raw); if (!set.size) relays.delete(session); } });
     let r;
     try { r = await fetch(c.url, { headers: { 'User-Agent': 'Kinoko/0.1' }, signal: ctl.signal }); }
     catch { throw new HttpError(502, 'De zender is niet bereikbaar.'); }
     if (!r.ok || !r.body) throw new HttpError(502, `De provider gaf een fout (${r.status}).`);
-    reply.header('Content-Type', r.headers.get('content-type') || 'video/mp2t').header('Cache-Control', 'no-store');
+    reply.header('Content-Type', liveType(r.headers.get('content-type'))).header('Cache-Control', 'no-store');
     return reply.send(Readable.fromWeb(r.body));
   });
 

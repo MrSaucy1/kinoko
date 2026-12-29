@@ -7,7 +7,7 @@ import { db, json, HttpError } from './db.js';
 import { config, dataPath } from './config.js';
 import { run, ffmpegAvailable } from './ffmpeg.js';
 import { onScanFinished, onTrickplayEnabled } from './library.js';
-import { ticketFile } from './stream.js';
+import { useTicket } from './tickets.js';
 
 export const TRICK = { interval: 10, width: 240, cols: 10, rows: 10 };
 export const trickState = { running: false, done: 0, total: 0 };
@@ -68,7 +68,7 @@ onTrickplayEnabled(kick);
 export default async function routes(app) {
   // Same ticket as the stream: whoever may play the file may see its previews.
   app.get('/api/trickplay/:ticket/:n.jpg', async (req, reply) => {
-    const fileId = ticketFile(req.params.ticket);
+    const fileId = useTicket(req.params.ticket, 'file')?.id;
     const n = Number(req.params.n);
     if (!fileId || !Number.isInteger(n) || n < 1 || n > 999) throw new HttpError(404, 'Niet gevonden.');
     const file = path.join(dirOf(fileId), `${String(n).padStart(3, '0')}.jpg`);

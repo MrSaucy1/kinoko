@@ -6,9 +6,11 @@ import { requireUser, requireAdmin } from './auth.js';
 import { enabled as musicOnline, musicMetaState, enrichMusic } from './musicmeta.js';
 import { scopeFor, trackSql } from './access.js';
 import { sendFile } from './stream.js';
-import { norm, coverFile, converted, audioMime, issueTrackTicket, ticketTrack, AUDIO_QUALITIES, artistId, albumId, pruneMusic } from './music.js';
+import { norm, coverFile, converted, audioMime, AUDIO_QUALITIES, artistId, albumId, pruneMusic } from './music.js';
 import { peerFetch, requirePeer, relay, onPeerSync, publicUrl } from './federation.js';
-import { sniff } from './metadata.js';
+import { sendPicture } from './metadata.js';
+import { issueTicket, useTicket, hold, ownerKey, sessionOwner, peerOwner } from './tickets.js';
+import { cleanTrack, mediaPath, streamType, LIMITS } from './peerdata.js';
 
 const page = (q) => ({ limit: Math.max(1, Math.min(200, Number(q.limit) || 50)), offset: Math.max(0, Number(q.offset) || 0) });
 const coverUrl = (kind, id, source) => (source ? `/api/music/cover/${kind}/${id}?v=${sha256(source).slice(0, 8)}` : null);
@@ -98,20 +100,19 @@ function exportMusic(base) {
 }
 const importMusic = db.transaction((peer, tracks) => {
   const seen = new Set();
-  for (const r of tracks) {
-    if (!Number.isInteger(r?.id) || !r.title) continue;
+  for (const raw of Array.isArray(tracks) ? tracks.slice(0, LIMITS.tracks) : []) {
+    const r = cleanTrack(raw, peer.id);
+    if (!r) continue;
     const artist = artistId(r.artist), albumArtist = r.albumArtist && r.albumArtist !== r.artist ? artistId(r.albumArtist) : artist;
-    const album = albumId(r.album, albumArtist, { year: Number.isInteger(r.year) ? r.year : null, cover: /^https?:\/\//.test(r.cover || '') ? r.cover : null });
-    const g = Array.isArray(r.gain) ? r.gain.map((x) => (typeof x === 'number' ? x : null)) : [];
-    const cols = [album, artist, String(r.title).slice(0, 300), norm(r.title), Number(r.trackNo) || 0, Number(r.discNo) || 1, Number(r.duration) || 0, Number(r.size) || 0, String(r.codec || ''), String(r.container || ''),
-      Number(r.bitrate) || 0, Number(r.sampleRate) || 0, r.explicit ? 1 : 0, g[0] ?? null, g[1] ?? null, g[2] ?? null, g[3] ?? null];
+    const album = albumId(r.album, albumArtist, { year: r.year, cover: r.cover });
+    const cols = [album, artist, r.title, norm(r.title), r.trackNo, r.discNo, r.duration, r.size, r.codec, r.container, r.bitrate, r.sampleRate, r.explicit ? 1 : 0, ...r.gain];
     const prev = db.prepare('SELECT id FROM tracks WHERE peer_id = ? AND remote_id = ?').get(peer.id, r.id);
     let id;
     if (prev) { id = prev.id; db.prepare('UPDATE tracks SET album_id=?, artist_id=?, title=?, norm=?, track_no=?, disc_no=?, duration=?, size=?, codec=?, container=?, bitrate=?, sample_rate=?, explicit=?, rg_track_gain=?, rg_track_peak=?, rg_album_gain=?, rg_album_peak=? WHERE id=?').run(...cols, id); }
     else id = Number(db.prepare(`INSERT INTO tracks (peer_id, remote_id, path, album_id, artist_id, title, norm, track_no, disc_no, duration, size, codec, container, bitrate, sample_rate, explicit, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, added_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(peer.id, r.id, `peer:${peer.id}:${r.id}`, ...cols, now()).lastInsertRowid);
     db.prepare('DELETE FROM track_genres WHERE track_id = ?').run(id);
-    for (const name of (Array.isArray(r.genres) ? r.genres : []).slice(0, 6)) { const n = String(name).slice(0, 40); db.prepare('INSERT OR IGNORE INTO genres (name) VALUES (?)').run(n); db.prepare('INSERT OR IGNORE INTO track_genres (track_id, genre_id) SELECT ?, id FROM genres WHERE name = ?').run(id, n); }
+    for (const n of r.genres) { db.prepare('INSERT OR IGNORE INTO genres (name) VALUES (?)').run(n); db.prepare('INSERT OR IGNORE INTO track_genres (track_id, genre_id) SELECT ?, id FROM genres WHERE name = ?').run(id, n); }
     seen.add(r.id);
   }
   for (const t of db.prepare('SELECT id, remote_id FROM tracks WHERE peer_id = ?').all(peer.id)) if (!seen.has(t.remote_id)) db.prepare('DELETE FROM tracks WHERE id = ?').run(t.id);
@@ -121,24 +122,27 @@ const importMusic = db.transaction((peer, tracks) => {
 export { importMusic };
 onPeerSync(async (peer) => {
   let data;
-  try { data = await peerFetch(peer, '/api/federation/music/catalog', { timeout: 120_000 }); }
+  try { data = await peerFetch(peer, '/api/federation/music/catalog', { timeout: 120_000, max: LIMITS.catalogBytes }); }
   catch (e) { if (e.status === 404) return; throw e; }   // an older Kinoko without music
-  importMusic(peer, data.tracks || []);
+  importMusic(peer, data?.tracks);
 });
 
 /** Where to fetch a track from: this server, or through it from a linked one. */
-async function playUrl(track, quality, format) {
+async function playUrl(track, quality, format, owner) {
+  const ref = { kind: 'track', id: track.id };
   if (track.peer_id) {
     const peer = db.prepare('SELECT * FROM peers WHERE id = ?').get(track.peer_id);
     if (!peer || !peer.out_key) throw new HttpError(502, 'De koppeling met deze server bestaat niet meer.');
     const r = await peerFetch(peer, '/api/federation/music/play', { method: 'POST', body: { trackId: track.remote_id, quality, format } });
-    return { ...r, url: relay(peer, r.url) };
+    const path = mediaPath(r?.url, ['music']);
+    if (!path) throw new HttpError(502, `Server "${peer.name}" gaf een onbruikbaar antwoord.`);
+    return { url: relay(peer, path, owner, ref), quality: AUDIO_QUALITIES[r.quality] ? String(r.quality) : 'original', mime: streamType(r.mime), bitrate: Number.isFinite(r.bitrate) ? r.bitrate : 0 };
   }
   if (!fs.existsSync(track.path)) throw new HttpError(404, 'Het bestand staat niet meer op schijf. Scan de bibliotheek opnieuw.');
   const q = AUDIO_QUALITIES[quality] ? String(quality) : 'original', f = format === 'aac' ? 'aac' : 'opus';
   // No point converting to a higher bitrate than the file has.
   const direct = q === 'original' || (track.bitrate > 0 && track.bitrate <= Number(q) * 1000 * 1.1 && ['mp3', 'aac', 'opus', 'vorbis'].includes(track.codec));
-  const ticket = issueTrackTicket(track.id);
+  const ticket = issueTicket(owner, ref);
   return direct ? { url: `/api/music/stream/${ticket}`, quality: 'original', mime: audioMime(track.path), bitrate: track.bitrate }
     : { url: `/api/music/stream/${ticket}?q=${q}&f=${f}`, quality: q, mime: f === 'aac' ? 'audio/mp4' : 'audio/ogg', bitrate: Number(q) * 1000 };
 }
@@ -370,7 +374,7 @@ export default async function routes(app) {
   // ---- playback ---------------------------------------------------------------
   app.post('/api/music/tracks/:id/play', { preHandler: requireUser }, async (req) => {
     const t = requireTrack(req.user, req.params.id);
-    const r = await playUrl(t, req.body?.quality, req.body?.format);
+    const r = await playUrl(t, req.body?.quality, req.body?.format, sessionOwner(req.user));
     return { ...r, trackId: t.id, duration: t.duration, gain: { track: t.rg_track_gain, trackPeak: t.rg_track_peak, album: t.rg_album_gain, albumPeak: t.rg_album_peak } };
   });
   // A whole queue at once, for the apps: one link per track, valid for a day. Nothing is
@@ -380,35 +384,34 @@ export default async function routes(app) {
     const ids = (Array.isArray(req.body?.trackIds) ? req.body.trackIds : []).map(Number).filter(Number.isInteger).slice(0, 2000);
     if (!ids.length) return { items: [] };
     const q = AUDIO_QUALITIES[req.body?.quality] ? String(req.body.quality) : 'original', f = req.body?.format === 'aac' ? 'aac' : 'opus';
+    const owner = sessionOwner(req.user);
     const rows = new Map(db.prepare(`SELECT t.id, t.peer_id, t.bitrate, t.codec FROM tracks t WHERE t.id IN (${[...new Set(ids)].join(',')}) AND ${trackSql(scope)}`).all().map((t) => [t.id, t]));
     return { items: ids.filter((id) => rows.has(id)).map((id) => {
       const t = rows.get(id);
       const direct = q === 'original' || (!t.peer_id && t.bitrate > 0 && t.bitrate <= Number(q) * 1000 * 1.1 && ['mp3', 'aac', 'opus', 'vorbis'].includes(t.codec));
-      return { id, url: `/api/music/stream/${issueTrackTicket(id, 24)}${direct ? '' : `?q=${q}&f=${f}`}` };
+      return { id, url: `/api/music/stream/${issueTicket(owner, { kind: 'track', id }, 24)}${direct ? '' : `?q=${q}&f=${f}`}` };
     }) };
   });
 
   // The ticket in the path is the credential: audio players cannot send headers.
   app.get('/api/music/stream/:ticket', async (req, reply) => {
-    const id = ticketTrack(req.params.ticket);
-    const t = id && db.prepare('SELECT * FROM tracks WHERE id = ?').get(id);
+    const use = useTicket(req.params.ticket, 'track');
+    const t = use && db.prepare('SELECT * FROM tracks WHERE id = ?').get(use.id);
     if (!t) throw new HttpError(403, 'Deze link is verlopen.');
     // A track on a linked server: ask that server for a link and send the player there (through our relay).
-    if (t.peer_id) return reply.redirect((await playUrl(t, req.query.q, req.query.f)).url, 302);
+    if (t.peer_id) return reply.redirect((await playUrl(t, req.query.q, req.query.f, use.owner)).url, 302);
+    hold(use, reply);
     if (AUDIO_QUALITIES[req.query.q]) {
-      const f = req.query.f === 'aac' ? 'aac' : 'opus';
-      return sendFile(req, reply, await converted(t, req.query.q, f), { type: f === 'aac' ? 'audio/mp4' : 'audio/ogg', download: req.query.download === '1' });
+      const f = req.query.f === 'aac' ? 'aac' : 'opus', gone = new AbortController();
+      reply.raw.once('close', () => gone.abort());
+      const name = use.user?.name || db.prepare('SELECT name FROM peers WHERE id = ?').get(use.owner.peerId)?.name || '';
+      return sendFile(req, reply, await converted(t, req.query.q, f, { who: { key: ownerKey(use.owner), name }, signal: gone.signal }), { type: f === 'aac' ? 'audio/mp4' : 'audio/ogg', download: req.query.download === '1' });
     }
     return sendFile(req, reply, t.path, { type: audioMime(t.path), download: req.query.download === '1' });
   });
 
   // Covers are public for the same reason posters are: image loaders send no headers.
-  const sendCover = async (reply, source) => {
-    const file = await coverFile(source);
-    let buf; try { buf = file && await fs.promises.readFile(file); } catch { buf = null; }
-    if (!buf) return reply.code(404).send({ error: 'Geen afbeelding.' });
-    return reply.header('Content-Type', sniff(buf)).header('Cache-Control', 'public, max-age=604800').send(buf);
-  };
+  const sendCover = async (reply, source) => sendPicture(reply, await coverFile(source));
   app.get('/api/music/cover/album/:id', async (req, reply) => sendCover(reply, db.prepare('SELECT cover FROM albums WHERE id = ?').get(Number(req.params.id))?.cover));
   app.get('/api/music/cover/artist/:id', async (req, reply) => sendCover(reply, db.prepare('SELECT image FROM artists WHERE id = ?').get(Number(req.params.id))?.image));
 
@@ -417,7 +420,7 @@ export default async function routes(app) {
   app.post('/api/federation/music/play', { preHandler: requirePeer }, async (req) => {
     const t = db.prepare('SELECT t.* FROM tracks t JOIN libraries l ON l.id = t.library_id WHERE t.id = ? AND t.peer_id IS NULL AND l.shared = 1').get(Number(req.body?.trackId));
     if (!t) throw new HttpError(404, 'Dit nummer wordt niet (meer) gedeeld.');
-    return playUrl(t, req.body?.quality, req.body?.format);
+    return playUrl(t, req.body?.quality, req.body?.format, peerOwner(req.peer));
   });
 }
 
