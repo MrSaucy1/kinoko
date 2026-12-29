@@ -4,6 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import { settings } from './db.js';
+import { shortLang } from './languages.js';
+
+export { shortLang };
 
 export function run(bin, args, { timeout = 60_000, input = null, maxBuffer = 64 * 1024 * 1024, binary = false, signal = undefined } = {}) {
   return new Promise((resolve) => {
@@ -43,8 +46,6 @@ export async function ffmpegAvailable() {
   return available;
 }
 
-const LANG = { nld: 'nl', dut: 'nl', eng: 'en', ger: 'de', deu: 'de', fre: 'fr', fra: 'fr', spa: 'es', ita: 'it', jpn: 'ja', kor: 'ko', por: 'pt', tur: 'tr', ara: 'ar', rus: 'ru', zho: 'zh', chi: 'zh' };
-export const shortLang = (l) => (!l || /^und/i.test(l) ? 'und' : (LANG[l.toLowerCase()] || l.toLowerCase().slice(0, 2)));
 const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
 
 function containerName(format, file) {

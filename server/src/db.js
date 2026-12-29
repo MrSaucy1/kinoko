@@ -1,8 +1,11 @@
 import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import { dataPath } from './config.js';
+import { applyPendingRestore, copyBeforeMigration } from './restore.js';
 import { text, peerImage, cleanCast, cleanSeries, cleanCollection, cleanTrailer, cleanStreams } from './peerdata.js';
 
+// A backup that the admin chose to put back takes the database's place before anything opens it.
+const restored = applyPendingRestore();
 export const db = new Database(dataPath('kinoko.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
@@ -219,6 +222,20 @@ export function addColumn(database, table, column, definition) {
   if (!database.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(column)) {
     database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
+}
+/**
+ * Rebuilds a table so its ids are never handed out twice (AUTOINCREMENT). Without it a new
+ * episode can get the id of a deleted one, and with it that one's viewing progress. Every
+ * column, row and index is kept; only for use in a step with `fkOff`.
+ */
+export function neverReuseIds(database, table) {
+  const { sql } = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+  if (/AUTOINCREMENT/i.test(sql)) return;
+  const indexes = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(table);
+  const next = sql.replace(/^CREATE TABLE\s+"?\w+"?/i, `CREATE TABLE ${table}_new`).replace(/\bid INTEGER PRIMARY KEY\b/i, 'id INTEGER PRIMARY KEY AUTOINCREMENT');
+  if (!/AUTOINCREMENT/.test(next)) throw new Error(`${table}: onverwachte tabelopbouw`);
+  database.exec(`${next}; INSERT INTO ${table}_new SELECT * FROM ${table}; DROP TABLE ${table}; ALTER TABLE ${table}_new RENAME TO ${table};`);
+  for (const i of indexes) database.exec(i.sql);
 }
 export const MIGRATIONS = [
   // 1 — fase 1: series preferences, subtitle offsets, extras, per-user quality limit, webhooks.
@@ -605,6 +622,79 @@ export const MIGRATIONS = [
     const streams = d.prepare('UPDATE files SET streams = ? WHERE id = ?');
     for (const f of d.prepare('SELECT id, streams FROM files WHERE peer_id IS NOT NULL').all()) streams.run(JSON.stringify(cleanStreams(parse(f.streams, {}))), f.id);
   },
+  // 11 — library: unavailable files are kept instead of deleted, several episodes per file, remembered
+  // names, what the scanner did not understand, locked metadata, ids that are never reused.
+  {
+    fkOff: true,
+    run: (d) => {
+      for (const t of ['titles', 'episodes', 'files', 'tracks']) neverReuseIds(d, t);
+      // Progress of episodes that are gone keeps pointing at their id: start above those too.
+      const top = d.prepare(`SELECT MAX(m) m FROM (SELECT MAX(id) m FROM episodes UNION ALL SELECT MAX(episode_id) FROM progress UNION ALL SELECT MAX(episode_id) FROM watch_log)`).get().m || 0;
+      d.prepare("DELETE FROM sqlite_sequence WHERE name = 'episodes'").run();
+      d.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('episodes', ?)").run(top);
+
+      addColumn(d, 'files', 'missing_since', 'INTEGER');                     // set while the file is not on disk; null = present
+      addColumn(d, 'files', 'parse_v', 'INTEGER NOT NULL DEFAULT 0');        // PARSE_VERSION its name was last read with
+      addColumn(d, 'files', 'part', 'INTEGER NOT NULL DEFAULT 0');           // 1, 2, … for a film in parts (cd1/cd2)
+      addColumn(d, 'files', 'edition', "TEXT NOT NULL DEFAULT ''");          // "Director's Cut", …
+      addColumn(d, 'files', 'pinned', 'INTEGER NOT NULL DEFAULT 0');         // placed by the admin: the scanner leaves it there
+      addColumn(d, 'files', 'probe_tries', 'INTEGER NOT NULL DEFAULT 0');    // failed ffprobe runs
+      addColumn(d, 'files', 'subs_done', 'INTEGER NOT NULL DEFAULT 0');      // embedded subtitles extracted (or tried)
+      addColumn(d, 'tracks', 'missing_since', 'INTEGER');
+      addColumn(d, 'titles', 'locked', "TEXT NOT NULL DEFAULT '[]'");        // fields no source may change
+      addColumn(d, 'titles', 'match_pinned', 'INTEGER NOT NULL DEFAULT 0');  // ids chosen by the admin
+      addColumn(d, 'titles', 'original_title', "TEXT NOT NULL DEFAULT ''");
+      addColumn(d, 'titles', 'sort_title', "TEXT NOT NULL DEFAULT ''");
+      addColumn(d, 'titles', 'studio', "TEXT NOT NULL DEFAULT ''");
+      addColumn(d, 'titles', 'tags', "TEXT NOT NULL DEFAULT '[]'");
+      addColumn(d, 'titles', 'premiered', 'TEXT');
+      addColumn(d, 'titles', 'meta_try_at', 'INTEGER');                      // last attempt, so a source is not asked at every scan
+      addColumn(d, 'titles', 'series_at', 'INTEGER');                        // Wikidata asked for its film series
+      addColumn(d, 'titles', 'age_at', 'INTEGER');                           // Wikidata asked for its age rating
+      addColumn(d, 'episodes', 'added_at', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn(d, 'subtitles', 'forced', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn(d, 'subtitles', 'sdh', 'INTEGER NOT NULL DEFAULT 0');
+      d.exec(`
+        -- Episodes a file holds besides files.episode_id ("S01E01-E03": 2 and 3).
+        CREATE TABLE IF NOT EXISTS file_episodes (
+          file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+          episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+          ord INTEGER NOT NULL DEFAULT 1,
+          PRIMARY KEY (file_id, episode_id)
+        );
+        CREATE INDEX IF NOT EXISTS file_episodes_episode ON file_episodes(episode_id);
+        -- Other names that lead to a title: kept when titles are merged or matched by hand.
+        CREATE TABLE IF NOT EXISTS title_keys (
+          kind TEXT NOT NULL,
+          norm_key TEXT NOT NULL,
+          title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+          PRIMARY KEY (kind, norm_key)
+        );
+        CREATE INDEX IF NOT EXISTS title_keys_title ON title_keys(title_id);
+        -- Files the scanner could not place, with the reason.
+        CREATE TABLE IF NOT EXISTS scan_issues (
+          path TEXT PRIMARY KEY,
+          library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+          reason TEXT NOT NULL,
+          seen_at INTEGER NOT NULL
+        );
+        -- Library folders where (nearly) everything vanished at once: nothing is cleaned up there.
+        CREATE TABLE IF NOT EXISTS scan_guards (
+          library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+          root TEXT NOT NULL,
+          reason TEXT NOT NULL,                  -- unreachable | empty | many
+          missing INTEGER NOT NULL DEFAULT 0,
+          total INTEGER NOT NULL DEFAULT 0,
+          since INTEGER NOT NULL,
+          PRIMARY KEY (library_id, root)
+        );
+        CREATE INDEX IF NOT EXISTS files_size ON files(size);
+        CREATE INDEX IF NOT EXISTS files_missing ON files(title_id) WHERE missing_since IS NOT NULL;
+      `);
+      d.exec("UPDATE files SET subs_done = 1 WHERE id IN (SELECT file_id FROM subtitles WHERE source = 'embedded')");
+      d.prepare("UPDATE episodes SET added_at = CAST(strftime('%s', 'now') AS INTEGER)").run();
+    },
+  },
 ];
 
 export function migrate(database = db, steps = MIGRATIONS) {
@@ -625,9 +715,16 @@ export function migrate(database = db, steps = MIGRATIONS) {
   }
   return database.pragma('user_version', { simple: true });
 }
+copyBeforeMigration(db, MIGRATIONS.length);
+if (db.pragma('user_version', { simple: true }) > MIGRATIONS.length) console.warn('LET OP: deze database is van een nieuwere versie van Kinoko. Werk Kinoko bij; met deze versie kunnen onderdelen niet goed werken.');
 const before = db.pragma('user_version', { simple: true });
 // After an upgrade the write-ahead log is folded in and emptied: it still holds the rows as they were.
 if (migrate() !== before) { try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* another process is reading; the next checkpoint does it */ } }
+if (restored) {
+  // A backup holds the sign-ins of its day; whoever was signed out since must stay out.
+  db.prepare('DELETE FROM sessions').run();
+  console.log('Back-up teruggezet. Iedereen moet opnieuw inloggen.');
+}
 
 const getStmt = db.prepare('SELECT value FROM settings WHERE key = ?');
 const setStmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
@@ -648,6 +745,15 @@ export const json = (s, fallback) => { try { return JSON.parse(s); } catch { ret
 // A stable per-install id; used so two linked servers can recognise each other.
 if (!settings.get('server_id')) settings.set('server_id', randomToken(9));
 if (!settings.get('server_name')) settings.set('server_name', 'Kinoko');
+
+if (restored) settings.set('restored_at', now());
+
+/** Writes everything into kinoko.db itself and closes it, so the file alone is a complete copy. */
+export function closeDb() {
+  if (!db.open) return;
+  try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.error('[db] checkpoint:', e.message); }
+  db.close();
+}
 
 /** Small friendly error that routes turn into a JSON response. */
 export class HttpError extends Error {

@@ -22,3 +22,9 @@ app/android/app/profile
 app/android/app/release
 app/.idea/
 *.iml
+
+# Shared package: tests leave these behind; the apps have lock files of their own.
+packages/*/.dart_tool/
+packages/*/build/
+packages/*/.flutter-plugins-dependencies
+packages/*/pubspec.lock

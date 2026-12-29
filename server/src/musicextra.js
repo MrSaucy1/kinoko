@@ -46,7 +46,7 @@ export async function measure(track) {
 export const loudnessState = { running: false, done: 0, total: 0 };
 export async function measurePending() {
   if (loudnessState.running || settings.get('music_loudness', true) === false || !(await ffmpegAvailable())) return;
-  const rows = db.prepare('SELECT * FROM tracks WHERE peer_id IS NULL AND loudness_done = 0 AND rg_track_gain IS NULL ORDER BY added_at DESC').all();
+  const rows = db.prepare('SELECT * FROM tracks WHERE peer_id IS NULL AND missing_since IS NULL AND loudness_done = 0 AND rg_track_gain IS NULL ORDER BY added_at DESC').all();
   Object.assign(loudnessState, { running: true, done: 0, total: rows.length });
   const albums = new Set();
   try {

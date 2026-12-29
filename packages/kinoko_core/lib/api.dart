@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'server_address.dart';
+
 typedef Json = Map<String, dynamic>;
 
 class ApiException implements Exception {
@@ -57,36 +59,64 @@ class Session extends ChangeNotifier {
 
   Future<void> markIntroSeen() => _prefs.setBool('intro_seen', true);
 
-  /// Normalises what people type ("192.168.1.5", "kinoko.example.nl/").
-  static String cleanUrl(String input) {
-    var u = input.trim().replaceAll(RegExp(r'/+$'), '');
-    if (u.isEmpty) return u;
-    if (!u.startsWith(RegExp(r'https?://'))) {
-      final looksLocal = RegExp(r'^(\d{1,3}\.){3}\d{1,3}|^localhost|\.local(:|$)|^[^.]+(:\d+)?$').hasMatch(u);
-      u = '${looksLocal ? 'http' : 'https'}://$u';
+  /// The most likely full address for what somebody typed; empty when it is no address.
+  static String cleanUrl(String input) => serverAddresses(input).firstOrNull ?? '';
+
+  /// Asks one address whether Kinoko lives there. Null: no answer at all.
+  static Future<({String url, Json? info})?> _probe(http.Client client, String url) async {
+    try {
+      final r = await client.get(Uri.parse('$url/api/info')).timeout(const Duration(seconds: 10));
+      // A proxy may send http on to https. Later requests go straight there: a redirected sign-in would be lost.
+      if (r case http.BaseResponseWithUrl(url: final end) when end.path.endsWith('/api/info')) {
+        url = end.replace(query: '').toString().replaceFirst(RegExp(r'/api/info\??$'), '');
+      }
+      Object? info;
+      try {
+        info = jsonDecode(utf8.decode(r.bodyBytes));
+      } catch (_) {
+        // Something answers, but it is not Kinoko.
+      }
+      return (url: url, info: info is Json && info['product'] == 'kinoko' ? info : null);
+    } catch (_) {
+      return null;
     }
-    // A bare LAN address without a port means the default Kinoko port.
-    final uri = Uri.tryParse(u);
-    if (uri != null && !uri.hasPort && uri.scheme == 'http') u = '$u:8096';
-    return u;
   }
 
-  /// Checks that [url] is a Kinoko server and remembers it.
-  Future<Json> connect(String url) async {
-    final clean = cleanUrl(url);
-    late http.Response r;
+  /// Finds the Kinoko server behind what was typed and remembers it. All likely addresses are asked at
+  /// the same time; the best one that answers wins, so a wrong guess costs no waiting.
+  Future<Json> connect(String input, {http.Client? client}) async {
+    final urls = serverAddresses(input);
+    if (urls.isEmpty) throw ApiException(0, 'Dit is geen geldig adres. Voorbeeld: 192.168.1.10 of kinoko.voorbeeld.nl');
+    final web = client ?? http.Client();
+    ({String url, Json? info})? hit;
+    var somethingElse = false;
     try {
-      r = await http.get(Uri.parse('$clean/api/info')).timeout(const Duration(seconds: 10));
-    } catch (_) {
-      throw ApiException(0, 'Kan de server niet bereiken. Controleer het adres en je verbinding.');
+      final asked = [for (final u in urls) _probe(web, u)];
+      final found = Completer<void>();
+      for (final a in asked) {
+        a.then((r) {
+          if (r?.info != null && !found.isCompleted) found.complete();
+        });
+      }
+      for (final a in asked) {
+        // Once another address has answered, the better guesses get only a moment more.
+        final r = await Future.any([a, found.future.then((_) => Future<({String url, Json? info})?>.delayed(const Duration(milliseconds: 1500), () => null))]);
+        if (r == null) continue;
+        if (r.info != null) {
+          hit = r;
+          break;
+        }
+        somethingElse = true;
+      }
+    } finally {
+      if (client == null) web.close();
     }
-    Json info;
-    try {
-      info = jsonDecode(utf8.decode(r.bodyBytes)) as Json;
-    } catch (_) {
-      throw ApiException(r.statusCode, 'Op dit adres draait geen Kinoko-server.');
+    if (hit == null) {
+      if (somethingElse) throw ApiException(404, 'Op dit adres draait geen Kinoko-server.');
+      final https = urls.every((u) => u.startsWith('https://')) && !input.contains('://');
+      throw ApiException(0, 'Kan de server niet bereiken. Controleer het adres en je verbinding.${https ? ' Gebruikt je server geen https, zet dan http:// voor het adres.' : ''}');
     }
-    if (info['product'] != 'kinoko') throw ApiException(r.statusCode, 'Op dit adres draait geen Kinoko-server.');
+    final clean = hit.url, info = hit.info!;
     if (info['needsSetup'] == true) {
       throw ApiException(409, 'Deze server is nog niet ingesteld. Open $clean in een browser om hem in te richten.');
     }

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import { db, now, json, sha256, settings, HttpError } from './db.js';
 import { requireUser, requireAdmin } from './auth.js';
+import { NOT_LOVED } from './vanish.js';
 import { enabled as musicOnline, musicMetaState, enrichMusic } from './musicmeta.js';
 import { scopeFor, trackSql } from './access.js';
 import { sendFile } from './stream.js';
@@ -90,7 +91,7 @@ export const myPlaylists = (user) => db.prepare('SELECT * FROM playlists WHERE o
 // ---------------------------------------------------------------------------
 function exportMusic(base) {
   const rows = db.prepare(`SELECT t.*, ar.name artist, al.title album, al.year album_year, al.cover, aa.name album_artist FROM tracks t JOIN libraries l ON l.id = t.library_id
-    JOIN artists ar ON ar.id = t.artist_id JOIN albums al ON al.id = t.album_id JOIN artists aa ON aa.id = al.artist_id WHERE t.peer_id IS NULL AND l.shared = 1`).all();
+    JOIN artists ar ON ar.id = t.artist_id JOIN albums al ON al.id = t.album_id JOIN artists aa ON aa.id = al.artist_id WHERE t.peer_id IS NULL AND t.missing_since IS NULL AND l.shared = 1`).all();
   return rows.map((t) => ({
     id: t.id, title: t.title, artist: t.artist, albumArtist: t.album_artist, album: t.album, year: t.album_year || t.year, trackNo: t.track_no, discNo: t.disc_no, duration: t.duration, codec: t.codec,
     container: t.container, bitrate: t.bitrate, sampleRate: t.sample_rate, explicit: !!t.explicit, size: t.size, gain: [t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak],
@@ -108,14 +109,16 @@ const importMusic = db.transaction((peer, tracks) => {
     const cols = [album, artist, r.title, norm(r.title), r.trackNo, r.discNo, r.duration, r.size, r.codec, r.container, r.bitrate, r.sampleRate, r.explicit ? 1 : 0, ...r.gain];
     const prev = db.prepare('SELECT id FROM tracks WHERE peer_id = ? AND remote_id = ?').get(peer.id, r.id);
     let id;
-    if (prev) { id = prev.id; db.prepare('UPDATE tracks SET album_id=?, artist_id=?, title=?, norm=?, track_no=?, disc_no=?, duration=?, size=?, codec=?, container=?, bitrate=?, sample_rate=?, explicit=?, rg_track_gain=?, rg_track_peak=?, rg_album_gain=?, rg_album_peak=? WHERE id=?').run(...cols, id); }
+    if (prev) { id = prev.id; db.prepare('UPDATE tracks SET missing_since=NULL, album_id=?, artist_id=?, title=?, norm=?, track_no=?, disc_no=?, duration=?, size=?, codec=?, container=?, bitrate=?, sample_rate=?, explicit=?, rg_track_gain=?, rg_track_peak=?, rg_album_gain=?, rg_album_peak=? WHERE id=?').run(...cols, id); }
     else id = Number(db.prepare(`INSERT INTO tracks (peer_id, remote_id, path, album_id, artist_id, title, norm, track_no, disc_no, duration, size, codec, container, bitrate, sample_rate, explicit, rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, added_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(peer.id, r.id, `peer:${peer.id}:${r.id}`, ...cols, now()).lastInsertRowid);
     db.prepare('DELETE FROM track_genres WHERE track_id = ?').run(id);
     for (const n of r.genres) { db.prepare('INSERT OR IGNORE INTO genres (name) VALUES (?)').run(n); db.prepare('INSERT OR IGNORE INTO track_genres (track_id, genre_id) SELECT ?, id FROM genres WHERE name = ?').run(id, n); }
     seen.add(r.id);
   }
-  for (const t of db.prepare('SELECT id, remote_id FROM tracks WHERE peer_id = ?').all(peer.id)) if (!seen.has(t.remote_id)) db.prepare('DELETE FROM tracks WHERE id = ?').run(t.id);
+  // The other server may have a disk that is away. What somebody likes, listed or played is hidden until it returns; the rest goes.
+  const hide = db.prepare('UPDATE tracks SET missing_since = COALESCE(missing_since, ?) WHERE id = ?'), drop = db.prepare(`DELETE FROM tracks WHERE id = ? AND ${NOT_LOVED}`);
+  for (const t of db.prepare('SELECT id, remote_id FROM tracks WHERE peer_id = ?').all(peer.id)) if (!seen.has(t.remote_id) && !drop.run(t.id).changes) hide.run(now(), t.id);
   pruneMusic();
   return seen.size;
 });

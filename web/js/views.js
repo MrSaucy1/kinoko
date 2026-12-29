@@ -1,6 +1,7 @@
 // Browsing: shell, home, grids, title detail, Watch Night, Live TV.
 import { api, h, icon, state, go, setView, openModal, mountLayer, toast, act, setToken, fmtRuntime, fmtBitrate, fmtSize, fmtTime, fmtDate, copyText, qrSvg, confirmDialog } from './core.js';
 import { startPlayback, playChannel, playExtra } from './player.js';
+import { metadataDialog } from './library.js';
 
 // ---------------------------------------------------------------------------
 // Shell
@@ -131,8 +132,9 @@ export function tile(c, { wide = false } = {}) {
   const r = c.resume;
   const sub = r && r.episodeId ? `S${r.season} · A${r.episode}${r.name ? ' — ' + r.name : ''}` : [c.year, c.genres && c.genres[0]].filter(Boolean).join(' · ');
   const art = wide ? (c.backdrop || c.poster) : (c.poster || c.backdrop);
-  const el = h(`button.tile${wide ? '.wide' : ''}`, { onclick: () => (r ? startPlayback({ titleId: c.id, episodeId: r.episodeId || 0, resume: r.position }) : openDetail(c.id)), title: c.title },
+  const el = h(`button.tile${wide ? '.wide' : ''}${c.available === false ? '.unavailable' : ''}`, { onclick: () => (r && c.available !== false ? startPlayback({ titleId: c.id, episodeId: r.episodeId || 0, resume: r.position }) : openDetail(c.id)), title: c.title },
     h('div.art', h('div.fallback', c.title), art && lazyImg(art, c.title),
+      c.available === false && h('span.badge.warn.away', 'Niet beschikbaar'),
       h('div.cap', h('b', c.title), h('small', sub)),
       r && r.duration > 0 && h('div.bar', h('i', { style: { width: `${Math.min(100, (r.position / r.duration) * 100)}%` } }))));
   if (r) el.addEventListener('contextmenu', (e) => { e.preventDefault(); openDetail(c.id); });
@@ -255,6 +257,12 @@ export async function homeView(kind = null) {
       state.user.role === 'admin' && h('a.btn.primary', { href: '/beheer/bibliotheken' }, 'Bibliotheek toevoegen')));
     return off;
   }
+  // Everything is away: say so, above what is left of "continue" and the own list.
+  if (data.unavailable && data.rows.every((r) => r.style === 'collection' || r.items.every((c) => c.available === false))) {
+    main.replaceChildren(h('div.empty', h('h2', 'Nu niet beschikbaar'), h('p', 'De bestanden zijn niet gevonden op de server. Er is niets verwijderd: alles staat er weer zodra de schijf of netwerkmap terug is.'),
+      state.user.role === 'admin' && h('a.btn.primary', { href: '/beheer/bibliotheken' }, 'Naar bibliotheken')), data.rows.length > 0 && h('div.rows.flat', { style: { marginTop: 0 } }, data.rows.map((r) => shelf(r))));
+    return off;
+  }
   const hr = hero(data.hero);
   const chips = h('div.chips', h(`a.chip${!kind ? '.on' : ''}`, { href: '/' }, 'Alles'), h(`a.chip${kind === 'movie' ? '.on' : ''}`, { href: '/films' }, 'Films'), h(`a.chip${kind === 'show' ? '.on' : ''}`, { href: '/series' }, 'Series'),
     data.genres.map((g) => h('a.chip', { href: `/genre/${encodeURIComponent(g)}${kind ? `?kind=${kind}` : ''}` }, g)));
@@ -330,6 +338,9 @@ export async function openDetail(id) {
     d.collections.map((c) => h('a', { href: `/collectie/${c.id}`, onclick: () => m.close() }, icon('layers'), c.name)));
   body.append(head, h('div.d-body', h('div', meta, d.tagline && h('p', { style: { fontStyle: 'italic', color: 'var(--lilac)', marginBottom: '10px' } }, d.tagline), h('p', { style: { color: '#d9cfee' } }, d.overview || 'Geen beschrijving beschikbaar.')), side));
 
+  if (d.unavailable) body.querySelector('.d-body').prepend(h('div.note.warn', { style: { gridColumn: '1 / -1' } }, d.unavailable.message));
+  if (state.user.role === 'admin') actions.append(h('button.icon-btn', { title: 'Gegevens aanpassen', 'aria-label': 'Gegevens aanpassen', style: { order: 9 }, onclick: () => { m.close(); metadataDialog(d.id, (id) => openDetail(id || d.id)); } }, icon('gear')));
+
   const together = (fileId) => act(null, async () => {
     const r = await api('/api/watch', { method: 'POST', body: { fileId } });
     m.close(); go(`/w/${r.code}`);
@@ -341,7 +352,7 @@ export async function openDetail(id) {
   });
 
   if (d.kind === 'movie') {
-    if (!d.versions.length) { actions.append(h('span.badge.warn', 'Geen bestand beschikbaar')); return; }
+    if (!d.versions.length) { actions.append(h('span.badge.warn', 'Nu niet beschikbaar'), listBtn); return; }
     sel.fileId = d.versions[0].fileId;
     const p = d.progress;
     const resume = p && !p.watched && p.position > 30 ? p.position : 0;
@@ -363,9 +374,10 @@ export async function openDetail(id) {
     actions.append(listBtn, nu && h('button.icon-btn', { title: 'Samen kijken', 'aria-label': 'Samen kijken', onclick: () => together(nu.versions[0].fileId) }, icon('users')));
     const eps = h('div.eps');
     const seasonSel = h('select.input', { style: { width: 'auto', height: '38px' }, onchange: () => { season = Number(seasonSel.value); drawEps(); } },
-      d.seasons.map((s) => h('option', { value: s.season, selected: s.season === season }, `Seizoen ${s.season}`)));
+      d.seasons.map((s) => h('option', { value: s.season, selected: s.season === season }, s.season === 0 ? 'Specials' : `Seizoen ${s.season}`)));
     function drawEps() {
       const s = d.seasons.find((x) => x.season === season);
+      if (!s) return;   // every episode is away for now
       eps.replaceChildren(s.episodes.map((e) => {
         const best = e.versions[0];
         const others = [...new Set(e.versions.map((v) => v.server.name))];
@@ -378,7 +390,8 @@ export async function openDetail(id) {
       }));
     }
     drawEps();
-    body.append(h('div.d-section', h('h3', 'Afleveringen', h('span.spacer'), d.seasons.length > 1 ? seasonSel : h('span.muted', { style: { fontSize: '14px', fontWeight: 500 } }, `Seizoen ${season}`)), eps));
+    if (d.unavailableEpisodes) eps.after(h('p.muted', `Nu niet beschikbaar: ${d.unavailableEpisodes.map((e) => `S${e.season} A${e.episode}`).join(', ')}`));
+    if (d.seasons.length) body.append(h('div.d-section', h('h3', 'Afleveringen', h('span.spacer'), d.seasons.length > 1 ? seasonSel : h('span.muted', { style: { fontSize: '14px', fontWeight: 500 } }, `Seizoen ${season}`)), eps));
   }
 
   if (d.cast.length) body.append(h('div.d-section', h('h3', 'Cast'), h('div.cast', d.cast.slice(0, 16).map((c) => h('div', h('div.ph', c.photo ? h('img', { src: c.photo, alt: '', loading: 'lazy' }) : c.name[0]), h('b', c.name), c.role && h('small', c.role))))));

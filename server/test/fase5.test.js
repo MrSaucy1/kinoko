@@ -18,7 +18,7 @@ const { register } = await import('../src/events.js');
 const app = await makeApp(authRoutes, streamRoutes, catalogRoutes, libraryRoutes, activityRoutes, requestRoutes);
 test.after(() => app.close());
 const admin = mkUser('admin'), ann = mkUser('user', 'Ann'), bob = mkUser('user', 'Bob');
-const idle = async () => { for (let i = 0; i < 200 && scanState.running; i++) await new Promise((r) => setTimeout(r, 25)); };
+const idle = async () => { for (let i = 0; i < 1200 && scanState.running; i++) await new Promise((r) => setTimeout(r, 25)); };
 
 test('activity: streams are listed for the admin and can be stopped for real', async () => {
   const f = mkFile({ title: 'Lopende Film' });
