@@ -145,13 +145,23 @@ for (const [name, body, copied] of [['a.mkv', {}, false], ['a.mkv', { audio: 1 }
   });
 }
 
+/** The folder the last session writes in. */
+const newest = () => { const dir = path.join(process.env.KINOKO_DATA, 'transcode'); return fs.readdirSync(dir).map((n) => path.join(dir, n)).sort((a, b) => fs.statSync(b).birthtimeMs - fs.statSync(a).birthtimeMs)[0]; };
+
+test('a viewer who begins halfway gets the first run there, also when the header is asked for first', { skip }, async () => {
+  const f = await add('a.mkv', 'Halverwege'), p = (await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, caps: web, position: 19 })).json(), box = newest();
+  assert.equal((await get(p.url.replace('index.m3u8', 'init.mp4'))).statusCode, 200);
+  assert.equal((await get(p.url.replace('index.m3u8', '00003.m4s'))).statusCode, 200);
+  assert.ok(!fs.existsSync(path.join(box, '00000.m4s'))); await call(app, ann, 'DELETE', `/api/hls/${p.sessionId}`);
+});
+
 test('a long pause: pieces are cleared, and the same address goes on where it was', { skip }, async () => {
   const f = await add('a.mkv', 'Pauze');
   for (const quality of ['original', '360']) {
     const p = (await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, caps: web, quality })).json(), base = p.url.replace('index.m3u8', ''), ext = quality === '360' ? 'ts' : 'm4s';
     assert.equal(p.method, quality === '360' ? 'transcode' : 'remux');
     assert.equal((await get(`${base}00002.${ext}`)).statusCode, 200);
-    const box = path.join(process.env.KINOKO_DATA, 'transcode', p.sessionId), made = () => fs.readdirSync(box).filter((n) => /^\d+\.(ts|m4s)$/.test(n));
+    const box = newest(), made = () => fs.readdirSync(box).filter((n) => /^\d+\.(ts|m4s)$/.test(n));
     assert.ok(made().length);
     tidySessions(Date.now() + IDLE.clear + 60_000);
     for (let i = 0; i < 50 && made().length; i++) await new Promise((r) => setTimeout(r, 20));

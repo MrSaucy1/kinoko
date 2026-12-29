@@ -75,15 +75,27 @@ export async function requirePeer(req) {
  */
 export const relay = (peer, path, owner, ref, opts = {}) => `/api/peer/${peer.id}/${issueTicket(owner, ref, 48, { ...opts, relay: peer.id })}/${path}`;
 
+// A conversion on a linked server takes up a place there. When its viewer is done, here or because the link was
+// withdrawn, that server is told at once; the next film from there waits for it, so it finds the place free.
+const closing = new Map();   // promise -> peer id
+function release(peerId, path) {
+  const peer = db.prepare('SELECT * FROM peers WHERE id = ?').get(peerId);
+  if (!peer?.out_key) return;
+  const job = peerFetch(peer, `/api/${path.replace(/\/index\.m3u8$/, '')}`, { method: 'DELETE', timeout: 5000 }).catch(() => {}).finally(() => closing.delete(job));
+  closing.set(job, peerId);
+}
+
 export async function remotePlay(file, body, ctx) {
   const peer = db.prepare('SELECT * FROM peers WHERE id = ?').get(file.peer_id);
   if (!peer || !peer.out_key) throw new HttpError(502, 'De koppeling met deze server bestaat niet meer.');
-  const r = cleanPlay(await peerFetch(peer, '/api/federation/play', { method: 'POST', body: { fileId: file.remote_id, quality: body.quality, audio: body.audio, caps: body.caps, avoid: body.avoid, burnSub: body.burnSub, relay: 2 } }));
+  await Promise.all([...closing].filter(([, id]) => id === peer.id).map(([job]) => job));
+  const r = cleanPlay(await peerFetch(peer, '/api/federation/play', { method: 'POST', body: { fileId: file.remote_id, quality: body.quality, audio: body.audio, caps: body.caps, avoid: body.avoid, burnSub: body.burnSub, position: body.position, relay: 2, share: ctx.share } }));
   if (!r) throw new HttpError(502, `Server "${peer.name}" gaf een onbruikbaar antwoord.`);
   const ref = { kind: 'file', id: file.id }, via = (path, opts) => relay(peer, path, ctx.owner, ref, { list: ctx.tickets, ...opts });
   const { path, download, trickplay, subtitles, ...rest } = r;
+  const url = via(path, r.mode === 'direct' ? { original: true } : { onEnd: () => release(peer.id, path) });
   return {
-    ...rest, fileId: file.id, url: via(path, { original: r.mode === 'direct' }), ...(download && { download: via(download, { original: true }) }),
+    ...rest, fileId: file.id, url, ...(r.mode === 'hls' && { sessionId: ctx.tickets.at(-1) }), ...(download && { download: via(download, { original: true }) }),
     ...(trickplay && { trickplay: { ...trickplay, path: undefined, base: via(trickplay.path) } }),
     subtitles: subtitles.map(({ path: p, ...x }) => ({ ...x, url: via(p) })),
     via: peer.name,
@@ -324,9 +336,11 @@ export default async function routes(app) {
   app.post('/api/federation/play', { preHandler: requirePeer }, async (req) => {
     const file = sharedFile(Number(req.body?.fileId));
     const ctx = { owner: peerOwner(req.peer), name: `${req.peer.name} (gekoppelde server)`, tickets: [] };
-    const { quality, audio, caps, avoid, burnSub, relay: version } = req.body || {};
+    const { quality, audio, caps, avoid, burnSub, position, relay: version, share } = req.body || {};
+    // People who watch together over there may share one conversion here.
+    if (typeof share === 'string' && /^[\w-]{12,64}$/.test(share)) ctx.share = `p${req.peer.id}:${share}`;
     // An older server cannot pass a remux on, so its viewers get what that version knows: the file itself or a conversion.
-    const play = await playLocal(file, version >= 2 ? { quality, audio, caps, avoid, burnSub } : { quality, audio, caps: caps?.v ? { ...caps, v: undefined } : caps }, ctx);
+    const play = await playLocal(file, version >= 2 ? { quality, audio, caps, avoid, burnSub, position } : { quality, audio, caps: caps?.v ? { ...caps, v: undefined } : caps }, ctx);
     trackPlay(ctx, file, play, ctx.tickets, { transfer: play.mode === 'direct' });
     return play;
   });

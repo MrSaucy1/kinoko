@@ -13,6 +13,8 @@ import { requireFile, requireTitle, canSeeFile, scopeFor } from './access.js';
 
 const rooms = new Map();
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+/** Names a room to the conversions its viewers share; the code itself would let a linked server in. */
+const newShare = () => randomToken(15);
 const newCode = () => Array.from({ length: 6 }, () => CODE_CHARS[crypto.randomInt(CODE_CHARS.length)]).join('');
 
 // ---- guests ------------------------------------------------------------------
@@ -171,7 +173,7 @@ export default async function routes(app) {
     rooms.set(code, {
       code, hostName: req.user.name, hostId: req.user.id, guestsAllowed: typeof guests === 'boolean' ? guests : null, titleId: file.title_id, episodeId: file.episode_id || 0, fileId: file.id,
       state: { playing: false, position: Number(position) || 0, at: Date.now() },
-      clients: new Map(), guests: new Map(), guestSeq: 0, emptySince: Date.now(), createdAt: now(), chat: [],
+      clients: new Map(), guests: new Map(), guestSeq: 0, emptySince: Date.now(), createdAt: now(), chat: [], share: newShare(),
     });
     return { code, path: `/w/${code}` };
   });
@@ -202,7 +204,7 @@ export default async function routes(app) {
     let code; do { code = newCode(); } while (rooms.has(code));
     const room = {
       code, hostName: req.user.name, hostId: req.user.id, guestsAllowed: typeof req.body?.guests === 'boolean' ? req.body.guests : null, titleId: 0, episodeId: 0, fileId: null,
-      state: { playing: false, position: 0, at: Date.now() }, clients: new Map(), guests: new Map(), guestSeq: 0, emptySince: Date.now(), createdAt: now(), chat: [],
+      state: { playing: false, position: 0, at: Date.now() }, clients: new Map(), guests: new Map(), guestSeq: 0, emptySince: Date.now(), createdAt: now(), chat: [], share: newShare(),
       vote: { options, votes: new Map(), endsAt: Date.now() + VOTE_SECONDS * 1000, winner: null, timer: null },
     };
     room.vote.timer = setTimeout(() => finishVote(room), VOTE_SECONDS * 1000); room.vote.timer.unref();
@@ -253,7 +255,7 @@ export default async function routes(app) {
     if (!file) throw new HttpError(404, 'Deze versie bestaat niet meer.');
     // A guest watches under the limit of whoever opened the room.
     const lim = applyLimit(file, req.body || {}, limitFor(me.user || accountOf(room.hostId)));
-    const ctx = { owner: me.guest ? guestOwner(room.code, me.token, room.hostId) : sessionOwner(me.user), name: me.guest ? `${me.name} (gast van ${room.hostName})` : me.name, user: me.user, tickets: [] };
+    const ctx = { owner: me.guest ? guestOwner(room.code, me.token, room.hostId) : sessionOwner(me.user), name: me.guest ? `${me.name} (gast van ${room.hostName})` : me.name, user: me.user, tickets: [], share: room.share };
     endPlays(ctx.owner);
     const play = await openFile(file, lim.body, ctx);
     trackPlay(ctx, file, play, ctx.tickets);

@@ -19,7 +19,7 @@ import playerPrefs from './playerprefs.js';
 import { requireFile, requireTitle, scopeFor, canSeeExtra } from './access.js';
 import { logWatch } from './watchlog.js';
 import { trackPlay, touchPlay, endPlays, setStopper, stopStream, playOfHls } from './activity.js';
-import { issueTicket, revokeTicket, useTicket, onFirstUse, hold, allowed, ownerKey, sessionOwner } from './tickets.js';
+import { issueTicket, revokeTicket, useTicket, onFirstUse, hold, allowed, ownerKey, sessionOwner, finishTicket } from './tickets.js';
 
 export const SEG = 4; // seconds per HLS segment
 export const QUALITIES = { __proto__: null,
@@ -56,7 +56,11 @@ export function sendFile(req, reply, file, { download = false, type = null } = {
 // ---------------------------------------------------------------------------
 // HLS sessions: remuxes and conversions
 // ---------------------------------------------------------------------------
+// A session is one ffmpeg and what it makes; a view is one viewer's address for it. Usually there is one of each,
+// but people who watch together share a session. Access is a matter of the view, places are counted per session.
 const sessions = new Map();
+const views = new Map();
+const uses = (s, key) => [...s.views].some((v) => ownerKey(v.owner) === key);
 
 // How many conversions may run at once. Each one is an ffmpeg that takes real processor time and
 // memory; a server that starts one for everybody who asks ends up playing for nobody.
@@ -89,9 +93,19 @@ function hasPlace(light, except = null) {
   return fits();
 }
 function requirePlace(owner, light) {
-  const lim = transcodeLimits(), key = ownerKey(owner);
+  const lim = transcodeLimits();
   if (!hasPlace(light)) throw new HttpError(503, `De server is al bezig met het maximale aantal omzettingen (${lim.total}). Kies "Origineel" of probeer het over een paar minuten opnieuw.`);
-  if (!roomFor(light, lim.perUser, [...sessions.values()].filter((s) => ownerKey(s.owner) === key && occupies(s)))) throw new HttpError(503, `Er lopen al ${lim.perUser} omzettingen voor dit account. Stop er eerst een, of kies "Origineel".`);
+  requireShare(owner, light, lim);
+}
+function hasShare(key, light, lim = transcodeLimits(), except = null) {
+  const theirs = () => [...sessions.values()].filter((s) => s !== except && occupies(s) && uses(s, key)), fits = () => roomFor(light, lim.perUser, theirs());
+  if (fits()) return true;
+  for (const s of theirs()) if (s.proc && Date.now() - s.lastAccess > 45_000) stopProc(s);
+  return fits();
+}
+/** Does one more fit within what one account (or linked server) may use? */
+function requireShare(owner, light, lim = transcodeLimits()) {
+  if (!hasShare(ownerKey(owner), light, lim)) throw new HttpError(503, `Er lopen al ${lim.perUser} omzettingen voor dit account. Stop er eerst een, of kies "Origineel".`);
 }
 const segPath = (s, n) => path.join(s.dir, `${String(n).padStart(5, '0')}.${s.remux ? 'm4s' : 'ts'}`);
 const segStart = (s, n) => (s.starts ? s.starts[Math.min(n, s.segCount - 1)] : n * SEG);
@@ -232,27 +246,47 @@ function advanceHead(s) { while (fs.existsSync(segPath(s, s.head + 1))) s.head++
 
 /** Resuming after a long pause needs a place again; wait a little for one. */
 async function waitForPlace(s) {
-  for (const until = Date.now() + 20_000; !s.proc && !s.starting && !hasPlace(s.remux, s);) {
+  const fits = () => hasPlace(s.remux, s) && [...new Set([...s.views].map((v) => ownerKey(v.owner)))].every((key) => hasShare(key, s.remux, undefined, s));
+  for (const until = Date.now() + 20_000; !s.proc && !s.starting && !fits();) {
     if (s.closed) throw new HttpError(404, 'Afspeelsessie verlopen.');
     if (Date.now() > until) throw new HttpError(503, 'De server is druk met andere omzettingen. Probeer het zo opnieuw.');
     await new Promise((r) => setTimeout(r, 400));
   }
 }
 
-async function ensureSegment(s, n) {
-  s.lastAccess = Date.now(); s.lastRequested = n;
+/** Will the encoder, as it runs now, get to piece n by itself? */
+const reaches = (s, n, far) => n >= s.procStart && n <= s.head + far;
+/** Another viewer of the same session waits for a piece that is being made: they get it before the encoder moves away. */
+async function othersFirst(v) {
+  const s = v.s, until = Date.now() + 20_000;
+  const waits = () => s.proc && [...s.views].some((x) => x !== v && x.waiting && reaches(s, x.lastRequested, 60) && !fs.existsSync(segPath(s, x.lastRequested)));
+  while (!s.closed && Date.now() < until && waits()) await new Promise((r) => setTimeout(r, 100));
+}
+
+async function ensureSegment(v, n) {
+  v.waiting = (v.waiting || 0) + 1;
+  try { return await waitForSegment(v, n); } finally { v.waiting--; }
+}
+async function waitForSegment(v, n) {
+  const s = v.s;
+  v.lastAccess = s.lastAccess = Date.now(); v.lastRequested = s.lastRequested = n;
   const file = segPath(s, n);
   if (fs.existsSync(file)) return file;
   advanceHead(s);
-  const near = (s.proc || s.exited) && n > s.head && n >= s.procStart && n <= s.head + 8;
-  if (!near || (!s.proc && !s.starting && !(s.exited && s.exitCode === 0))) { await waitForPlace(s); await startProc(s, n); }
+  const near = () => (s.proc || s.exited) && n > s.head && reaches(s, n, 8) && (s.proc || s.starting || s.exitCode === 0);
+  if (!near() && s.views.size > 1) { await othersFirst(v); advanceHead(s); if (fs.existsSync(file)) return file; }
+  if (!near()) { await waitForPlace(s); await startProc(s, n); }
   else if (s.paused && !s.remux) { try { s.proc.kill('SIGCONT'); } catch { /* gone */ } s.paused = false; }
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
     if (fs.existsSync(file)) return file;
     if (s.closed) break;
-    // The viewer went elsewhere and the encoder with them: nobody is making this piece any more.
-    if (s.lastRequested !== n && (n < s.procStart || n > s.head + 60)) break;
+    if (!s.starting && !reaches(s, n, 60)) {
+      // The viewer went elsewhere and the encoder with them: nobody is making this piece any more.
+      if (v.lastRequested !== n) break;
+      // Somebody else in the room took the encoder along; take turns.
+      if (s.views.size > 1) { await othersFirst(v); if (!fs.existsSync(file) && !reaches(s, n, 60)) await startProc(s, n); continue; }
+    }
     if (s.exited && !s.proc) {
       if (fs.existsSync(file)) return file;
       if (s.exitCode === 0) break; // finished cleanly but the segment is past the end
@@ -272,17 +306,25 @@ async function ensureSegment(s, n) {
 }
 
 /**
- * `access` = { owner, ref, name }: who it is for and what it shows; checked again on every request.
+ * `access` = { owner, ref, name, share }: who it is for and what it shows; checked again on every request. Viewers
+ * with the same `share` (a watch room) and the same choices get an address of their own for one and the same session.
+ * Returns the view.
  * `remux` = { starts, copyAudio } copies the picture; without it the film is converted to `quality`.
  */
-export function createHlsSession(file, { quality = 720, audio = 0, remux = null, details = {}, burn = null, channels = 2, reason = '' } = {}, access) {
+export function createHlsSession(file, { quality = 720, audio = 0, remux = null, details = {}, burn = null, channels = 2, reason = '', position = 0 } = {}, access) {
+  const alike = access.share ? JSON.stringify([access.share, access.ref.kind, access.ref.id, remux ? 'remux' : Number(quality), Number(audio) || 0, burn, channels, !!remux?.copyAudio]) : null;
+  const twin = alike && [...sessions.values()].find((s) => s.alike === alike);
+  if (twin) {
+    if (occupies(twin) && !uses(twin, ownerKey(access.owner))) requireShare(access.owner, twin.remux);
+    return addView(twin, access);
+  }
   requirePlace(access.owner, !!remux);
   const q = QUALITIES[quality] || QUALITIES[720];
   const srcH = file.height || q.height;
   const height = Math.max(144, Math.min(q.height, srcH) & ~1);
   const id = randomToken(18);
   const s = {
-    id, owner: access.owner, ref: access.ref, who: access.name || '', quality: remux ? 'original' : QUALITIES[quality] ? Number(quality) : 720, createdAt: Date.now(), turn: 0, starting: false, procSeen: false,
+    id, views: new Set(), alike, quality: remux ? 'original' : QUALITIES[quality] ? Number(quality) : 720, createdAt: Date.now(), turn: 0, starting: false, procSeen: false,
     source: { height: file.height, bitrate: file.bitrate }, reason,
     file: file.path, dir: dataPath('transcode', id), duration: file.duration, height, width: file.width > 0 && srcH ? Math.round(file.width * height / srcH / 2) * 2 : Math.round(height * 16 / 18) * 2,
     hdr: rangeOf(file, details) !== 'sdr', interlaced: !!details.interlaced, burn, channels,
@@ -291,14 +333,27 @@ export function createHlsSession(file, { quality = 720, audio = 0, remux = null,
     segCount: remux ? remux.starts.length : Math.max(1, Math.ceil(file.duration / SEG)), proc: null, procStart: 0, head: -1, pipeIndex: 0,
     lastAccess: Date.now(), lastRequested: 0, paused: false, exited: false, stderr: '', pipeline: '',
   };
+  // Where the viewer is going to begin, so the first run starts there and not at the front of the film.
+  if (position > 0) while (s.lastRequested + 1 < s.segCount && segStart(s, s.lastRequested + 1) <= position) s.lastRequested++;
   fs.mkdirSync(s.dir, { recursive: true });
   sessions.set(id, s);
   // Sleeping sessions cost next to nothing, but not without end.
-  const mine = [...sessions.values()].filter((x) => x !== s && !x.proc && ownerKey(x.owner) === ownerKey(s.owner)).sort((x, y) => x.lastAccess - y.lastAccess);
+  const key = ownerKey(access.owner), mine = [...sessions.values()].filter((x) => x !== s && !x.proc && uses(x, key)).sort((x, y) => x.lastAccess - y.lastAccess);
   for (const x of mine.slice(0, Math.max(0, mine.length - MAX_ASLEEP))) closeSession(x);
-  return s;
+  return addView(s, access);
 }
-const MAX_ASLEEP = 60;
+const MAX_ASLEEP = 60, MAX_VIEWS = 60;
+function addView(s, { owner, ref, name = '' }) {
+  if (s.views.size >= MAX_VIEWS) closeView(s.views.values().next().value);
+  const v = { id: randomToken(18), s, owner, ref, who: name, lastAccess: Date.now(), lastRequested: 0, waiting: 0 };
+  views.set(v.id, v); s.views.add(v);
+  return v;
+}
+/** One viewer leaves; the session ends with the last of them. */
+function closeView(v) {
+  views.delete(v.id); v.s.views.delete(v);
+  if (!v.s.views.size) closeSession(v.s);
+}
 
 function playlist(s) {
   const from = (i) => (i < s.segCount ? segStart(s, i) : Math.max(s.duration, segStart(s, s.segCount - 1) + 0.1));
@@ -313,6 +368,7 @@ function closeSession(s) {
   s.closed = true; s.turn++;
   stopProc(s);
   sessions.delete(s.id);
+  for (const v of s.views) views.delete(v.id);
   fs.rm(s.dir, { recursive: true, force: true }, () => {});
 }
 
@@ -353,35 +409,36 @@ setInterval(tidySessions, 3000).unref();
 /** Shown instead of the session id, which is itself the key to the stream. */
 const shortId = (s) => sha256(s.id).slice(0, 12);
 /** For the admin dashboard. */
-export const transcodeSessions = () => [...sessions.values()].filter((s) => s.proc || s.starting || Date.now() - s.lastAccess < IDLE.clear).map((s) => ({ id: shortId(s), kind: 'video', method: s.remux ? 'remux' : 'transcode', reason: s.reason, user: s.who, file: path.basename(s.file), height: s.height, pipeline: s.pipeline, hdr: s.hdr && !s.remux, running: !!s.proc, paused: s.paused }));
+export const transcodeSessions = () => [...sessions.values()].filter((s) => s.proc || s.starting || Date.now() - s.lastAccess < IDLE.clear).map((s) => ({ id: shortId(s), kind: 'video', method: s.remux ? 'remux' : 'transcode', reason: s.reason, user: [...new Set([...s.views].map((v) => v.who))].join(', '), file: path.basename(s.file), height: s.height, pipeline: s.pipeline, hdr: s.hdr && !s.remux, running: !!s.proc, paused: s.paused }));
 /** Ends one conversion by the id the dashboard shows; returns the file name, or null when it is gone. */
 export function stopTranscode(id) {
   const s = [...sessions.values()].find((x) => shortId(x) === id);
   if (!s) return null;
-  if (!stopStream(playOfHls(s.id))) closeSession(s);
+  for (const v of [...s.views]) stopStream(playOfHls(v.id));
+  closeSession(s);
   return path.basename(s.file);
 }
 // Cutting a stream: the transcode ends and every link that was handed out for it stops working.
 setStopper((p) => {
-  const s = p.hlsId && sessions.get(p.hlsId);
-  if (s) closeSession(s);
+  const v = p.hlsId && views.get(p.hlsId);
+  if (v) closeView(v);
   for (const t of p.tickets || []) revokeTicket(t);
-}, (p) => sessions.get(p.hlsId)?.lastAccess || 0);
+}, (p) => views.get(p.hlsId)?.lastAccess || 0);
 
 /** Is the original of this file (or extra, of which no bitrate is known) above a quality limit? */
 const tooMuch = (file, limit, ref) => (ref.kind === 'extra' ? limit > 0 && !(file.height > 0 && file.height <= QUALITIES[limit].height) : applyLimit(file, {}, limit).capped);
 /** May this session still be watched? A lowered quality limit counts too. */
-function hlsAllowed(s) {
-  const ok = allowed(s.owner, s.ref), limit = ok ? limitFor(ok.user) : 0;
-  return !!ok && !(limit && (s.remux ? tooMuch(s.source, limit, s.ref) : s.quality > limit));
+function hlsAllowed({ s, owner, ref }) {
+  const ok = allowed(owner, ref), limit = ok ? limitFor(ok.user) : 0;
+  return !!ok && !(limit && (s.remux ? tooMuch(s.source, limit, ref) : s.quality > limit));
 }
 function requireHls(id) {
-  const s = sessions.get(id);
-  if (s && !hlsAllowed(s)) { closeSession(s); throw new HttpError(403, 'Je hebt geen toegang (meer) tot deze stream.'); }
-  if (!s) throw new HttpError(404, 'Afspeelsessie verlopen.');
-  return s;
+  const v = views.get(id);
+  if (v && !hlsAllowed(v)) { closeView(v); throw new HttpError(403, 'Je hebt geen toegang (meer) tot deze stream.'); }
+  if (!v) throw new HttpError(404, 'Afspeelsessie verlopen.');
+  return v;
 }
-onAccessChange(() => { for (const s of [...sessions.values()]) if (!hlsAllowed(s)) closeSession(s); });
+onAccessChange(() => { for (const v of [...views.values()]) if (!hlsAllowed(v)) closeView(v); });
 
 export function cleanupTranscodes() {
   for (const s of [...sessions.values()]) closeSession(s);
@@ -412,7 +469,7 @@ async function streamsOf(file, ref) {
 }
 
 /** Decides how a file plays for this client and opens a session when one is needed. */
-async function open(file, ref, { quality = 'original', audio = 0, caps = 'any', avoid = [], burnSub, limited = false } = {}, ctx) {
+async function open(file, ref, { quality = 'original', audio = 0, caps = 'any', avoid = [], burnSub, limited = false, position = 0 } = {}, ctx) {
   const original = !QUALITIES[quality], v2 = isV2(caps);
   const need = !original || v2 || decide(file, null, caps).method !== 'direct';
   const streams = need ? await streamsOf(file, ref) : { audio: [], subs: [], ...json(file.streams, {}) };
@@ -441,7 +498,7 @@ async function open(file, ref, { quality = 'original', audio = 0, caps = 'any', 
   const channels = v2 && Number(caps.audioChannels) >= 6 && (streams.audio?.[d.audio]?.channels || 2) >= 6 ? 6 : 2;
   // "original" that has to be converted: at the size of the source. A file within a limit so never ends up above it.
   const q = original ? (file.height > 720 ? 1080 : file.height > 480 ? 720 : file.height > 360 || !file.height ? 480 : 360) : Number(quality);
-  const s = createHlsSession(file, { quality: q, audio: d.audio, remux: starts && { starts, copyAudio: d.copyAudio, acodec: streams.audio?.[d.audio]?.codec || file.acodec }, details: streams.video, burn, channels, reason: d.reason }, { ...ctx, ref });
+  const s = createHlsSession(file, { quality: q, audio: d.audio, remux: starts && { starts, copyAudio: d.copyAudio, acodec: streams.audio?.[d.audio]?.codec || file.acodec }, details: streams.video, burn, channels, reason: d.reason, position: Number(position) || 0 }, { ...ctx, ref });
   return { play: { ...info, mode: 'hls', quality: starts ? 'original' : String(q), url: `/api/hls/${s.id}/index.m3u8`, sessionId: s.id }, streams, audioLang };
 }
 const PICTURE_SUBS = new Set(['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub']);
@@ -501,10 +558,10 @@ export function applyLimit(file, body, limit) {
 export const stripOriginal = (play, capped) => { if (capped && play) { delete play.download; play.limited = true; } return play; };
 
 /** Bonus material plays directly when the client can, otherwise as a transcode. */
-export async function playExtra(x, { caps = 'any', avoid = [] } = {}, limit = 0, ctx) {
+export async function playExtra(x, { caps = 'any', avoid = [], position = 0 } = {}, limit = 0, ctx) {
   if (!fs.existsSync(x.path)) throw new HttpError(404, 'Het bestand staat niet meer op schijf. Scan de bibliotheek opnieuw.');
   const ref = { kind: 'extra', id: x.id }, over = tooMuch(x, limit, ref);
-  const { play } = await open(x, ref, { caps, avoid, limited: over, quality: over ? String(limit) : 'original' }, ctx);
+  const { play } = await open(x, ref, { caps, avoid, position, limited: over, quality: over ? String(limit) : 'original' }, ctx);
   if (play.mode === 'direct') play.url = `/api/stream/${issueTicket(ctx.owner, ref, 12, { list: ctx.tickets, original: true })}`;
   return { ...play, duration: x.duration, audio: [], subtitles: [], markers: {}, chapters: [] };
 }
@@ -549,29 +606,29 @@ export default async function routes(app) {
   });
 
   app.get('/api/hls/:id/index.m3u8', async (req, reply) => {
-    const s = requireHls(req.params.id);
-    s.lastAccess = Date.now();
+    const v = requireHls(req.params.id), { s } = v;
+    v.lastAccess = s.lastAccess = Date.now();
     return reply.header('Content-Type', 'application/vnd.apple.mpegurl').header('Cache-Control', 'no-store').send(playlist(s));
   });
   app.get('/api/hls/:id/init.mp4', async (req, reply) => {
-    const s = requireHls(req.params.id), init = path.join(s.dir, 'init.mp4');
+    const v = requireHls(req.params.id), { s } = v, init = path.join(s.dir, 'init.mp4');
     if (!s.remux) throw new HttpError(404, 'Niet gevonden.');
     // It comes out of the first run; after that it stays, also when the pieces have been cleared.
-    if (!fs.existsSync(init)) await ensureSegment(s, Math.min(s.lastRequested, s.segCount - 1));
+    if (!fs.existsSync(init)) await ensureSegment(v, Math.min(s.lastRequested, s.segCount - 1));
     return reply.header('Content-Type', 'video/mp4').header('Cache-Control', 'no-store').send(await fs.promises.readFile(init));
   });
   const piece = (ext) => async (req, reply) => {
-    const s = requireHls(req.params.id);
+    const v = requireHls(req.params.id), { s } = v;
     const n = Number(req.params.seg);
     if ((ext === 'm4s') !== s.remux || !Number.isInteger(n) || n < 0 || n >= s.segCount) throw new HttpError(404, 'Segment bestaat niet.');
-    const file = await ensureSegment(s, n);
+    const file = await ensureSegment(v, n);
     return reply.header('Content-Type', s.remux ? 'video/iso.segment' : 'video/mp2t').header('Cache-Control', 'no-store').send(fs.createReadStream(file));
   };
   app.get('/api/hls/:id/:seg.ts', piece('ts'));
   app.get('/api/hls/:id/:seg.m4s', piece('m4s'));
   app.delete('/api/hls/:id', async (req) => {
-    const s = sessions.get(req.params.id);
-    if (s) closeSession(s);
+    const v = views.get(req.params.id);
+    if (v) closeView(v); else finishTicket(req.params.id);   // or the address of one on a linked server
     return { ok: true };
   });
 
