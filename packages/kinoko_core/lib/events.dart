@@ -34,6 +34,8 @@ class ServerEvents {
   WebSocketChannel? _ch;
   StreamSubscription<dynamic>? _sub;
   Timer? _retry, _beat;
+  int _failed = 0;
+  bool _answered = true;
   String _for = '';
 
   /// Call whenever sign-in state may have changed.
@@ -45,11 +47,20 @@ class ServerEvents {
     if (want.isNotEmpty) _connect();
   }
 
+  static const _waits = [2, 5, 15, 30, 60];
+
+  /// Replaced in tests.
+  WebSocketChannel Function(Uri) open = WebSocketChannel.connect;
+
   void _connect() {
     if (_for.isEmpty) return;
     try {
-      _ch = WebSocketChannel.connect(Uri.parse(api.wsUrl('/api/events/ws?token=${Uri.encodeComponent(api.token)}&device=${Uri.encodeComponent(Device.name)}${player ? '&player=1' : ''}')));
+      _ch = open(Uri.parse(api.wsUrl('/api/events/ws?token=${Uri.encodeComponent(api.token)}&device=${Uri.encodeComponent(Device.name)}${player ? '&player=1' : ''}')));
+      _ch!.ready.then((_) {}, onError: (_) {}); // a failure also ends the stream
+      _answered = true;
       _sub = _ch!.stream.listen((raw) {
+        _answered = true;
+        _failed = 0;
         try {
           final m = jsonDecode(raw.toString());
           if (m is Map<String, dynamic>) {
@@ -60,7 +71,12 @@ class ServerEvents {
           // Not for us.
         }
       }, onDone: _lost, onError: (_) => _lost());
-      _beat = Timer.periodic(const Duration(seconds: 40), (_) => _ch?.sink.add('ping'));
+      _beat = Timer.periodic(const Duration(seconds: 40), (_) {
+        // Nothing heard since the last one: the connection died without telling.
+        if (!_answered) return _lost();
+        _answered = false;
+        _ch?.sink.add('ping');
+      });
     } catch (_) {
       _lost();
     }
@@ -70,7 +86,7 @@ class ServerEvents {
     final again = _for;
     _close();
     _for = again;
-    if (again.isNotEmpty) _retry = Timer(const Duration(seconds: 15), _connect);
+    if (again.isNotEmpty) _retry = Timer(Duration(seconds: _waits[_failed < _waits.length ? _failed++ : _waits.length - 1]), _connect);
   }
 
   void _close() {

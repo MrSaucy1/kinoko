@@ -159,11 +159,8 @@ class Session extends ChangeNotifier {
 
   Future<void> logout({bool forgetServer = false}) async {
     if (token.isNotEmpty) {
-      try {
-        await post('/api/auth/logout', {});
-      } catch (_) {
-        // Already signed out on the server, or offline: local sign-out still applies.
-      }
+      // Not waited for: without a connection signing out here still is immediate.
+      unawaited(http.post(Uri.parse('$serverUrl/api/auth/logout'), headers: _headers, body: '{}').timeout(const Duration(seconds: 10)).then((_) {}, onError: (_) {}));
     }
     token = '';
     user = null;
@@ -193,6 +190,7 @@ class Session extends ChangeNotifier {
 
   Future<Json> _send(Future<http.Response> Function() call) async {
     late http.Response r;
+    final sent = token;
     try {
       r = await call().timeout(const Duration(seconds: 25));
     } on TimeoutException {
@@ -208,7 +206,7 @@ class Session extends ChangeNotifier {
       // Non-JSON body: handled by the status check below.
     }
     if (r.statusCode >= 400) {
-      if (r.statusCode == 401 && token.isNotEmpty) {
+      if (r.statusCode == 401 && token.isNotEmpty && token == sent) {
         token = '';
         user = null;
         await _prefs.remove('token');

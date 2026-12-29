@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'api.dart';
+import 'cover_image.dart';
 import 'theme.dart';
 
 /// Anything you can press. On TV it shows a focus ring and grows slightly so
@@ -36,9 +39,39 @@ class Tappable extends StatefulWidget {
 class _TappableState extends State<Tappable> {
   bool _focused = false;
   bool _pressed = false;
+  Timer? _hold;
+
+  static const _press = {
+    SingleActivator(LogicalKeyboardKey.select, includeRepeats: false): ActivateIntent(),
+    SingleActivator(LogicalKeyboardKey.enter, includeRepeats: false): ActivateIntent(),
+    SingleActivator(LogicalKeyboardKey.gameButtonA, includeRepeats: false): ActivateIntent(),
+  };
+  static final _ok = {LogicalKeyboardKey.select, LogicalKeyboardKey.enter, LogicalKeyboardKey.gameButtonA};
+
+  /// Only when there is something to hold for: OK acts on letting go, and holding it is a long press.
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (!_ok.contains(event.logicalKey)) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) {
+      _hold?.cancel();
+      _hold = Timer(const Duration(milliseconds: 550), () => widget.onLongPress?.call());
+    } else if (event is KeyUpEvent) {
+      final short = _hold?.isActive ?? false;
+      _hold?.cancel();
+      _hold = null;
+      if (short) widget.onTap?.call();
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  void dispose() {
+    _hold?.cancel();
+    super.dispose();
+  }
 
   void _setFocus(bool f) {
     if (f == _focused) return;
+    if (!f) _hold?.cancel();
     setState(() => _focused = f);
     widget.onFocus?.call(f);
     if (f) {
@@ -49,17 +82,19 @@ class _TappableState extends State<Tappable> {
   @override
   Widget build(BuildContext context) {
     final scale = _focused ? widget.focusScale : (_pressed ? 0.96 : 1.0);
+    if (widget.onLongPress == null) return _detector(scale);
+    return Focus(canRequestFocus: false, skipTraversal: true, onKeyEvent: _onKey, child: _detector(scale));
+  }
+
+  Widget _detector(double scale) {
     return FocusableActionDetector(
       focusNode: widget.focusNode,
       autofocus: widget.autofocus,
       enabled: widget.onTap != null,
       onShowFocusHighlight: _setFocus,
       mouseCursor: SystemMouseCursors.click,
-      shortcuts: const {
-        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
-      },
+      // With a long press [_onKey] decides; a shortcut here would be first.
+      shortcuts: widget.onLongPress != null ? const {} : _press,
       actions: {
         ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
           widget.onTap?.call();
@@ -182,13 +217,15 @@ class RoundIcon extends StatelessWidget {
 class Pill extends StatelessWidget {
   final String label;
   final bool selected;
+  final bool autofocus;
   final VoidCallback? onTap;
-  const Pill(this.label, {super.key, this.selected = false, this.onTap});
+  const Pill(this.label, {super.key, this.selected = false, this.autofocus = false, this.onTap});
 
   @override
   Widget build(BuildContext context) {
     return Tappable(
       onTap: onTap,
+      autofocus: autofocus,
       radius: 99,
       focusScale: 1.08,
       child: Container(
@@ -244,20 +281,27 @@ class NetImage extends StatelessWidget {
       child: fallbackText == null ? null : Text(fallbackText!, textAlign: TextAlign.center, maxLines: 4, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.lilac, fontWeight: FontWeight.w700)),
     );
     if (url == null) return placeholder;
-    return Image.network(
-      url,
-      fit: fit,
-      alignment: alignment,
-      gaplessPlayback: true,
-      errorBuilder: (_, __, ___) => placeholder,
-      frameBuilder: (_, child, frame, sync) {
-        if (sync) return child;
-        return Stack(fit: StackFit.passthrough, children: [
-          Positioned.fill(child: placeholder),
-          AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 350), child: child),
-        ]);
-      },
-    );
+    return LayoutBuilder(builder: (context, box) {
+      ImageProvider<Object> image = NetworkImage(url);
+      if (box.hasBoundedWidth && box.hasBoundedHeight && !box.biggest.isEmpty) image = CoverImage(image, box.biggest * MediaQuery.devicePixelRatioOf(context));
+      return Image(
+        image: image,
+        fit: fit,
+        alignment: alignment,
+        gaplessPlayback: true,
+        semanticLabel: fallbackText,
+        excludeFromSemantics: fallbackText == null,
+        errorBuilder: (_, __, ___) => placeholder,
+        frameBuilder: (_, child, frame, sync) {
+          if (sync) return child;
+          return Stack(fit: StackFit.passthrough, children: [
+            // Under the picture only until it is there; the label then comes from the picture.
+            Positioned.fill(child: ExcludeSemantics(excluding: frame != null, child: placeholder)),
+            AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 350), child: child),
+          ]);
+        },
+      );
+    });
   }
 }
 
@@ -337,7 +381,8 @@ class Loader<T> extends StatelessWidget {
     return FutureBuilder<T>(
       future: future,
       builder: (context, snap) {
-        if (snap.hasError) {
+        // A retry keeps the old error until it is done; show that something happens.
+        if (snap.hasError && snap.connectionState == ConnectionState.done) {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(28),
@@ -350,7 +395,7 @@ class Loader<T> extends StatelessWidget {
             ),
           );
         }
-        if (!snap.hasData) return const Center(child: CircularProgressIndicator(color: K.orchid));
+        if (snap.hasError || !snap.hasData) return const Center(child: CircularProgressIndicator(color: K.orchid));
         return builder(context, snap.data as T);
       },
     );

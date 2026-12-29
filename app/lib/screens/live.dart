@@ -20,6 +20,8 @@ class _LiveScreenState extends State<LiveScreen> {
   // Country → category → channels; null shows the list of countries.
   Json? _country;
   String? _error;
+  String? _failed; // this category did not load
+  String _query = '';
   bool _loading = true;
   Timer? _debounce;
 
@@ -89,7 +91,9 @@ class _LiveScreenState extends State<LiveScreen> {
   Future<void> _open(String key, String query) async {
     setState(() {
       _key = key;
+      _query = query;
       _loading = true;
+      _failed = null;
     });
     try {
       final d = await api.get('/api/iptv?$query');
@@ -100,14 +104,19 @@ class _LiveScreenState extends State<LiveScreen> {
         });
       }
     } catch (e) {
-      if (mounted) showMessage(context, e);
+      if (mounted && _key == key) {
+        setState(() {
+          _failed = e.toString();
+          _loading = false;
+        });
+      }
     }
   }
 
   Future<void> _toggleFav(Json c) async {
     try {
       final r = c['favorite'] == true ? await api.delete('/api/iptv/fav/${c['id']}') : await api.put('/api/iptv/fav/${c['id']}');
-      setState(() => c['favorite'] = r['favorite']);
+      if (mounted) setState(() => c['favorite'] = r['favorite']);
     } catch (e) {
       if (mounted) showMessage(context, e);
     }
@@ -145,8 +154,10 @@ class _LiveScreenState extends State<LiveScreen> {
     ];
     final grid = _loading
         ? const Center(child: CircularProgressIndicator(color: K.orchid))
+        : _failed != null
+            ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Text(_failed!, textAlign: TextAlign.center, style: const TextStyle(color: K.muted)), const SizedBox(height: 14), KButton('Opnieuw', icon: Icons.refresh_rounded, onTap: () => _open(_key, _query))]))
         : _channels.isEmpty
-            ? Center(child: Text(_key == 'fav' ? 'Nog geen favorieten. Houd een zender ingedrukt om hem toe te voegen.' : 'Geen zenders gevonden.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)))
+            ? Center(child: Text(_key == 'fav' ? Device.isTv ? 'Nog geen favorieten. Houd OK ingedrukt op een zender om hem toe te voegen.' : 'Nog geen favorieten. Houd een zender ingedrukt om hem toe te voegen.' : 'Geen zenders gevonden.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)))
             : GridView.builder(
                 padding: EdgeInsets.fromLTRB(Device.isTv ? 8 : pad, 8, pad, 40),
                 gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 300, mainAxisExtent: 70, crossAxisSpacing: 10, mainAxisSpacing: 10),
@@ -169,7 +180,7 @@ class _LiveScreenState extends State<LiveScreen> {
                             height: 44,
                             child: c['logo'] == null
                                 ? ColoredBox(color: K.bg, child: Center(child: Text(c['name'].toString().characters.first, style: const TextStyle(color: K.orchid, fontWeight: FontWeight.w800))))
-                                : Image.network(c['logo'].toString(), fit: BoxFit.contain, errorBuilder: (_, __, ___) => ColoredBox(color: K.bg, child: Center(child: Text(c['name'].toString().characters.first, style: const TextStyle(color: K.orchid, fontWeight: FontWeight.w800))))),
+                                : Image.network(c['logo'].toString(), fit: BoxFit.contain, cacheWidth: 132, errorBuilder: (_, __, ___) => ColoredBox(color: K.bg, child: Center(child: Text(c['name'].toString().characters.first, style: const TextStyle(color: K.orchid, fontWeight: FontWeight.w800))))),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -195,6 +206,7 @@ class _LiveScreenState extends State<LiveScreen> {
           SizedBox(
             width: 250,
             child: ListView(padding: const EdgeInsets.fromLTRB(40, 28, 12, 28), children: [
+              Padding(padding: const EdgeInsets.only(bottom: 12), child: search),
               for (final p in catList) Padding(padding: const EdgeInsets.only(bottom: 8), child: Align(alignment: Alignment.centerLeft, child: p)),
             ]),
           ),

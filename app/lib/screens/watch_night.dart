@@ -71,7 +71,12 @@ class _WatchNightScreenState extends State<WatchNightScreen> with TickerProvider
       });
       _roll.forward(from: 0);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        if (_data == null) _error = e.toString();
+      });
+      if (_data != null) showMessage(context, e); // the picks on screen are still good
     }
   }
 

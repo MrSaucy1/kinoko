@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.tvprovider.media.tv.Channel
 import androidx.tvprovider.media.tv.PreviewProgram
 import androidx.tvprovider.media.tv.TvContractCompat
+import java.util.concurrent.Executors
 
 /**
  * Rows on the Android TV home screen: "Verder kijken" and "Nieuw". The Flutter
@@ -14,20 +15,32 @@ import androidx.tvprovider.media.tv.TvContractCompat
 object TvHome {
     private const val PREFS = "kinoko_tv_home"
 
+    /** One at a time and off the main thread: the TV's database can be slow. */
+    private val worker = Executors.newSingleThreadExecutor()
+
     fun update(context: Context, data: Map<*, *>) {
-        try {
-            publish(context, "continue", "Verder kijken", data["continue"] as? List<*>, true)
-            publish(context, "recent", "Nieuw op Kinoko", data["recent"] as? List<*>, false)
-        } catch (e: Exception) {
-            // No TV provider on this device (or no permission): the app works without the rows.
+        val app = context.applicationContext
+        worker.execute {
+            try {
+                publish(app, "continue", "Verder kijken", data["continue"] as? List<*>, true)
+                publish(app, "recent", "Nieuw op Kinoko", data["recent"] as? List<*>, false)
+            } catch (e: Exception) {
+                // No TV provider on this device (or no permission): the app works without the rows.
+            }
         }
+    }
+
+    /** False when the user removed the row; the id we kept then leads nowhere. */
+    private fun exists(context: Context, channelId: Long): Boolean {
+        val cursor = context.contentResolver.query(TvContractCompat.buildChannelUri(channelId), null, null, null, null) ?: return false
+        return cursor.use { it.moveToFirst() }
     }
 
     private fun publish(context: Context, key: String, name: String, items: List<*>?, first: Boolean) {
         if (items == null) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         var channelId = prefs.getLong(key, -1L)
-        if (channelId < 0) {
+        if (channelId < 0 || !exists(context, channelId)) {
             val channel = Channel.Builder()
                 .setType(TvContractCompat.Channels.TYPE_PREVIEW)
                 .setDisplayName(name)

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/theme.dart';
+import '../player/tracks.dart';
+import '../services/device.dart';
 import '../services/downloads.dart';
 import 'social.dart';
 import '../widgets/cards.dart';
@@ -22,13 +24,26 @@ class DetailScreen extends StatefulWidget {
 class _DetailScreenState extends State<DetailScreen> {
   late Future<Json> _future = api.get('/api/titles/${widget.id}');
   int? _fileId;
-  String _quality = 'original';
+  String? _quality; // null: the default for this network
+  String _shownQuality = 'original';
   int? _season;
 
-  void _reload() => setState(() => _future = api.get('/api/titles/${widget.id}'));
+  @override
+  void initState() {
+    super.initState();
+    QualityPrefs.current().then((q) {
+      if (mounted) setState(() => _shownQuality = q);
+    });
+  }
+
+  void _reload() {
+    setState(() {
+      _future = api.get('/api/titles/${widget.id}');
+    });
+  }
 
   Future<void> _play(Json d, {Json? episode, double? resume}) async {
-    await openPlayer(context, PlayRequest(titleId: widget.id, episodeId: (episode?['id'] as num?)?.toInt(), fileId: episode == null ? _fileId : null, quality: episode == null ? _quality : 'original', resume: resume));
+    await openPlayer(context, PlayRequest(titleId: widget.id, episodeId: (episode?['id'] as num?)?.toInt(), fileId: episode == null ? _fileId : null, quality: episode == null ? _quality : null, resume: resume));
     if (mounted) _reload();
   }
 
@@ -66,7 +81,7 @@ class _DetailScreenState extends State<DetailScreen> {
   Future<void> _toggleList(Json d) async {
     try {
       final r = d['inList'] == true ? await api.delete('/api/mylist/${d['id']}') : await api.put('/api/mylist/${d['id']}');
-      setState(() => d['inList'] = r['inList']);
+      if (mounted) setState(() => d['inList'] = r['inList']);
     } catch (e) {
       if (mounted) showMessage(context, e);
     }
@@ -91,7 +106,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final nextUp = allEps.where((e) => e['id'] == nextId).firstOrNull ?? allEps.firstOrNull;
     _season ??= (nextUp?['season'] as num?)?.toInt() ?? (seasons.isNotEmpty ? (seasons.first['season'] as num).toInt() : null);
     final progress = d['progress'] as Json?;
-    final resume = progress != null && progress['watched'] != true && numOf(progress['position']) > 30 ? numOf(progress['position']) : 0.0;
+    final resume = resumePosition(progress) > 30 ? resumePosition(progress) : 0.0;
     final rating = d['rating'] as num?;
     final cast = listOf(d['cast']);
     final similar = listOf(d['similar']);
@@ -102,7 +117,7 @@ class _DetailScreenState extends State<DetailScreen> {
     Widget section(String title, Widget child, {Widget? trailing}) => Padding(
           padding: EdgeInsets.fromLTRB(pad, 0, pad, 26),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)), const SizedBox(width: 10), if (trailing != null) trailing]),
+            Row(children: [Flexible(child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))), const SizedBox(width: 10), if (trailing != null) trailing]),
             const SizedBox(height: 12),
             child,
           ]),
@@ -191,7 +206,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   focusScale: 1.02,
                   onTap: () => setState(() {
                     _fileId = (v['fileId'] as num).toInt();
-                    _quality = 'original';
+                    _quality = null;
                   }),
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -200,11 +215,11 @@ class _DetailScreenState extends State<DetailScreen> {
                       Text(v['resolution'].toString(), style: const TextStyle(fontWeight: FontWeight.w800)),
                       if (v['hdr'] == true) const Padding(padding: EdgeInsets.only(left: 8), child: Badge2('HDR')),
                       const SizedBox(width: 10),
-                      Expanded(child: Text([fmtBitrate(v['bitrate'] as num?), v['vcodec'].toString().toUpperCase(), fmtSize(v['size'] as num?)].where((s) => s.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13))),
+                      Expanded(flex: 3, child: Text([fmtBitrate(v['bitrate'] as num?), v['vcodec'].toString().toUpperCase(), fmtSize(v['size'] as num?)].where((s) => s.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13))),
                       if (v['best'] == true) const Padding(padding: EdgeInsets.only(right: 8), child: Badge2('Beste', best: true)),
                       Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: (v['server'] as Json)['local'] == true ? K.ok : K.orchid)),
                       const SizedBox(width: 6),
-                      Text((v['server'] as Json)['name'].toString(), style: const TextStyle(color: K.muted, fontSize: 13)),
+                      Flexible(flex: 2, child: Text((v['server'] as Json)['name'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13))),
                     ]),
                   ),
                 ),
@@ -212,7 +227,7 @@ class _DetailScreenState extends State<DetailScreen> {
             if (curVersion != null)
               Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
                 const Text('Kwaliteit', style: TextStyle(color: K.muted, fontSize: 13)),
-                for (final q in strings(curVersion['qualities'])) Pill(qualityLabels[q] ?? q, selected: _quality == q, onTap: () => setState(() => _quality = q)),
+                for (final q in strings(curVersion['qualities'])) Pill(qualityLabels[q] ?? q, selected: (_quality ?? carryQuality(_shownQuality, strings(curVersion['qualities']))) == q, onTap: () => setState(() => _quality = q)),
               ]),
           ]),
           trailing: versions.length > 1 ? Badge2('${versions.length} beschikbaar') : null,
@@ -279,9 +294,12 @@ class _DetailScreenState extends State<DetailScreen> {
           ),
       ],
       if (similar.isNotEmpty)
-        Shelf(title: 'Meer zoals dit', children: [
-          for (final c in similar) PosterCard(c, onTap: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => DetailScreen((c['id'] as num).toInt())))),
-        ]),
+        Shelf(
+          title: 'Meer zoals dit',
+          height: posterWidth(context) * 1.5,
+          items: similar,
+          builder: (c) => PosterCard(c, onTap: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => DetailScreen((c['id'] as num).toInt())))),
+        ),
       const SizedBox(height: 30),
     ]);
   }
@@ -289,14 +307,16 @@ class _DetailScreenState extends State<DetailScreen> {
   Widget _episodeRow(Json d, Json e, bool isNext) {
     final p = e['progress'] as Json?;
     final versions = listOf(e['versions']);
-    final frac = p == null ? 0.0 : (p['watched'] == true ? 1.0 : (numOf(p['duration']) > 0 ? numOf(p['position']) / numOf(p['duration']) : 0.0));
+    // Watching it again: the bar shows how far, not that it was finished once.
+    final at = resumePosition(p);
+    final frac = at > 0 && numOf(p!['duration']) > 0 ? at / numOf(p['duration']) : (p?['watched'] == true ? 1.0 : 0.0);
     final servers = versions.map((v) => (v['server'] as Json)['name'].toString()).toSet().join(' + ');
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Tappable(
         radius: 12,
         focusScale: 1.02,
-        onTap: () => _play(d, episode: e, resume: p != null && p['watched'] != true ? numOf(p['position']) : 0),
+        onTap: () => _play(d, episode: e, resume: at),
         child: Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(color: isNext ? K.violet.withValues(alpha: 0.12) : K.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: K.line)),

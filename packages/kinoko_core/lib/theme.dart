@@ -28,6 +28,13 @@ class K {
 
   static const ease = Cubic(0.2, 0.8, 0.2, 1);
 
+  /// Text a little larger on a tv. The sizes only exist after merging the
+  /// script geometry in; scaling the bare theme would have nothing to scale.
+  static TextTheme _textTheme(ThemeData base, bool tv) {
+    final t = tv ? base.typography.englishLike.merge(base.textTheme) : base.textTheme;
+    return t.apply(bodyColor: text, displayColor: text, fontSizeFactor: tv ? 1.12 : 1.0);
+  }
+
   static ThemeData theme({required bool tv}) {
     final base = ThemeData(
       useMaterial3: true,
@@ -43,7 +50,7 @@ class K {
       ),
     );
     return base.copyWith(
-      textTheme: base.textTheme.apply(bodyColor: text, displayColor: text, fontSizeFactor: tv ? 1.12 : 1.0),
+      textTheme: _textTheme(base, tv),
       splashFactory: InkSparkle.splashFactory,
       appBarTheme: const AppBarTheme(backgroundColor: Colors.transparent, elevation: 0, scrolledUnderElevation: 0),
       inputDecorationTheme: InputDecorationTheme(
