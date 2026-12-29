@@ -129,11 +129,10 @@ void main() {
     await until(() => d.items.first.received > 1000000);
     await kill(d);
     final part = await d.fileOf(d.items.first).length();
-    server.sent = 0;
     final again = await launch();
     expect(again.items.single.received, part);
     await until(() => again.items.single.status == 'done');
-    expect(server.sent, lessThan(size)); // not from the start
+    expect(server.ranges, ['bytes=0-', 'bytes=${part - 64 * 1024}-']); // not from the start
     expect(await again.fileOf(again.items.single).length(), size);
   });
 
@@ -162,14 +161,15 @@ void main() {
     expect(d.items.first.error, contains('wifi'));
     server.breakAfter = null;
     await server.start(port);
-    server.sent = 0;
+    // What was asked for, not what was sent: the server may go on for a while after the app hung up.
+    server.ranges.clear();
     await d.nudge();
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(server.sent, 0);
+    expect(server.ranges, isEmpty);
     Phone.onWifi = () async => true;
     await d.nudge();
     await until(() => d.items.first.status == 'done');
-    expect(server.sent, lessThan(size));
+    expect(server.ranges.single, isNot('bytes=0-'));
   });
 
   test('two versions of one film are two files', () async {
