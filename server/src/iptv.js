@@ -264,8 +264,9 @@ function stopLive(id) {
   fs.rm(s.dir, { recursive: true, force: true }, () => {});
 }
 
-/** ffmpeg's options for reading a channel. Those about http make it refuse any other kind of address (udp, rtsp). */
-export const inputArgs = (url, retry = 5) => [...(/^https?:/i.test(url) ? ['-user_agent', 'VLC/3.0.20 LibVLC/3.0.20', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', String(retry)] : []), '-i', url];
+/** ffmpeg's options for reading a channel. Those about http make it refuse any other kind of address (udp, rtsp).
+ * A connection that stays open without sending anything counts as broken after twenty seconds. */
+export const inputArgs = (url, retry = 5) => [...(/^https?:/i.test(url) ? ['-user_agent', 'VLC/3.0.20 LibVLC/3.0.20', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', String(retry), '-rw_timeout', '20000000'] : []), '-i', url];
 
 function startLive(channel) {
   const dir = dataPath('transcode', `live-${channel.id}-${randomToken(4)}`);

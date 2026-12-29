@@ -7,7 +7,9 @@ import { spawn } from 'node:child_process';
 import { db, now, json, settings, HttpError } from './db.js';
 import { config, dataPath } from './config.js';
 import { requireAdmin } from './auth.js';
-import { guide } from './iptv.js';
+import { guide, inputArgs } from './iptv.js';
+import { run } from './ffmpeg.js';
+import { guarded } from './guard.js';
 import { scanPath } from './library.js';
 import { emit } from './webhooks.js';
 import { audit } from './audit.js';
@@ -25,6 +27,15 @@ export function fileName(title, startAt) {
   return `${clean} - ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}.mkv`;
 }
 
+/** Folder and file name of one recording. The number in front keeps recordings with the same title and time apart. */
+const recordingName = (rec) => `Opname ${rec.id} - ${path.basename(fileName(rec.title, rec.start_at), '.mkv')}`;
+const esc = (s) => String(s || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+/** Tells the scanner what this is, so every broadcast is a title of its own and no film database is asked about it. */
+function sidecar(rec) {
+  const at = new Date(rec.start_at * 1000), time = at.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' });
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<movie>\n  <kinoko>local</kinoko>\n  <title>${esc(rec.title)} · ${at.toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' })} ${time}</title>\n  <year>${at.getFullYear()}</year>\n  <plot>Opgenomen van ${esc(rec.channel_name)} op ${at.toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} om ${time}.</plot>\n</movie>\n`;
+}
+
 /** The library the recordings show up in; made the first time something is recorded. */
 function ensureLibrary() {
   const dir = dvrDir();
@@ -37,10 +48,18 @@ function ensureLibrary() {
 export function usage() {
   return db.prepare("SELECT COALESCE(SUM(size), 0) n FROM recordings WHERE status = 'done' AND path IS NOT NULL").get().n;
 }
+/** Removes a recording from the disk, with the folder that was made for it. */
+function removeFiles(file) {
+  if (!file) return;
+  try { fs.unlinkSync(file); } catch { /* already gone */ }
+  const dir = path.dirname(file);
+  if (path.basename(dir) !== path.basename(file, '.mkv')) return;   // older recordings lie loose in the main folder
+  try { for (const n of fs.readdirSync(dir)) if (n === 'movie.nfo' || /^deel \d+\.mkv$/.test(n)) fs.unlinkSync(path.join(dir, n)); fs.rmdirSync(dir); } catch { /* something else in there: leave it */ }
+}
 /** Makes room: recordings past their keep time go, then the oldest until the limit fits. Returns how many were removed. */
 export function cleanup(extra = 0) {
   let removed = 0;
-  const drop = (r) => { try { if (r.path) fs.unlinkSync(r.path); } catch { /* already gone */ } db.prepare('DELETE FROM recordings WHERE id = ?').run(r.id); removed++; };
+  const drop = (r) => { removeFiles(r.path); db.prepare('DELETE FROM recordings WHERE id = ?').run(r.id); removed++; };
   const days = keepDays();
   if (days > 0) for (const r of db.prepare("SELECT * FROM recordings WHERE status = 'done' AND end_at < ?").all(now() - days * 86400)) drop(r);
   const limit = limitBytes();
@@ -70,8 +89,16 @@ export async function applyRules(fetchGuide = guide) {
   let added = 0;
   for (const rule of db.prepare('SELECT * FROM record_rules').all()) {
     const needle = rule.match.toLowerCase();
-    for (const p of await fetchGuide(rule.channel_id, 40)) {
+    let programs = []; try { programs = await fetchGuide(rule.channel_id, 40); } catch (e) { console.warn('[opnames] gids:', e.message); }
+    for (const p of programs) {
       if (!p.title.toLowerCase().includes(needle) || p.end <= now()) continue;
+      // The guide moves a programme now and then: that is the same broadcast, not another one. One that was called off stays off.
+      const known = db.prepare("SELECT * FROM recordings WHERE rule_id = ? AND title = ? AND start_at < ? AND end_at > ? ORDER BY id LIMIT 1").get(rule.id, p.title.trim().slice(0, 200), p.end, p.start);
+      if (known) {
+        if (known.status === 'scheduled' && (known.start_at !== p.start || known.end_at !== p.end) && p.end - p.start <= MAX_LENGTH) db.prepare('UPDATE recordings SET start_at = ?, end_at = ? WHERE id = ?').run(p.start, p.end, known.id);
+        else if (known.status === 'recording' && p.end > known.end_at && p.end - p.start <= MAX_LENGTH) db.prepare('UPDATE recordings SET end_at = ? WHERE id = ?').run(p.end, known.id);
+        continue;
+      }
       try { schedule({ userId: rule.user_id, channelId: rule.channel_id, title: p.title, start: p.start, end: p.end, ruleId: rule.id }); added++; } catch { /* already planned, or too long */ }
     }
   }
@@ -81,67 +108,165 @@ export async function applyRules(fetchGuide = guide) {
 // ---------------------------------------------------------------------------
 // Recording
 // ---------------------------------------------------------------------------
+// While it runs, a recording is a row of parts in a hidden folder (.opname/12-1.mkv, 12-2.mkv, …): a new one each
+// time the stream breaks off or Kinoko restarts. When the programme is over they become one file in the library.
 const running = new Map();   // recording id -> child process
+const merging = new Set();   // recording ids being put together
+const waiting = new Map();   // recording id -> { at, tries }: when to try the channel again
+let stopping = false;        // the server is going down: whatever stops now is continued after the restart
+const WORK = '.opname';
 
-function finish(rec, file, code, stopped) {
-  running.delete(rec.id);
-  let size = 0; try { size = fs.statSync(file).size; } catch { /* nothing written */ }
-  if (size > 0) {
-    db.prepare("UPDATE recordings SET status = 'done', size = ?, path = ?, error = ? WHERE id = ?").run(size, file, code === 0 || stopped ? '' : 'De opname is eerder gestopt dan gepland.', rec.id);
-    scanPath(path.dirname(file));
-    cleanup();
-  } else {
-    try { fs.unlinkSync(file); } catch { /* no file */ }
-    db.prepare("UPDATE recordings SET status = 'failed', error = ? WHERE id = ?").run('De zender gaf geen beeld (abonnement verlopen of te veel gelijktijdige kijkers?).', rec.id);
-    emit('error', { text: `Opname mislukt: ${rec.title} (${rec.channel_name})` });
-  }
+const partsOf = (rec) => {
+  if (!rec.path || path.basename(path.dirname(rec.path)) !== WORK) return [];
+  const dir = path.dirname(rec.path), re = new RegExp(`^${rec.id}-(\\d+)\\.mkv$`);
+  let names; try { names = fs.readdirSync(dir); } catch { return []; }
+  return names.map((n) => re.exec(n)).filter(Boolean).map((m) => ({ n: Number(m[1]), file: path.join(dir, m[0]) })).sort((x, y) => x.n - y.n)
+    .map((p) => { let size = 0; try { size = fs.statSync(p.file).size; } catch { /* just gone */ } return { ...p, size }; });
+};
+const rowOf = (id) => db.prepare('SELECT * FROM recordings WHERE id = ?').get(id);
+const sizeOf = (file) => { try { return fs.statSync(file).size; } catch { return 0; } };
+
+/** Something is in the way; it is tried again until the programme is over. The admin hears about it once. */
+function hold(rec, reason) {
+  const before = waiting.get(rec.id), tries = (before ? before.tries : 0) + 1;
+  waiting.set(rec.id, { at: now() + Math.min(300, 10 * 2 ** Math.min(tries - 1, 5)), tries });
+  db.prepare('UPDATE recordings SET error = ? WHERE id = ?').run(reason.slice(0, 300), rec.id);
+  if (tries === 1) emit('error', { text: `Opname hapert: ${rec.title} (${rec.channel_name}). ${reason}` });
+}
+function fail(rec, reason) {
+  waiting.delete(rec.id);
+  db.prepare("UPDATE recordings SET status = 'failed', error = ? WHERE id = ?").run(reason.slice(0, 300), rec.id);
+  emit('error', { text: `Opname mislukt: ${rec.title} (${rec.channel_name}). ${reason}` });
+}
+const DISK = /No space left on device|Permission denied|Read-only file system|Disk quota exceeded|Input\/output error/i;
+const NO_PICTURE = 'De zender gaf geen beeld (abonnement verlopen of te veel gelijktijdige kijkers?).';
+
+/** A part has ended: by itself, because of an error, or because we asked. */
+function partEnded(id, file, { code, stopped, log, began }) {
+  const rec = rowOf(id), size = sizeOf(file);
+  if (!size) { try { fs.unlinkSync(file); } catch { /* nothing written */ } }
+  if (stopping || !rec || rec.status !== 'recording') return;
+  if (size && now() - began > 60) waiting.delete(id);   // it did work, so the next try may come soon
+  const disk = log.match(DISK), reason = disk ? `Schrijven in de opnamemap lukt niet: ${disk[0]}.` : size ? 'De zender viel weg; de opname gaat verder zodra er weer beeld is.' : NO_PICTURE;
+  if (!stopped && rec.end_at - now() > 30) return hold(rec, reason);
+  finalize(rec, { clean: code === 0 || stopped, reason: size ? '' : reason });
 }
 
+/** Turns the parts into one file in the library. */
+async function finalize(rec, { clean = false, reason = '' } = {}) {
+  if (merging.has(rec.id)) return;
+  merging.add(rec.id); waiting.delete(rec.id);
+  try {
+    const parts = partsOf(rec).filter((p) => p.size > 0);
+    if (!parts.length) { fail(rec, reason || rec.error || NO_PICTURE); return; }
+    const work = path.dirname(rec.path), name = recordingName(rec), dir = path.join(path.dirname(work), name), file = path.join(dir, `${name}.mkv`);
+    let note = parts.length > 1 ? 'De opname is onderbroken geweest; er kan een stukje ontbreken.' : clean ? '' : 'De opname is eerder gestopt dan gepland.';
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'movie.nfo'), sidecar(rec));
+    if (parts.length === 1 && clean) fs.renameSync(parts[0].file, file);
+    else {
+      // Also for a single part that was cut off: writing it anew gives it a length and an index.
+      const list = path.join(work, `${rec.id}-lijst.txt`), whole = path.join(work, `${rec.id}-samen.mkv`);
+      fs.writeFileSync(list, parts.map((p) => `file '${path.basename(p.file)}'\n`).join(''));
+      const r = await run(config.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-fflags', '+genpts', '-f', 'concat', '-i', list, '-map', '0', '-c', 'copy', '-f', 'matroska', '-y', whole], { timeout: 3 * 3600_000 });
+      const total = parts.reduce((n, p) => n + p.size, 0);
+      if (r.code === 0 && sizeOf(whole) > total * 0.7) {
+        fs.renameSync(whole, file);
+        for (const p of parts) fs.unlinkSync(p.file);
+      } else {
+        // Better loose pieces than nothing.
+        try { fs.unlinkSync(whole); } catch { /* not made */ }
+        fs.renameSync(parts[0].file, file);
+        parts.slice(1).forEach((p, i) => fs.renameSync(p.file, path.join(dir, `deel ${i + 2}.mkv`)));
+        if (parts.length > 1) note = 'De delen van deze opname konden niet worden samengevoegd; ze staan er los in.';
+      }
+      try { fs.unlinkSync(list); } catch { /* gone */ }
+    }
+    db.prepare("UPDATE recordings SET status = 'done', size = ?, path = ?, error = ? WHERE id = ?").run(sizeOf(file), file, note, rec.id);
+    scanPath(dir);
+    cleanup();
+  } catch (e) {
+    // The parts stay where they are, so nothing that was recorded is lost.
+    console.error('[opnames]', rec.title, e.message);
+    guarded('opnames', () => { if (rowOf(rec.id)?.status === 'recording') fail(rec, `De opname kon niet worden opgeslagen: ${e.code || e.message}. De ruwe delen staan nog in ${path.dirname(rec.path)}.`); })();
+  } finally { merging.delete(rec.id); }
+}
+
+/** Starts (or continues) recording. Returns the process, or null when that is not possible now. */
 export function startRecording(rec) {
   const ch = rec.channel_id && db.prepare('SELECT url FROM iptv_channels WHERE id = ?').get(rec.channel_id);
-  if (!ch) { db.prepare("UPDATE recordings SET status = 'failed', error = 'De zender bestaat niet meer.' WHERE id = ?").run(rec.id); return null; }
-  const dir = ensureLibrary(), file = path.join(dir, fileName(rec.title, rec.start_at));
+  if (!ch) { if (partsOf(rec).length) finalize(rec); else fail(rec, 'De zender bestaat niet meer.'); return null; }
+  let file;
+  try {
+    const earlier = partsOf(rec), work = earlier.length ? path.dirname(rec.path) : path.join(ensureLibrary(), WORK);
+    fs.mkdirSync(work, { recursive: true });
+    fs.accessSync(work, fs.constants.W_OK);
+    file = path.join(work, `${rec.id}-${earlier.length ? earlier.at(-1).n + 1 : 1}.mkv`);
+  } catch (e) {
+    // A share that is gone or read-only may be back in a minute.
+    hold(rec, `In de opnamemap kan niet worden geschreven (${e.code || e.message}).`);
+    return null;
+  }
   cleanup(0);
-  const seconds = Math.max(30, rec.end_at + PAD_AFTER - now());
+  const seconds = Math.max(30, rec.end_at + PAD_AFTER - now()), began = now();
   // Stream copy: no transcoding, so recording costs almost no CPU.
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-user_agent', 'VLC/3.0.20 LibVLC/3.0.20', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '10',
-    '-i', ch.url, '-map', '0:v?', '-map', '0:a?', '-c', 'copy', '-t', String(seconds), '-f', 'matroska', '-y', file];
-  const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'ignore'] });
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...inputArgs(ch.url, 10), '-map', '0:v?', '-map', '0:a?', '-c', 'copy', '-t', String(seconds), '-f', 'matroska', '-y', file];
+  const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   running.set(rec.id, proc);
-  db.prepare("UPDATE recordings SET status = 'recording', path = ? WHERE id = ?").run(file, rec.id);
-  let stopped = false;
+  db.prepare("UPDATE recordings SET status = 'recording', path = ?, error = '' WHERE id = ?").run(file, rec.id);
+  let stopped = false, log = '';
   proc.stoppedByUs = () => { stopped = true; };
-  proc.on('error', () => finish(rec, file, -1, stopped));
-  proc.on('close', (code) => { if (running.get(rec.id) === proc) finish(rec, file, code, stopped); });
+  proc.stderr.on('data', (d) => { log = (log + d).slice(-2000); });
+  const ended = guarded('opnames', (code) => { if (running.get(rec.id) !== proc) return; running.delete(rec.id); partEnded(rec.id, file, { code, stopped, log, began }); });
+  proc.on('error', () => ended(-1));
+  proc.on('close', (code) => ended(code));
   return proc;
 }
 
 export function stopRecording(id) {
   const proc = running.get(id);
-  if (!proc) return false;
+  if (!proc) {
+    // Between two tries: keep what there is.
+    const rec = rowOf(id);
+    if (stopping || !rec || rec.status !== 'recording') return false;
+    finalize(rec, { clean: true });
+    return true;
+  }
   proc.stoppedByUs();
-  try { proc.kill('SIGINT'); } catch { /* already gone */ }   // SIGINT lets ffmpeg close the file properly
+  // Either signal lets ffmpeg close the file properly; it takes two to pull it out of a channel that sends nothing any more.
+  try { proc.kill('SIGINT'); proc.kill('SIGTERM'); } catch { /* already gone */ }
+  setTimeout(() => { if (running.get(id) === proc) { try { proc.kill('SIGKILL'); } catch { /* gone */ } } }, 15_000).unref();
   return true;
 }
 
-/** Called on a timer: starts what is due, gives up on what was missed. */
+/** Called on a timer: starts what is due, continues what was interrupted, gives up on what was missed. One bad recording never holds up the rest. */
 export function tick() {
   const t = now();
-  for (const r of db.prepare("SELECT * FROM recordings WHERE status = 'scheduled' AND start_at - ? <= ?").all(PAD_BEFORE, t)) {
-    if (r.end_at <= t) { db.prepare("UPDATE recordings SET status = 'failed', error = 'Gemist: de server stond uit of was bezet.' WHERE id = ?").run(r.id); continue; }
-    if (!running.has(r.id)) startRecording(r);
-  }
+  const each = (rows, fn) => { for (const r of rows) { if (running.has(r.id) || merging.has(r.id)) continue; try { fn(r); } catch (e) { console.error('[opnames]', r.title, e.message); guarded('opnames', hold)(r, `Onverwachte fout: ${e.message}`); } } };
+  const due = (r) => (waiting.get(r.id)?.at || 0) <= t;
+  each(db.prepare("SELECT * FROM recordings WHERE status = 'scheduled' AND start_at - ? <= ?").all(PAD_BEFORE, t), (r) => {
+    if (r.end_at <= t) fail(r, r.error || 'Gemist: de server stond uit of was bezet.');
+    else if (due(r)) startRecording(r);
+  });
+  each(db.prepare("SELECT * FROM recordings WHERE status = 'recording'").all(), (r) => {
+    if (r.end_at <= t) finalize(r);
+    else if (due(r)) startRecording(r);
+  });
 }
-/** After a restart: a recording that was running is picked up again if its programme is still on. */
+/** After a restart: a recording that was running is picked up again if its programme is still on, and otherwise finished with what there is. */
 export function resume() {
+  stopping = false;
+  // Started by a version that wrote straight into the library: that file is all there is.
   for (const r of db.prepare("SELECT * FROM recordings WHERE status = 'recording'").all()) {
-    if (running.has(r.id)) continue;
-    let size = 0; try { size = fs.statSync(r.path).size; } catch { /* no file */ }
+    if (running.has(r.id) || (r.path && path.basename(path.dirname(r.path)) === WORK)) continue;
+    const size = r.path ? sizeOf(r.path) : 0;
     if (size > 0) db.prepare("UPDATE recordings SET status = 'done', size = ?, error = 'Onderbroken door een herstart van de server.' WHERE id = ?").run(size, r.id);
     else db.prepare("UPDATE recordings SET status = 'failed', error = 'Onderbroken door een herstart van de server.' WHERE id = ?").run(r.id);
   }
+  tick();
 }
-export function stopAll() { for (const id of [...running.keys()]) stopRecording(id); }
+/** The server is going down. */
+export function stopAll() { stopping = true; for (const id of [...running.keys()]) stopRecording(id); }
 
 const out = (r) => ({ id: r.id, title: r.title, channel: r.channel_name, channelId: r.channel_id, start: r.start_at, end: r.end_at, status: r.status, size: r.size, error: r.error, series: !!r.rule_id });
 
@@ -156,7 +281,7 @@ export default async function routes(app) {
   app.get('/api/admin/dvr/channels', { preHandler: requireAdmin }, async (req) => {
     const q = String(req.query.q || '').trim();
     if (q.length < 2) return { channels: [] };
-    return { channels: db.prepare("SELECT id, name, category FROM iptv_channels WHERE name LIKE ? ESCAPE '\\' ORDER BY ord LIMIT 40").all(`%${q.replace(/[\\%_]/g, '\\$&')}%`) };
+    return { channels: db.prepare("SELECT id, name, category FROM iptv_channels WHERE name LIKE ? ESCAPE '\\' AND gone_at IS NULL ORDER BY ord LIMIT 40").all(`%${q.replace(/[\\%_]/g, '\\$&')}%`) };
   });
 
   app.post('/api/admin/dvr', { preHandler: requireAdmin }, async (req) => {
@@ -174,7 +299,7 @@ export default async function routes(app) {
     if (r.status === 'scheduled') db.prepare("UPDATE recordings SET status = 'cancelled' WHERE id = ?").run(r.id);
     else {
       // Only ever a file inside the recordings folder, whatever the row says.
-      if (r.path && path.resolve(r.path).startsWith(dvrDir() + path.sep)) { try { fs.unlinkSync(r.path); } catch { /* already gone */ } scanPath(dvrDir()); }
+      if (r.path && path.resolve(r.path).startsWith(dvrDir() + path.sep)) { removeFiles(r.path); scanPath(dvrDir()); }
       db.prepare('DELETE FROM recordings WHERE id = ?').run(r.id);
     }
     return { ok: true };

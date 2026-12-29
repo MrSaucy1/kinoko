@@ -74,7 +74,7 @@ test('DVR with ffmpeg: a programme is recorded, lands in the Opnames library, an
   await idle(); await new Promise((r) => setTimeout(r, 200)); await idle();
   const lib = db.prepare("SELECT id FROM libraries WHERE name = 'Opnames'").get();
   assert.ok(lib, 'the Opnames library was made');
-  assert.ok(db.prepare("SELECT 1 FROM titles t JOIN files f ON f.title_id = t.id WHERE f.library_id = ? AND t.title = 'Testprogramma'").get(lib.id), 'the recording is a title in the library');
+  assert.ok(db.prepare("SELECT 1 FROM titles t JOIN files f ON f.title_id = t.id WHERE f.library_id = ? AND t.title LIKE '%Testprogramma%'").get(lib.id), 'the recording is a title in the library');
   // The limit: with room for nothing, the oldest finished recording goes.
   assert.equal(usage(), rec.size);
   settings.set('dvr_limit_gb', 1); assert.equal(cleanup(), 0);
