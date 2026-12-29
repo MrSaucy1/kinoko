@@ -445,7 +445,7 @@ export async function startPlayback(opts) {
   // ---- progress --------------------------------------------------------------
   function report(finished = false, paused = false) {
     if (isGuest || !detail || !play || !video.currentTime) return;
-    api('/api/progress', { method: 'POST', body: { titleId: detail.id, episodeId: episode ? episode.id : 0, position: video.currentTime, duration: duration(), ...(finished ? { watched: true } : {}), ...(paused && !room ? { paused: true } : {}) } }).catch(() => {});
+    api('/api/progress', { method: 'POST', body: { titleId: detail.id, episodeId: episode ? episode.id : 0, fileId, position: video.currentTime, duration: duration(), ...(finished ? { watched: true } : {}), ...(paused && !room ? { paused: true } : {}) } }).catch(() => {});
   }
   progressTimer = setInterval(() => { if (!video.paused) report(); }, 10_000);
 
@@ -564,7 +564,7 @@ export async function startPlayback(opts) {
   }
   // Closing the tab: the place in the film is kept, and the server need not go on converting.
   function onLeave() {
-    if (!isGuest && detail && play && video.currentTime) fetch('/api/progress', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ titleId: detail.id, episodeId: episode ? episode.id : 0, position: video.currentTime, duration: duration() }) }).catch(() => {});
+    if (!isGuest && detail && play && video.currentTime) fetch('/api/progress', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ titleId: detail.id, episodeId: episode ? episode.id : 0, fileId, position: video.currentTime, duration: duration() }) }).catch(() => {});
     endSession();
   }
   window.addEventListener('pagehide', onLeave);

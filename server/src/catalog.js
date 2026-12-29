@@ -92,8 +92,8 @@ const sameFile = (a, b) => !db.prepare('SELECT 1 FROM files WHERE episode_id = ?
   && !!db.prepare('SELECT 1 FROM file_episodes x JOIN files f ON f.id = x.file_id WHERE x.episode_id = ? AND (f.episode_id = ? OR EXISTS (SELECT 1 FROM file_episodes y WHERE y.file_id = f.id AND y.episode_id = ?)) LIMIT 1').get(b, a, a);
 /** For a show: the episode to resume, or the first unwatched one. */
 function nextUp(episodes, prog) {
-  let latest = null;
-  for (const e of episodes) { const p = prog.get(e.id); if (p && (!latest || p.updated_at > latest.p.updated_at)) latest = { e, p }; }
+  let latest = null;   // of episodes seen at the same moment (one file) the last one
+  for (const e of episodes) { const p = prog.get(e.id); if (p && (!latest || p.updated_at >= latest.p.updated_at)) latest = { e, p }; }
   // Nobody starts a series with its specials.
   if (!latest) return episodes.find((e) => e.season > 0) || episodes[0] || null;
   if (!latest.p.watched) return latest.e;

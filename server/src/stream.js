@@ -16,7 +16,8 @@ import { decide, isV2, rangeOf } from './decide.js';
 import { keyframes, pieces } from './keyframes.js';
 import { splitFragments, TIME_OFFSET } from './fragments.js';
 import playerPrefs from './playerprefs.js';
-import { requireFile, requireTitle, scopeFor, canSeeExtra } from './access.js';
+import { requireFile, requireTitle, scopeFor, canSeeExtra, canSeeFile } from './access.js';
+import { alsoInFile } from './titles.js';
 import { logWatch } from './watchlog.js';
 import { trackPlay, touchPlay, endPlays, setStopper, stopStream, playOfHls } from './activity.js';
 import { issueTicket, revokeTicket, useTicket, onFirstUse, hold, allowed, ownerKey, sessionOwner, finishTicket } from './tickets.js';
@@ -686,7 +687,7 @@ export default async function routes(app) {
   // `at`: when this was so, in seconds, for a client that could not report it at the time. What the server
   // heard about a later moment stays. A clock that runs ahead counts as now.
   app.post('/api/progress', { preHandler: requireUser }, async (req) => {
-    const { titleId, episodeId = 0, position = 0, duration = 0, watched, paused, at } = req.body || {};
+    const { titleId, episodeId = 0, position = 0, duration = 0, watched, paused, at, fileId } = req.body || {};
     if (at !== undefined && !(Number.isFinite(at) && at > 0 && at < 1e11)) throw new HttpError(400, 'Ongeldig tijdstip: geef seconden sinds 1970.');
     requireTitle(req.user, titleId);
     const key = [req.user.id, Number(titleId), Number(episodeId) || 0];
@@ -703,6 +704,14 @@ export default async function routes(app) {
     db.prepare(`INSERT INTO progress (user_id, title_id, episode_id, position, duration, watched, updated_at) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(user_id, title_id, episode_id) DO UPDATE SET position = excluded.position, duration = excluded.duration,
       watched = excluded.watched, updated_at = excluded.updated_at`).run(...key, pos, Number(duration) || 0, flag, when);
+    // "S01E01-E02" is one file: seen to the end, so both are. Not when somebody skipped ahead halfway through.
+    if (finished && key[2] && duration > 0 && (!position || position / duration > 0.75)) {
+      const scope = scopeFor(req.user);
+      for (const e of alsoInFile(key[2], { fileId, duration: Number(duration), ok: (f) => f.title_id === key[1] && canSeeFile(scope, f) })) {
+        db.prepare(`INSERT INTO progress (user_id, title_id, episode_id, position, duration, watched, updated_at) VALUES (?,?,?,0,?,1,?)
+          ON CONFLICT(user_id, title_id, episode_id) DO UPDATE SET position = 0, watched = 1, updated_at = excluded.updated_at WHERE excluded.updated_at >= updated_at`).run(key[0], key[1], e, Number(duration), when);
+      }
+    }
     if (!late) touchPlay(req.user, key[1], key[2], pos, duration, paused);
     // Paused here: offer to continue on the user's other open devices.
     if (paused === true && !flag && pos > 30 && !late) {

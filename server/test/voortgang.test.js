@@ -36,3 +36,26 @@ test('progress: viewing time of a late report belongs to the day it was watched,
   assert.deepEqual(db.prepare('SELECT day, seconds FROM watch_log WHERE title_id = ?').all(f.titleId), [{ day, seconds: 10 }]);
   assert.equal((await detail(f.titleId)).seasons[0].episodes[0].progress.updatedAt, t + 10);
 });
+
+test('two episodes in one file: both are seen when the file was, and only then', async () => {
+  // A series with "E01-E02" in one file of 6000 s, E02 also on its own (3000 s), E03 and E04 apart.
+  const f = mkFile({ kind: 'show', episode: [1, 1] }), T = f.titleId, eps = [f.episodeId];
+  const add = (n, duration) => { const e = Number(db.prepare('INSERT INTO episodes (title_id, season, episode) VALUES (?,1,?)').run(T, n).lastInsertRowid); eps.push(e); return duration ? Number(db.prepare("INSERT INTO files (title_id, episode_id, path, duration, bitrate, added_at) VALUES (?,?,?,?,1000,1)").run(T, e, `/x/${T}-${n}.mkv`, duration).lastInsertRowid) : 0; };
+  const alone = add(2, 3000); add(3, 3000); add(4, 3000);
+  db.prepare('INSERT INTO file_episodes (file_id, episode_id, ord) VALUES (?,?,1)').run(f.fileId, eps[1]);
+  const at = async (who) => { const d = await detail(T, who); return [d.seasons[0].episodes.filter((e) => e.progress?.watched).map((e) => e.episode).join(), d.nextUp?.episode]; };
+  const see = async (body) => { const who = mkUser(); assert.equal((await report({ titleId: T, ...body }, who)).statusCode, 200); return at(who); };
+  assert.deepEqual(await see({ episodeId: eps[0], position: 5900, duration: 6000 }), ['1,2', 3], 'by position');
+  assert.deepEqual(await see({ episodeId: eps[0], position: 5400, duration: 6000, watched: true }), ['1,2', 3], 'said by the player');
+  assert.deepEqual(await see({ episodeId: eps[1], position: 5900, duration: 6000 }), ['1,2', 3], 'also when it was started as the second one');
+  assert.deepEqual(await see({ episodeId: eps[1], fileId: f.fileId, position: 2990, duration: 3000 }), ['1,2', 3], 'the player knows which file');
+  assert.deepEqual(await see({ episodeId: eps[1], position: 2990, duration: 3000 }), ['2', 3], 'its own file says nothing about the first');
+  assert.deepEqual(await see({ episodeId: eps[1], fileId: alone, position: 2990, duration: 3000 }), ['2', 3]);
+  assert.deepEqual(await see({ episodeId: eps[0], position: 3000, duration: 6000 }), ['', 1], 'halfway');
+  assert.deepEqual(await see({ episodeId: eps[0], position: 2000, duration: 6000, watched: true }), ['1', 2], 'on to the next one before the second began');
+  assert.deepEqual(await see({ episodeId: eps[0], watched: true }), ['1', 2], 'marked by hand');
+  assert.deepEqual(await see({ episodeId: eps[2], position: 2990, duration: 3000 }), ['3', 4]);
+  // A late report leaves what was seen of the other one since then alone.
+  const who = mkUser(), t = now(); await report({ titleId: T, episodeId: eps[1], position: 700, duration: 3000 }, who);
+  await report({ titleId: T, episodeId: eps[0], position: 5900, duration: 6000, at: t - 5000 }, who); assert.deepEqual(await at(who), ['1', 2]);
+});
