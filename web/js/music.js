@@ -1,7 +1,7 @@
 // Music in the browser: a simple library view and a player bar that keeps
 // playing while you move around. The full experience is the Kinoko Music app.
 import { api, h, icon, state, go, toast, act, openModal, confirmDialog } from './core.js';
-import { shell } from './views.js';
+import { shell } from './shell.js';
 
 const fmt = (s) => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const long = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} u ${Math.round((s % 3600) / 60)} min` : `${Math.round(s / 60)} min`);
@@ -146,7 +146,7 @@ function frame(active, ...content) {
   const qsel = h('select.input', { title: 'Kwaliteit', 'aria-label': 'Kwaliteit', style: { width: 'auto' }, onchange: () => localStorage.setItem('kinoko_music_q', qsel.value) },
     [['original', 'Origineel'], ['320', '320 kbps'], ['160', '160 kbps'], ['96', '96 kbps']].map(([v, l]) => h('option', { value: v, selected: v === quality() }, l)));
   if (active === 'zoeken') setTimeout(() => { q.focus(); q.setSelectionRange(q.value.length, q.value.length); });
-  return shell('music', h('div.page.music', h('div.row.wrap', { style: { marginBottom: '18px' } }, h('nav.mtabs', TABS.map(([id, label]) => h(`a${id === active ? '.on' : ''}`, { href: `/muziek${id ? `/${id}` : ''}` }, label))), h('span.spacer'), q, qsel), ...content));
+  return shell('music', {}, h('div.page.music', h('div.row.wrap', { style: { marginBottom: '18px' } }, h('nav.mtabs', TABS.map(([id, label]) => h(`a${id === active ? '.on' : ''}`, { href: `/muziek${id ? `/${id}` : ''}` }, label))), h('span.spacer'), q, qsel), ...content)).off;
 }
 /** A list that loads the next page when you scroll near its end. */
 function paged(box, load, render) {

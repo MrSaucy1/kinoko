@@ -1,6 +1,6 @@
 // Admin GUI + first-run onboarding. The panels are shared between the two.
 import { api, h, icon, state, go, setView, openModal, toast, act, copyText, confirmDialog, fmtDate, fmtSize, setToken, qrSvg } from './core.js';
-import { shell } from './views.js';
+import { shell } from './shell.js';
 import { librariesPanel, reviewPanel, restoreBackup } from './library.js';
 
 // ---------------------------------------------------------------------------
@@ -128,7 +128,7 @@ export function adminView({ section = '' } = {}) {
   if (state.user.role !== 'admin') { go('/', { replace: true }); return undefined; }
   if (!PAGES[section]) section = '';
   main = h('div.admin-main.view');
-  const off = shell('admin', h('div.admin', h('nav.admin-nav', Object.entries(PAGES).map(([id, [label, ic]]) => h(`a${id === section ? '.on' : ''}`, { href: `/beheer${id ? '/' + id : ''}` }, icon(ic), label))), main));
+  const { off } = shell('admin', {}, h('div.admin', h('nav.admin-nav', Object.entries(PAGES).map(([id, [label, ic]]) => h(`a${id === section ? '.on' : ''}`, { href: `/beheer${id ? '/' + id : ''}` }, icon(ic), label))), main));
   document.querySelector('main').classList.remove('view');
   PAGES[section][2]();
   return off;

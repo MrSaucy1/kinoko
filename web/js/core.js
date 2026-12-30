@@ -128,6 +128,7 @@ const ICON = {
   lyrics: '<path d="M4 5.500h16M4 10h11M4 14.500h16M4 19h8"/>',
   screen: '<rect x="3" y="4.500" width="18" height="12.500" rx="2"/><path d="M8.500 20.500h7M12 17v3.500"/>',
   grip: '<path d="M5 9h14M5 15h14"/>',
+  eye: '<path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="3"/>',
   radio: '<circle cx="12" cy="12" r="2"/><path d="M8 16a5.700 5.700 0 0 1 0-8M16 8a5.700 5.700 0 0 1 0 8M5 19a9.900 9.900 0 0 1 0-14M19 5a9.900 9.900 0 0 1 0 14"/>',
 };
 export function icon(name) {
@@ -354,6 +355,8 @@ export async function go(path, { replace = false } = {}) {
   if (replace) history.replaceState({ key: nav.key }, '', path); else history.pushState({ key: nav.key }, '', path);
   render();
 }
+/** Draws the same page again, at the same height: something on it has changed. */
+export const refresh = () => { remember(); nav.how = 'pop'; render(); };
 let cleanup = null, turn = 0;
 export async function render() {
   const path = location.pathname, mine = ++turn;
@@ -368,21 +371,21 @@ export async function render() {
     // Somebody was quicker: this page is no longer wanted.
     if (mine !== turn) { if (typeof out === 'function') { try { out(); } catch { /* gone */ } } return; }
     if (typeof out === 'function') cleanup = out;
-    if (how === 'pop') window.scrollTo(0, places.get(nav.key) || 0);
+    if (how === 'pop') { window.scrollTo(0, places.get(nav.key) || 0); document.dispatchEvent(new Event('kinoko:placed')); }
     // A new page is read from its title; whoever is typing keeps the field.
     if (how === 'push' && (document.activeElement === document.body || !document.activeElement)) { const top = app().querySelector('main h1'); if (top) { top.tabIndex = -1; top.focus({ preventScroll: true }); } }
     return;
   }
   go('/', { replace: true });
 }
-window.addEventListener('popstate', async (e) => {
+window.addEventListener('popstate', async () => {
   if (leaveGuard.ask) {
     const to = location.pathname + location.search;
     history.pushState({ key: nav.key }, '', leaveGuard.path);   // stay here while we ask
     if (await leaveGuard.ask()) { leaveGuard.ask = null; go(to); }
     return;
   }
-  remember(); nav.how = 'pop'; nav.key = (e.state && e.state.key) || 0; render();
+  remember(); nav.how = 'pop'; nav.key = (history.state && history.state.key) || 0; render();
 });
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="/"]');
