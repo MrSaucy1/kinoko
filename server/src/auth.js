@@ -224,7 +224,7 @@ export async function requireUser(req) {
 export async function requireAdmin(req) {
   await requireUser(req);
   if (req.user.role !== 'admin') throw new HttpError(403, 'Alleen voor beheerders.');
-  if (mustSetup2fa(req.user)) throw new HttpError(403, 'Stel eerst tweestapsverificatie in voor je account (accountmenu → Tweestapsverificatie).');
+  if (mustSetup2fa(req.user)) throw new HttpError(403, 'Stel eerst tweestapsverificatie in voor je account (Voorkeuren → Tweestapsverificatie).');
 }
 
 export default async function routes(app) {

@@ -78,7 +78,7 @@ const count = (dir) => { let n = 0; const walk = (d) => { try { for (const e of 
 
 export async function fetchSource(source) {
   const bin = ytdlp();
-  if (!bin) throw new HttpError(501, 'yt-dlp is niet geïnstalleerd. Installeer het eerst (knop hierboven).');
+  if (!bin) throw new HttpError(501, 'yt-dlp is niet geïnstalleerd. Installeer het eerst, bij Instellingen onderaan de pagina.');
   const dir = ensureLibrary(source.kind), before = count(dir);
   const r = await run(bin, ytdlpArgs(source), { timeout: 2 * 3600_000 });
   const added = count(dir) - before;

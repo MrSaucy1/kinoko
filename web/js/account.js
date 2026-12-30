@@ -24,7 +24,7 @@ export async function preferencesView() {
     setting('Grootte van ondertitels', '', pick('subSize', [['small', 'Klein'], ['normal', 'Normaal'], ['large', 'Groot'], ['huge', 'Heel groot']])),
     setting('Achtergrond van ondertitels', '', pick('subBackground', [['box', 'Vlak'], ['shadow', 'Schaduw'], ['none', 'Geen']])),
     setting('Kwaliteit', 'Origineel is het mooist. Kies lager als het beeld vaak stilstaat; de server zet de film dan om.', select([['', 'Origineel'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p']], habit.get('quality'), (e) => habit.set('quality', e.target.value))),
-    setting('Volgende aflevering vanzelf starten', 'Na de aftiteling telt Kinoko acht seconden af.', toggle(p.autoNext !== false, (e) => own('autoNext', e.target.checked))),
+    setting('Volgende aflevering vanzelf starten', 'Zodra de aftiteling begint, telt Kinoko acht seconden af.', toggle(p.autoNext !== false, (e) => own('autoNext', e.target.checked))),
     setting('Intro automatisch overslaan', 'Werkt bij series waarvan de intro is herkend.', toggle(habit.get('skip_intro') === '1', (e) => habit.set('skip_intro', e.target.checked ? '1' : ''))),
     setting('Trailers vanzelf laten beginnen', 'Speelt na een paar tellen de trailer, zonder geluid. De trailer komt van YouTube.', toggle(habit.get('trailers') === '1', (e) => habit.set('trailers', e.target.checked ? '1' : ''))));
   return off;
