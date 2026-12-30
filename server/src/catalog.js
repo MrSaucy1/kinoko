@@ -86,12 +86,14 @@ function progressMap(userId, titleId) {
   return new Map(db.prepare('SELECT * FROM progress WHERE user_id = ? AND title_id = ?').all(userId, titleId).map((p) => [p.episode_id, p]));
 }
 
+const progressOf = (p) => (p ? { position: p.position, duration: p.duration, watched: !!p.watched, updatedAt: p.updated_at } : null);
+
 const sameFile = (a, b) => !db.prepare('SELECT 1 FROM files WHERE episode_id = ? LIMIT 1').get(b)
   && !!db.prepare('SELECT 1 FROM file_episodes x JOIN files f ON f.id = x.file_id WHERE x.episode_id = ? AND (f.episode_id = ? OR EXISTS (SELECT 1 FROM file_episodes y WHERE y.file_id = f.id AND y.episode_id = ?)) LIMIT 1').get(b, a, a);
 /** For a show: the episode to resume, or the first unwatched one. */
 function nextUp(episodes, prog) {
-  let latest = null;
-  for (const e of episodes) { const p = prog.get(e.id); if (p && (!latest || p.updated_at > latest.p.updated_at)) latest = { e, p }; }
+  let latest = null;   // of episodes seen at the same moment (one file) the last one
+  for (const e of episodes) { const p = prog.get(e.id); if (p && (!latest || p.updated_at >= latest.p.updated_at)) latest = { e, p }; }
   // Nobody starts a series with its specials.
   if (!latest) return episodes.find((e) => e.season > 0) || episodes[0] || null;
   if (!latest.p.watched) return latest.e;
@@ -153,7 +155,7 @@ export function titleDetail(id, who, { season = null } = {}) {
   if (t.kind === 'movie') {
     out.versions = versions(filesOf(''), peers);
     const p = prog.get(0);
-    out.progress = p ? { position: p.position, duration: p.duration, watched: !!p.watched } : null;
+    out.progress = progressOf(p);
   } else {
     const eps = episodesOf(t.id, scope, true), nu = nextUp(eps, prog), here = new Set(eps.map((e) => e.id));
     // Apps expect every listed episode to be playable; the ones that are away get a list of their own.
@@ -180,7 +182,7 @@ export function titleDetail(id, who, { season = null } = {}) {
       seasons.get(e.season).episodes.push({
         id: e.id, season: e.season, episode: e.episode, name: e.name || `Aflevering ${e.episode}`, overview: e.overview, airDate: e.air_date,
         still: imgUrl('e', e.id, 'still', e.still), duration: v[0]?.duration || 0, versions: v,
-        progress: p ? { position: p.position, duration: p.duration, watched: !!p.watched } : null,
+        progress: progressOf(p),
       });
     }
     out.seasons = [...seasons.values()];
@@ -225,6 +227,9 @@ function tasteProfile(userId) {
   return { genres, seen };
 }
 
+/** Ids of what somebody saved and may (still) see, the newest first. */
+const ownList = (userId, vis, kind = null) => db.prepare(`SELECT t.id FROM mylist m JOIN titles t ON t.id = m.title_id WHERE m.user_id = ? ${kind ? 'AND t.kind = ?' : ''} ORDER BY m.added_at DESC`).all(userId, ...(kind ? [kind] : [])).filter((t) => seen(vis, t.id));
+
 export function home(who, kind = null) {
   const user = asUser(who), userId = user.id;
   const scope = scopeFor(user), vis = visibleTitles(scope), ix = titleIndex();
@@ -243,8 +248,7 @@ export function home(who, kind = null) {
   pushReady('continue', 'Verder kijken', continueWatching(userId, scope, vis).filter((c) => !kind || c.kind === kind), { style: 'wide' });
   push('recent', 'Nieuw toegevoegd', all.slice().sort(newest).slice(0, 20));
 
-  const list = db.prepare(`SELECT t.id FROM mylist m JOIN titles t ON t.id = m.title_id WHERE m.user_id = ? ${kind ? 'AND t.kind = ?' : ''} ORDER BY m.added_at DESC`).all(userId, ...(kind ? [kind] : [])).filter((t) => seen(vis, t.id));
-  push('mylist', 'Mijn lijst', list);
+  push('mylist', 'Mijn lijst', ownList(userId, vis, kind));
 
   const taste = tasteProfile(userId);
   // The children's home stays simple: continue, new, own list and a few genres.
@@ -495,6 +499,10 @@ export default async function routes(app) {
     return { audioLang: audio, subLang: sub };
   });
 
+  app.get('/api/mylist', { preHandler: requireUser }, async (req) => {
+    const items = cards(ownList(req.user.id, visibleTitles(scopeFor(req.user)), KINDS.includes(req.query.kind) ? req.query.kind : null));
+    return { items, total: items.length };
+  });
   app.put('/api/mylist/:id', { preHandler: requireUser }, async (req) => {
     requireTitle(req.user, req.params.id);
     db.prepare('INSERT OR IGNORE INTO mylist (user_id, title_id, added_at) VALUES (?,?,?)').run(req.user.id, req.params.id, now());

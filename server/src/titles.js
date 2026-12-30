@@ -122,6 +122,16 @@ export function rememberName(kind, key, titleId) {
 // Files in their place
 // ---------------------------------------------------------------------------
 export const episodesOf = (file) => (file.episode_id ? [file.episode_id, ...q('SELECT episode_id FROM file_episodes WHERE file_id = ? ORDER BY ord').all(file.id).map((r) => r.episode_id)] : []);
+/**
+ * The other episodes of the file in which `episodeId` was just played. An episode can also be there on its own; the
+ * player says which file it was, or else the length tells. `ok(file)`: may this viewer have played it?
+ */
+export function alsoInFile(episodeId, { fileId = 0, duration = 0, ok = () => true } = {}) {
+  const files = q('SELECT * FROM files WHERE episode_id = ? OR id IN (SELECT file_id FROM file_episodes WHERE episode_id = ?) ORDER BY id').all(episodeId, episodeId).filter(ok);
+  const off = (f) => Math.abs((f.duration || 0) - duration);
+  const file = files.find((f) => f.id === Number(fileId)) || files.sort((a, b) => off(a) - off(b))[0];
+  return file ? episodesOf(file).filter((e) => e !== episodeId) : [];
+}
 const carried = (epId) => !!q('SELECT 1 FROM files WHERE episode_id = ? UNION ALL SELECT 1 FROM file_episodes WHERE episode_id = ? LIMIT 1').get(epId, epId);
 
 function setEpisodes(fileId, eps) {

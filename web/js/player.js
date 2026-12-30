@@ -445,7 +445,7 @@ export async function startPlayback(opts) {
   // ---- progress --------------------------------------------------------------
   function report(finished = false, paused = false) {
     if (isGuest || !detail || !play || !video.currentTime) return;
-    api('/api/progress', { method: 'POST', body: { titleId: detail.id, episodeId: episode ? episode.id : 0, position: video.currentTime, duration: duration(), ...(finished ? { watched: true } : {}), ...(paused && !room ? { paused: true } : {}) } }).catch(() => {});
+    api('/api/progress', { method: 'POST', body: { titleId: detail.id, episodeId: episode ? episode.id : 0, fileId, position: video.currentTime, duration: duration(), ...(finished ? { watched: true } : {}), ...(paused && !room ? { paused: true } : {}) } }).catch(() => {});
   }
   progressTimer = setInterval(() => { if (!video.paused) report(); }, 10_000);
 
@@ -496,7 +496,10 @@ export async function startPlayback(opts) {
         if (m.room.title) { detail = { ...(detail || {}), id: m.room.title.id, title: m.room.title.title, year: m.room.title.year }; }
         if (m.room.episode) { episode = episodes.find((e) => e.id === m.room.episode.id) || m.room.episode; if (episode.versions) versions = episode.versions; }
         sys(`${m.by} start ${m.room.episode ? `S${m.room.episode.season} A${m.room.episode.episode}` : 'een andere versie'}`);
+        const at = Date.now();
         await load(0, false);
+        // The others were already watching this: fall in with them.
+        if (m.state.playing && play) applyState({ playing: true, position: m.state.position + (Date.now() - at) / 1000 });
       } else if (m.t === 'chat') { log.append(h('div.msg', h('b', m.from), m.text)); log.scrollTop = log.scrollHeight; }
       else if (m.t === 'react') { const f = h('div.float-emoji', { style: { left: `${20 + Math.random() * 60}%` } }, m.emoji); stage.append(f); setTimeout(() => f.remove(), 2700); }
     };
@@ -564,7 +567,7 @@ export async function startPlayback(opts) {
   }
   // Closing the tab: the place in the film is kept, and the server need not go on converting.
   function onLeave() {
-    if (!isGuest && detail && play && video.currentTime) fetch('/api/progress', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ titleId: detail.id, episodeId: episode ? episode.id : 0, position: video.currentTime, duration: duration() }) }).catch(() => {});
+    if (!isGuest && detail && play && video.currentTime) fetch('/api/progress', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ titleId: detail.id, episodeId: episode ? episode.id : 0, fileId, position: video.currentTime, duration: duration() }) }).catch(() => {});
     endSession();
   }
   window.addEventListener('pagehide', onLeave);

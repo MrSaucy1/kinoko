@@ -54,6 +54,11 @@ function limitsBox(l) {
     h('div.row', h('button.btn', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/transcoding', { method: 'PUT', body: { maxTranscodes: Number(total.value), maxPerUser: Number(user.value), maxMusic: Number(music.value) } }); toast('Opgeslagen'); }) }, 'Opslaan'))));
 }
 
+/** A proxy on another port that does not pass that port on: watching together and notifications do not work there. */
+const portNote = (r, publicUrl, fix) => r && h('div.note.warn', { style: { marginBottom: '18px' } }, h('b', 'Samen kijken en meldingen werken niet op '), h('span.mono', r.origin), h('b', '. '),
+  `Je reverse proxy geeft de poort niet door: Kinoko ziet alleen "${r.host}". Geef in de proxy de hele Host door (nginx: `, h('span.mono', 'proxy_set_header Host $http_host;'), ')',
+  publicUrl ? [', of zet dit adres in ', h('span.mono', 'KINOKO_ORIGINS'), '.'] : ', of stel dit adres in als publiek adres.', fix);
+
 function remotePanel(compact = false) {
   const box = h('div.stack');
   async function draw() {
@@ -87,7 +92,8 @@ function remotePanel(compact = false) {
         d.publicUrl && h('div.note', 'Adres: ', h('span.mono', d.publicUrl)));
     }
     if (d.mode === 'custom') detail.append(urlRow('Stuur je domein door naar poort ' + (location.port || 8096) + ' van deze server. WebSockets moeten worden doorgelaten (voor Samen kijken).'));
-    box.replaceChildren(h('div.stack', { style: { gap: '8px' } }, modes.map(([id, ico, label, text]) => h(`button.option${d.mode === id ? '.on' : ''}`, { onclick: () => act(null, async () => { await save({ mode: id }); draw(); }) }, h('div.ico', icon(ico)), h('div', h('b', label), h('span', text))))), detail,
+    const useIt = !d.publicUrl && h('div', { style: { marginTop: '10px' } }, h('button.btn.sm', { onclick: (e) => act(e.currentTarget, async () => { await save({ publicUrl: d.refusedPort.origin, mode: d.mode === 'lan' ? 'custom' : d.mode }); toast('Adres opgeslagen. Ververs de pagina op dat adres.'); draw(); }) }, 'Gebruik dit als publiek adres'));
+    box.replaceChildren(portNote(d.refusedPort, d.publicUrl, useIt), h('div.stack', { style: { gap: '8px' } }, modes.map(([id, ico, label, text]) => h(`button.option${d.mode === id ? '.on' : ''}`, { onclick: () => act(null, async () => { await save({ mode: id }); draw(); }) }, h('div.ico', icon(ico)), h('div', h('b', label), h('span', text))))), detail,
       !compact && d.mode !== 'custom' && d.mode !== 'lan' ? urlRow('Wordt automatisch ingevuld; pas alleen aan als het niet klopt.') : null);
   }
   draw();
@@ -140,6 +146,7 @@ async function dashboard() {
     main.replaceChildren(h('h1', d.serverName), h('p.lead', `Kinoko ${d.version} · ${d.publicUrl || d.currentUrl}`),
       h('div.stats', [[d.counts.movies, 'films'], [d.counts.shows, 'series'], [d.counts.episodes, 'afleveringen'], [d.counts.collections, 'collecties'], [fmtSize(d.counts.size), 'op schijf'], [d.counts.remoteFiles, 'via koppelingen'], [d.counts.channels, 'tv-zenders'], [d.counts.users, 'gebruikers']].map(([v, l]) => h('div.stat', h('b', String(v)), h('span', l)))),
       !d.ffmpeg && h('div.note.warn', { style: { marginBottom: '18px' } }, 'ffmpeg ontbreekt op deze server. Installeer het (apt install ffmpeg) en herstart Kinoko.'),
+      portNote(d.refusedPort, d.publicUrl, h('div', { style: { marginTop: '10px' } }, h('a.btn.sm', { href: '/beheer/toegang' }, 'Naar Externe toegang'))),
       busy && h('div.note', { style: { marginBottom: '18px' } }, h('b', 'Bezig op de achtergrond: '), [t.scan.running && `bibliotheek scannen (${t.scan.phase})`, t.metadata.running && `metadata ${t.metadata.done}/${t.metadata.total}`, t.markers.running && `intro's detecteren ${t.markers.done}/${t.markers.total}`].filter(Boolean).join(' · ')),
       h('div.section', h('h2', 'Server'), h('div.card-box.stack',
         h('label.field', h('span', 'Naam van deze server (zichtbaar voor gekoppelde servers en bij versies)'), h('div.row', name, h('button.btn', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/settings', { method: 'PUT', body: { serverName: name.value } }); toast('Opgeslagen'); state.info.name = name.value; draw(); }) }, 'Opslaan'))),
@@ -280,7 +287,7 @@ async function dvrPage() {
         h('small', `${r.channel} · ${fmtDate(r.start)} · ${STATUS[r.status]}${r.size ? ` · ${fmtSize(r.size)}` : ''}${r.error ? ` · ${r.error}` : ''}`)),
         r.status !== 'cancelled' && h('button.btn.sm.danger', { onclick: async () => { if (r.status === 'done' && !(await confirmDialog('Opname verwijderen?', `"${r.title}" wordt van de schijf gewist.`, 'Verwijderen'))) return; await api(`/api/admin/dvr/${r.id}`, { method: 'DELETE' }); draw(); } }, r.status === 'recording' ? 'Stoppen' : r.status === 'scheduled' ? 'Annuleren' : 'Verwijderen')))) : h('p.muted', 'Nog geen opnames.')),
       d.rules.length ? h('div.section', h('h2', 'Serie-opnames'), h('div.list', d.rules.map((r) => h('div.list-item', h('div.grow', h('b', r.match), h('small', r.channel)), h('button.btn.sm.danger', { onclick: async () => { await api(`/api/admin/dvr/rules/${r.id}`, { method: 'DELETE' }); draw(); } }, 'Stoppen'))))) : null,
-      h('div.section', h('h2', 'Opslag'), h('div.card-box.stack', h('p.muted', `In gebruik: ${fmtSize(d.used)} van ${d.limitGb} GB. Is de limiet bereikt, dan gaan de oudste opnames eerst weg.`),
+      h('div.section', h('h2', 'Opslag'), h('div.card-box.stack', h('p.muted', `In gebruik: ${fmtSize(d.used)} van ${d.limitGb} GB, lopende opnames meegeteld. Is de limiet bereikt, dan gaan de oudste opnames eerst weg.`, d.free !== null && ` Vrij op de schijf: ${fmtSize(d.free)}. Onder 1 GB begint er geen opname.`),
         h('label.field', h('span', 'Limiet in GB'), limit), h('label.field', h('span', 'Opnames automatisch verwijderen na zoveel dagen (0 = nooit)'), keep), h('label.field', h('span', 'Map voor opnames'), dir),
         h('div.row', h('button.btn', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/dvr', { method: 'PUT', body: { limitGb: Number(limit.value), keepDays: Number(keep.value), dir: dir.value } }); toast('Opgeslagen'); draw(); }) }, 'Opslaan')))));
     clearTimeout(timer);

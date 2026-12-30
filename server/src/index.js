@@ -6,7 +6,7 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
 import { db, settings, sha256, closeDb, HttpError } from './db.js';
-import authRoutes, { needsSetup, createUser, createSession, publicUser, requireAdmin, purgeSessions, accessChanged } from './auth.js';
+import authRoutes, { needsSetup, createUser, createSession, publicUser, requireAdmin, purgeSessions, purgePlaces, accessChanged } from './auth.js';
 import { audit, purgeAudit } from './audit.js';
 import libraryRoutes, { scanAll, scanState, setLibrariesChanged } from './library.js';
 import eventRoutes from './events.js';
@@ -32,6 +32,7 @@ import watchRoutes from './watch.js';
 import federationRoutes, { syncAllPeers, publicUrl } from './federation.js';
 import iptvRoutes, { syncAllSources } from './iptv.js';
 import remoteRoutes, { lanUrls } from './remote.js';
+import { refusedPort } from './origin.js';
 import { detectHardware, ffmpegAvailable } from './ffmpeg.js';
 import { compressReply } from './compress.js';
 import { mediaCors } from './cors.js';
@@ -70,7 +71,7 @@ app.post('/api/setup', async (req) => {
 });
 
 app.get('/api/admin/settings', { preHandler: requireAdmin }, async (req) => ({
-  serverName: settings.get('server_name'), publicUrl: publicUrl(), currentUrl: publicUrl(req), lan: lanUrls(),
+  serverName: settings.get('server_name'), publicUrl: publicUrl(), currentUrl: publicUrl(req), lan: lanUrls(), refusedPort: refusedPort(),
   onboarded: settings.get('onboarded', false), scanHours: settings.get('scan_hours', 6), version: config.version,
   ffmpeg: await ffmpegAvailable(), fingerprint: settings.get('fingerprint', true), sessionIdleDays: settings.get('session_idle_days', 90), require2faAdmins: settings.get('require_2fa_admins', false) === true, watchGuests: settings.get('watch_guests', true) !== false,
   counts: {
@@ -161,7 +162,7 @@ guarded('opnames', dvrResume)();
 every(20_000, 'opnames', () => dvrTick());
 every(30 * 60_000, 'opnames', () => dvrRules());
 every(30 * 60_000, 'archief', () => archiveIfDue());
-const purge = () => { purgeSessions(); purgeAudit(); };
+const purge = () => { purgeSessions(); purgePlaces(); purgeAudit(); };
 guarded('opruimen', purge)();
 every(6 * 3600_000, 'opruimen', purge);
 // The last net: a promise somebody forgot to catch is a line in the log, not the end of everyone's film.

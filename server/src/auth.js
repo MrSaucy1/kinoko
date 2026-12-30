@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { db, now, randomToken, sha256, json, HttpError, settings } from './db.js';
+import { dataPath } from './config.js';
 import { newSecret, verifyCode, otpauthUrl, newRecoveryCodes, normalizeRecovery } from './totp.js';
 import { audit, logAuthFailure, queryAudit, auditDays, ACTIONS } from './audit.js';
 
@@ -61,7 +63,6 @@ export function checkSecondFactor(u, code) {
 // for that name and nothing else, so signing in to one account does not buy tries on another.
 const WINDOW = 5 * 60_000, PER_IP = 8, PER_NAME = 25, MAX_KEYS = 5000;
 const byIp = new Map(), byName = new Map();   // key -> { at, count, names?: Map(name -> count) }
-const known = new Set();                      // "name|address" that signed in before; the per-name limit does not lock its owner out
 const nameKey = (name) => String(name || '').trim().toLowerCase().slice(0, 64);
 /** An IPv6 user owns a whole /64, so that is what counts as one address. */
 export function ipKey(ip) {
@@ -71,10 +72,36 @@ export function ipKey(ip) {
   const full = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
   return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
 }
+
+// Where an account signed in before: the per-name limit does not lock its owner out there. Kept over a restart, as a
+// hash only. There are few enough IPv4 addresses to try them all, so the key it takes is a file of its own: whoever
+// has just the database or a backup cannot tell the addresses. Without the file everybody is simply unknown again.
+const PLACE_DAYS = 90, PLACES = 50;
+let placeKey = null;
+function keyOfPlaces() {
+  if (placeKey) return placeKey;
+  const file = dataPath('login-places.key');
+  try { const have = fs.readFileSync(file); if (have.length === 32) return (placeKey = have); } catch { /* the first time */ }
+  placeKey = crypto.randomBytes(32);
+  try { fs.writeFileSync(file, placeKey, { mode: 0o600 }); } catch (e) { console.warn('[inloggen] sleutelbestand:', e.message); }
+  return placeKey;
+}
+const placeOf = (userId, ip) => crypto.createHmac('sha256', keyOfPlaces()).update(`${userId}|${ipKey(ip)}`).digest('base64url');
+function isKnown(name, ip) {
+  const u = db.prepare('SELECT id FROM users WHERE name = ?').get(name);
+  return !!u && !!db.prepare('SELECT 1 FROM login_places WHERE user_id = ? AND place = ? AND seen_at > ?').get(u.id, placeOf(u.id, ip), now() - PLACE_DAYS * 86400);
+}
+function remember(userId, ip) {
+  const place = placeOf(userId, ip);
+  db.prepare('INSERT INTO login_places (user_id, place, seen_at) VALUES (?,?,?) ON CONFLICT(user_id, place) DO UPDATE SET seen_at = excluded.seen_at').run(userId, place, now());
+  db.prepare('DELETE FROM login_places WHERE user_id = ? AND place NOT IN (SELECT place FROM login_places WHERE user_id = ? ORDER BY place = ? DESC, seen_at DESC LIMIT ?)').run(userId, userId, place, PLACES);
+}
+export const purgePlaces = () => db.prepare('DELETE FROM login_places WHERE seen_at <= ?').run(now() - PLACE_DAYS * 86400).changes;
+
 const live = (map, key) => { const f = map.get(key); if (f && Date.now() - f.at >= WINDOW) { map.delete(key); return undefined; } return f; };
 function throttle(ip, name = '') {
   const addr = ipKey(ip), n = nameKey(name);
-  if ((live(byIp, addr)?.count || 0) >= PER_IP || (n && (live(byName, n)?.count || 0) >= PER_NAME && !known.has(`${n}|${addr}`))) throw new HttpError(429, 'Te veel pogingen. Probeer het over een paar minuten opnieuw.');
+  if ((live(byIp, addr)?.count || 0) >= PER_IP || (n && (live(byName, n)?.count || 0) >= PER_NAME && !isKnown(n, ip))) throw new HttpError(429, 'Te veel pogingen. Probeer het over een paar minuten opnieuw.');
 }
 function count(map, key) {
   if (!live(map, key)) {
@@ -88,12 +115,11 @@ function failed(ip, name = '') {
   f.names.set(n, (f.names.get(n) || 0) + 1);
   if (n) count(byName, n);
 }
-function succeeded(ip, name) {
+function succeeded(ip, name, userId) {
   const addr = ipKey(ip), n = nameKey(name), f = live(byIp, addr);
   if (f) { f.count -= f.names.get(n) || 0; f.names.delete(n); if (f.count <= 0) byIp.delete(addr); }
   byName.delete(n);
-  known.delete(`${n}|${addr}`); known.add(`${n}|${addr}`);
-  if (known.size > 2000) known.delete(known.values().next().value);
+  remember(userId, ip);
 }
 
 // Checked against when a name does not exist, so the answer takes as long as for one that does.
@@ -117,7 +143,7 @@ export function login(name, password, device, ip, code = '') {
       throw new HttpError(401, 'De code klopt niet. Probeer de volgende code uit je app.');
     }
   }
-  succeeded(ip, name);
+  succeeded(ip, name, u.id);
   audit('login.ok', { user: u, ip, detail: String(device || '').slice(0, 40) });
   return { token: createSession(u.id, device), user: publicUser(u) };
 }

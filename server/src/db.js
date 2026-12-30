@@ -758,6 +758,17 @@ export const MIGRATIONS = [
       ) WITHOUT ROWID;
     `);
   },
+  // 13 — places somebody signed in from before, so others guessing at the name cannot lock its owner out there.
+  (d) => {
+    d.exec(`
+      CREATE TABLE IF NOT EXISTS login_places (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        place TEXT NOT NULL,                   -- keyed hash of account and address (auth.js); the key is not in the database
+        seen_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, place)
+      ) WITHOUT ROWID;
+    `);
+  },
 ];
 
 export function migrate(database = db, steps = MIGRATIONS) {

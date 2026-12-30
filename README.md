@@ -205,13 +205,17 @@ proxy elders: zet `KINOKO_TRUST_PROXY` op het adres van die proxy.
 
 Kinoko accepteert WebSockets (Samen kijken, meldingen) alleen van pagina's op
 zijn eigen adres. Laat de proxy daarom de oorspronkelijke `Host` doorgeven
-(nginx: `proxy_set_header Host $host;`) of vul je adres in bij Beheer → Externe
-toegang. Gebruik je meer adressen, zet de andere dan met komma's ertussen in
+(nginx: `proxy_set_header Host $http_host;`) of vul je adres in bij Beheer → Externe
+toegang. Luistert de proxy op een andere poort dan 80 of 443, gebruik dan niet
+`$host`: daar ontbreekt de poort in, en dan weigert Kinoko de verbinding. De poort
+apart meesturen mag ook (`proxy_set_header X-Forwarded-Port $server_port;`). Gaat
+dit mis, dan staat er een melding met de oplossing in het beheer. Gebruik je meer adressen, zet de andere dan met komma's ertussen in
 `KINOKO_ORIGINS`. Weigert Kinoko een verbinding, dan staat het adres in het
 logboek van de service.
 
 ## Goed om te weten
 
+- Lopende opnames tellen mee voor de opslaglimiet. Een opname begint alleen met minstens 1 GB vrije schijfruimte en pauzeert onder 0,5 GB; wat er al is blijft bewaard.
 - Een apparaat dat 90 dagen niet is gebruikt, wordt vanzelf uitgelogd (aan te passen in Beheer → Overzicht). Onder Apparaten zie je waar je bent ingelogd en log je een apparaat uit.
 - Posters en afbeeldingen zijn zonder inloggen op te vragen; al het andere vraagt een account, een gast-token of een tijdelijke afspeellink.
 - Afspeel- en downloadlinks horen bij de sessie waarvoor ze zijn gemaakt. Ze stoppen meteen als je dat apparaat uitlogt, het account verdwijnt of de toegang tot de titel vervalt.

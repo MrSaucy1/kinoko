@@ -22,10 +22,11 @@ const { default: activityRoutes } = await import('../src/activity.js');
 const { default: requestRoutes } = await import('../src/requests.js');
 const { default: musicRoutes } = await import('../src/musicapi.js');
 const { default: iptvRoutes } = await import('../src/iptv.js');
+const { default: remoteRoutes } = await import('../src/remote.js');
 const { ffmpegAvailable, run } = await import('../src/ffmpeg.js');
 const hasFfmpeg = !!(await ffmpegAvailable());
 
-const app = await makeApp(authRoutes, streamRoutes, subtitleRoutes, catalogRoutes, watchRoutes, metadataRoutes, federationRoutes, activityRoutes, requestRoutes, musicRoutes, iptvRoutes);
+const app = await makeApp(authRoutes, streamRoutes, subtitleRoutes, catalogRoutes, watchRoutes, metadataRoutes, federationRoutes, activityRoutes, requestRoutes, musicRoutes, iptvRoutes, remoteRoutes);
 await app.listen({ port: 0, host: '127.0.0.1' });
 const port = app.server.address().port;
 test.after(() => app.close());
@@ -68,6 +69,21 @@ test('a linked server cannot name a file on this disk, or an address inside the 
   }
   assert.equal(inside.hits, 0, 'nothing inside the network was contacted');
   assert.ok(peerSays.hits.includes('/api/img/t/7/backdrop?v=0a1b2c3d'), 'its real pictures come from that server itself');
+});
+
+test('a linked server cannot send this one on to another port of its machine', async () => {
+  const from = inside.hits;
+  Object.assign(peerSays.media, { '/api/img/t/71/poster': { to: `${insideUrl}/geheim` }, '/api/img/t/72/poster': { to: '/api/img/t/73/poster' }, '/api/img/t/73/poster': { type: 'image/jpeg', body: JPEG } });
+  peerSays.titles = [theirs('Andere Poort', { poster: `${base}/api/img/t/71/poster` }), theirs('Zelfde Poort', { poster: `${base}/api/img/t/72/poster` }, { id: 2 })]; await syncPeer(peer);
+  const shown = async (name) => (await get(`/api/img/t/${titleOf(name).id}/poster`)).statusCode;
+  assert.equal(await shown('Zelfde Poort'), 200); assert.equal(await shown('Andere Poort'), 404); assert.equal(inside.hits, from, 'the other service heard nothing');
+});
+
+test('an IPv6 address that wraps a home address counts as that home address', async () => {
+  const { isPrivateIp, isLoopbackUrl } = await import('../src/outbound.js');
+  for (const ip of ['64:ff9b::7f00:1', '64:ff9b::192.168.1.10', '64:ff9b:0:0:0:0:a00:1', '2002:c0a8:10a::1', '2002:7f00:1::', '::ffff:10.0.0.1', '::1', 'fe80::1%eth0']) assert.equal(isPrivateIp(ip), true, ip);
+  for (const ip of ['64:ff9b::808:808', '2002:808:808::1', '2606:4700::1111', '8.8.8.8']) assert.equal(isPrivateIp(ip), false, ip);
+  assert.equal(await isLoopbackUrl('http://[64:ff9b::7f00:1]:8096'), true); assert.equal(await isLoopbackUrl('http://[2002:c0a8:10a::1]:8096'), false, 'a home network may be linked');
 });
 
 test('a file next to the media is served, any other file is not, even when the database says so', async () => {
@@ -223,6 +239,41 @@ test('a guest gets no more than the host, takes nothing home, and comes in only 
   await call(app, admin, 'DELETE', `/api/admin/users/${kid.id}`);
 });
 
+test('guests who never show up make room after a few minutes; who is watching stays, and who dropped out may return', async () => {
+  const f = mkFile({ title: 'Volle Kamer' }), code = (await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId, guests: true })).json().code, real = Date.now;
+  const guest = () => app.inject({ method: 'POST', url: `/api/watch/${code}/guest`, payload: { name: 'Gast' } });
+  const play = async (token) => (await app.inject({ method: 'POST', url: `/api/watch/${code}/play`, headers: { 'x-guest': token }, payload: {} })).statusCode;
+  const tokens = []; for (let i = 0; i < 20; i++) tokens.push((await guest()).json().guest);
+  const here = await join(code, `guest=${tokens[0]}`), left = await join(code, `guest=${tokens[1]}`); left.ws.close(); await until(() => left.closed);
+  assert.equal((await guest()).statusCode, 429, 'full');
+  try {
+    Date.now = () => real() + 4 * 60_000; assert.equal((await guest()).statusCode, 429, 'too soon');
+    assert.equal(await play(tokens[2]), 200);   // no connection yet, but a sign of life
+    Date.now = () => real() + 6 * 60_000;
+    const again = []; for (let i = 0; i < 25; i++) again.push((await guest()).statusCode);
+    assert.equal(again.filter((c) => c === 200).length, 18, 'all places but those of the two who are there');
+    assert.equal(await play(tokens[0]), 200); assert.equal(await play(tokens[1]), 200, 'back after a dropped connection'); assert.equal(await play(tokens[3]), 401);
+    assert.equal(here.closed, null);
+  } finally { Date.now = real; here.ws.close(); }
+});
+
+test('watching together: a late request for what is already playing does not stop it for the others', async (t) => {
+  const one = mkFile({ title: 'Deel Een' }), two = mkFile({ title: 'Deel Twee' }), code = (await call(app, ann, 'POST', '/api/watch', { fileId: one.fileId })).json().code;
+  const a = await join(code, `token=${ann.token}`), b = await join(code, `token=${bob.token}`); t.after(() => { a.ws.terminate(); b.ws.terminate(); });
+  const state = async () => { const c = await join(code, `token=${ann.token}`); c.ws.close(); return c.got[0].state; };
+  const loads = (c) => c.got.filter((m) => m.t === 'load').length, real = Date.now;
+  a.send({ t: 'load', fileId: two.fileId }); assert.ok(await b.wait((m) => m.t === 'load'));
+  a.send({ t: 'play', position: 40 }); assert.ok(await b.wait((m) => m.t === 'state'));
+  b.send({ t: 'load', fileId: two.fileId }); assert.ok(await until(() => loads(b) === 2));
+  const mine = b.got.filter((m) => m.t === 'load')[1]; assert.equal(mine.state.playing, true); assert.ok(mine.state.position >= 40); assert.equal(mine.byId, ''); assert.equal(mine.room.fileId, two.fileId);
+  let s = await state(); assert.equal(s.playing, true); assert.ok(s.position >= 40); assert.equal(loads(a), 1, 'the others hear nothing');
+  // Another film, one that stands still, or one that is over, does start from the beginning.
+  try { Date.now = () => real() + 7000_000; b.send({ t: 'load', fileId: two.fileId }); assert.ok(await until(() => loads(a) === 2), 'over'); } finally { Date.now = real; }
+  a.send({ t: 'pause', position: 500 }); a.send({ t: 'load', fileId: two.fileId }); assert.ok(await until(() => loads(b) === 4));
+  a.send({ t: 'play', position: 9 }); a.send({ t: 'load', fileId: one.fileId }); assert.ok(await until(() => loads(b) === 5));
+  s = await state(); assert.deepEqual([s.playing, s.position, s.fileId], [false, 0, one.fileId]);
+});
+
 test('a removed account loses its place in a room, and a room goes with its host', async () => {
   const f = mkFile({ title: 'Kamerfilm' }), h = mkFile({ title: 'Volgende' }), gone = mkUser('user', 'Vertrokken'), host = mkUser('user', 'Gastheer');
   const code = (await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId })).json().code;
@@ -247,6 +298,19 @@ test('WebSockets: only pages of this server, and codes cannot be tried without e
   assert.equal((await app.inject({ url: `/api/watch/${code}`, remoteAddress: '203.0.113.10' })).statusCode, 200);
 });
 
+test('WebSockets behind a proxy on another port: open when it names the port, otherwise shut and told to the admin', async () => {
+  const f = mkFile({ title: 'Poort' }), code = (await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId })).json().code;
+  const knock = (headers, q = `token=${ann.token}`) => new Promise((resolve) => { const ws = new WebSocket(`ws://127.0.0.1:${port}/api/watch/${code}/ws?${q}`, { headers }); ws.on('message', () => { ws.close(); resolve('open'); }); ws.on('close', () => resolve('dicht')); });
+  const told = async () => (await call(app, admin, 'GET', '/api/admin/remote')).json().refusedPort, page = 'https://k.voorbeeld.invalid:8443', Host = 'k.voorbeeld.invalid';
+  assert.equal(await knock({ Origin: page, Host }, 'token=onzin'), 'dicht'); assert.equal(await told(), null, 'a stranger puts nothing in the admin pages');
+  for (const Origin of ['https://elders.invalid:8443', 'https://elders.invalid', 'null', `https://x.${Host}`]) { assert.equal(await knock({ Origin, Host, 'X-Forwarded-Port': '8443' }), 'dicht', Origin); assert.equal(await told(), null, Origin); }
+  assert.equal(await knock({ Origin: page, Host }), 'dicht');
+  const t = await told(); assert.deepEqual([t.origin, t.host], [page, Host]);
+  assert.equal(await knock({ Origin: page, Host, 'X-Forwarded-Port': '9000' }), 'dicht', 'another service on the same machine');
+  assert.equal(await knock({ Origin: page, Host, 'X-Forwarded-Port': '8443' }), 'open'); assert.equal(await told(), null, 'solved, so the message is gone');
+  assert.equal(await knock({ Origin: page, Host: `${Host}:8443` }), 'open');
+});
+
 test('sign-in: another account does not reset the counter, and an unknown name takes as long as a known one', async () => {
   createUser({ name: 'Doelwit', password: 'geheim123' }); createUser({ name: 'Eigen', password: 'geheim123' });
   const attempt = (name, pass, ip) => { try { return login(name, pass, 'x', ip).token ? 200 : 0; } catch (e) { return e.status; } };
@@ -261,6 +325,29 @@ test('sign-in: another account does not reset the counter, and an unknown name t
   const time = (name, n) => { const all = []; for (let i = 0; i < 7; i++) { const t = process.hrtime.bigint(); attempt(name, 'fout', `192.0.2.${n + i}`); all.push(Number(process.hrtime.bigint() - t) / 1e6); } return all.sort((a, b) => a - b)[3]; };
   const known = time('Doelwit', 1), unknown = time('Bestaatniet', 50);
   assert.ok(unknown > known / 3, `known ${known.toFixed(1)} ms, unknown ${unknown.toFixed(1)} ms`);
+});
+
+test('a place somebody signed in from is remembered over a restart, without its address, and not for ever', async () => {
+  const id = createUser({ name: 'Vaste Gast', password: 'geheim123' }), home = '198.51.100.77'; login('Vaste Gast', 'geheim123', 'x', home);
+  // A new process on the same data: strangers have used up the tries for this name.
+  const restart = (ip, dataDir = process.env.KINOKO_DATA) => new Promise((resolve) => {
+    const code = `const { login } = await import('./src/auth.js'); console.warn = () => {};
+      for (let i = 0; i < 30; i++) { try { login('Vaste Gast', 'fout', 'x', '203.0.113.' + i); } catch {} }
+      try { console.log('uitslag', login('Vaste Gast', 'geheim123', 'x', '${ip}').token ? 200 : 0); } catch (e) { console.log('uitslag', e.status); }`;
+    const p = spawn('node', ['--input-type=module', '-e', code], { cwd: path.resolve(import.meta.dirname, '..'), env: { ...process.env, KINOKO_DATA: dataDir }, stdio: ['ignore', 'pipe', 'inherit'] }); let out = '';
+    p.stdout.on('data', (d) => { out += d; }); p.on('close', () => resolve(Number(/uitslag (\d+)/.exec(out)?.[1])));
+  });
+  assert.equal(await restart('198.51.100.78'), 429); assert.equal(await restart(home), 200);
+  const rows = db.prepare('SELECT * FROM login_places WHERE user_id = ?').all(id); assert.equal(rows.length, 1); assert.ok(!JSON.stringify(rows).includes(home));
+  // The key is not in the database, so a copy of that alone does not give the addresses away.
+  const key = path.join(process.env.KINOKO_DATA, 'login-places.key'); assert.equal(fs.statSync(key).mode & 0o777, 0o600);
+  assert.ok(![...db.prepare('SELECT value FROM settings').all()].some((r) => r.value.includes(fs.readFileSync(key).toString('base64url'))));
+  db.prepare('UPDATE login_places SET seen_at = ? WHERE user_id = ?').run(now() - 91 * 86400, id);
+  assert.equal(await restart(home), 429, 'too long ago');
+  const { purgePlaces } = await import('../src/auth.js'); assert.equal(purgePlaces(), 1);
+  for (let i = 0; i < 60; i++) login('Vaste Gast', 'geheim123', 'x', `198.18.0.${i}`);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM login_places WHERE user_id = ?').get(id).n, 50);
+  db.prepare('DELETE FROM users WHERE id = ?').run(id); assert.equal(db.prepare('SELECT COUNT(*) n FROM login_places WHERE user_id = ?').get(id).n, 0);
 });
 
 test('the database holds no usable session, and sessions from before the change keep working', async () => {
@@ -332,6 +419,23 @@ test('live tv addresses belong to a session', async () => {
   const r = await get(url); assert.equal(r.statusCode, 200); assert.equal(r.headers['content-type'], 'video/mp2t');
   await call(app, u, 'POST', '/api/auth/logout');
   assert.equal((await get(url)).statusCode, 403); provider.close();
+});
+
+test('live tv addresses stop when the account gets an age limit, also what is already running', async () => {
+  const provider = http.createServer((q, s) => { s.setHeader('content-type', 'video/mp2t'); s.write('beeld'); }); await new Promise((r) => provider.listen(0, '127.0.0.1', r));
+  const src = db.prepare("INSERT INTO iptv_sources (name, kind, url, proxy) VALUES ('L', 'm3u', 'x', 1)").run().lastInsertRowid;
+  db.prepare("INSERT INTO iptv_channels (source_id, ext_id, name, category, url) VALUES (?, 'l', 'Laat', 'Leeftijd', ?)").run(src, `http://127.0.0.1:${provider.address().port}/`);
+  const u = mkUser('user', 'Puber'), url = (await call(app, u, 'GET', '/api/iptv?category=Leeftijd')).json().channels[0].url, hls = `${url.replace('/stream/', '/live/')}/index.m3u8`;
+  const open = async (at) => { const r = await fetch(`http://127.0.0.1:${port}${at}`); return { status: r.status, reader: r.body.getReader() }; };
+  try {
+    const running = await open(url); assert.equal(running.status, 200); await running.reader.read();
+    const early = await open(hls); assert.equal(early.status, 404, 'a good address of a channel that is not running'); await early.reader.cancel();
+    assert.equal((await call(app, admin, 'PUT', `/api/admin/users/${u.id}`, { maxAge: 12 })).statusCode, 200);
+    assert.equal(await Promise.race([running.reader.read().then((r) => (r.done ? 'dicht' : 'data'), () => 'dicht'), new Promise((r) => setTimeout(r, 2000, 'loopt'))]), 'dicht');
+    for (const at of [url, hls]) { const r = await open(at); assert.equal(r.status, 403, at); await r.reader.cancel(); }
+    await call(app, admin, 'PUT', `/api/admin/users/${u.id}`, { maxAge: null });
+    const back = await open(url); assert.equal(back.status, 200, 'and it works again without the limit'); await back.reader.cancel();
+  } finally { provider.closeAllConnections(); provider.close(); }
 });
 
 test('only the real domains count as subtitle and poster source', async () => {
