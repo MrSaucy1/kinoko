@@ -176,7 +176,7 @@ class _KinokoAppState extends State<KinokoApp> with WidgetsBindingObserver {
       home: ListenableBuilder(
         listenable: api,
         builder: (context, _) => AnimatedSwitcher(
-          duration: const Duration(milliseconds: 260),
+          duration: K.dur(context, KMotion.base),
           child: api.signedIn ? const Shell(key: ValueKey('shell')) : const OnboardingScreen(key: ValueKey('onboarding')),
         ),
       ),

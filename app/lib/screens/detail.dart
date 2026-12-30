@@ -426,9 +426,16 @@ class _DetailScreenState extends State<DetailScreen> {
       return ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 480),
         child: Column(children: [
-          if (play != null && narrow) ...[play, const SizedBox(height: 8), list] else Row(children: [if (play != null) ...[Expanded(flex: 3, child: play), const SizedBox(width: 8)], Expanded(flex: 2, child: list)]),
-          const SizedBox(height: 8),
-          Row(children: [
+          if (play == null && together == null)
+            Row(children: [Expanded(child: list), const SizedBox(width: 8), more])
+          else if (play != null && narrow) ...[
+            play,
+            const SizedBox(height: 8),
+            list,
+          ] else
+            Row(children: [if (play != null) ...[Expanded(flex: 3, child: play), const SizedBox(width: 8)], Expanded(flex: 2, child: list)]),
+          if (play != null || together != null) const SizedBox(height: 8),
+          if (play != null || together != null) Row(children: [
             if (together != null) ...[Expanded(child: KButton('Samen kijken', icon: Icons.group_outlined, expand: true, onTap: () => _together(together))), const SizedBox(width: 8)],
             more,
           ]),

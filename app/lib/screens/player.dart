@@ -113,7 +113,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   void _leave([PlayRequest? next]) {
     final nav = Navigator.of(context), route = ModalRoute.of(context);
     nav.popUntil((r) => r == route || r.isFirst);
-    if (route?.isCurrent ?? false) nav.pop(next);
+    if ((route?.isCurrent ?? false) && nav.canPop()) nav.pop(next);
   }
 
   @override
@@ -827,7 +827,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
       decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xB3000000), Color(0x00000000), Color(0x00000000), Color(0xE6000000)], stops: [0, 0.25, 0.55, 1])),
       child: Stack(fit: StackFit.expand, children: [
         // Beside the card with the next episode, when that would lie over it.
-        if (!tv) Padding(padding: EdgeInsets.only(right: c.upNext && MediaQuery.sizeOf(context).width >= 700 ? 416 : 0), child: Center(child: _middle())),
+        if (!tv) Padding(padding: !c.upNext ? EdgeInsets.zero : MediaQuery.sizeOf(context).width >= 700 ? const EdgeInsets.only(right: 416) : const EdgeInsets.only(bottom: 240), child: Center(child: _middle())),
         SafeArea(
           child: Padding(
             padding: tv ? const EdgeInsets.symmetric(horizontal: 48, vertical: 27) : const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
@@ -919,11 +919,17 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
   Widget _upNextCard() {
     final next = c.nextEpisode;
     if (next == null) return const SizedBox.shrink();
-    final wide = MediaQuery.sizeOf(context).width - (_roomPanel ? 320 : 0);
+    final wide = math.min(400.0, MediaQuery.sizeOf(context).width - (_roomPanel ? 320 : 0) - 32);
+    final roomy = wide / MediaQuery.textScalerOf(context).scale(1) > 300;
+    final now = KButton('Nu kijken', primary: true, expand: true, focusNode: _nextFocus, onTap: () => c.goNext(auto: true));
+    final credits = KButton('Aftiteling kijken', expand: true, onTap: () {
+      c.dismissUpNext();
+      if (_controls) _wake(focus: _playFocus);
+    });
     return Positioned(
       right: Device.isTv ? 48 : 16 + MediaQuery.paddingOf(context).right,
       bottom: _above,
-      width: math.min(400, wide - 32),
+      width: wide,
       child: _Appear(
         aside: 40,
         child: Container(
@@ -957,16 +963,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
               ),
             ]),
             const SizedBox(height: 12),
-            Row(children: [
-              Expanded(child: KButton('Nu kijken', primary: true, expand: true, focusNode: _nextFocus, onTap: () => c.goNext(auto: true))),
-              const SizedBox(width: 8),
-              Expanded(
-                child: KButton('Aftiteling kijken', expand: true, onTap: () {
-                  c.dismissUpNext();
-                  if (_controls) _wake(focus: _playFocus);
-                }),
-              ),
-            ]),
+            if (roomy) Row(children: [Expanded(child: now), const SizedBox(width: 8), Expanded(child: credits)]) else ...[now, const SizedBox(height: 8), credits],
           ]),
         ),
       ),

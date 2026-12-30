@@ -122,7 +122,9 @@ class _PagedTitlesState extends State<PagedTitles> {
 SliverGridDelegate _columns(BuildContext context, double width, {bool caption = true}) {
   final tv = Device.isTv, gap = tv ? 14.0 : 10.0;
   final most = tv ? 104 * tvScale(context) : (MediaQuery.sizeOf(context).width < 600 ? 128.0 : 148.0);
-  final count = math.max(1, ((width + gap) / (most + gap)).ceil());
+  // Large letters need room for a name under the poster.
+  final letters = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5);
+  final count = math.max(1, ((width + gap) / (most * letters + gap)).ceil());
   final card = (width - (count - 1) * gap) / count;
   return SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: count, crossAxisSpacing: gap, mainAxisSpacing: tv ? 20 : 16, mainAxisExtent: card * 1.5 + (caption ? captionHeight(context) : 0));
 }

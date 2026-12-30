@@ -90,7 +90,7 @@ class TvRow extends StatefulWidget {
 class TvRowState extends State<TvRow> {
   final _scroll = ScrollController();
   final _nodes = <int, FocusNode>{};
-  late int _at = widget.start;
+  late int _at = widget.start, _left = widget.start; // the card with the focus, and the one it was on when it went away
 
   @override
   void initState() {
@@ -172,6 +172,14 @@ class TvRowState extends State<TvRow> {
         canRequestFocus: false,
         skipTraversal: true,
         onKeyEvent: _onKey,
+        // Whatever card is nearest to where the focus came from: go on where the viewer was.
+        onFocusChange: (on) {
+          if (!on) {
+            _left = _at;
+          } else if (_left < widget.count && !_node(_left).hasFocus) {
+            _go(_left);
+          }
+        },
         child: RepaintBoundary(
           child: ListView.separated(
             controller: _scroll,

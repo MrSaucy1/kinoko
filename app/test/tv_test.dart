@@ -215,7 +215,13 @@ void main() {
       await tester.key(down);
       expect(focused(), isNot('NONE'));
     }
-    expect(focused(), startsWith('Zelfde'));
+    expect(focused(), 'Zelfde 0');
+    await tester.key(right);
+    await tester.key(right);
+    await tester.key(up);
+    expect(focused(), isNot(startsWith('Zelfde')));
+    await tester.key(down);
+    expect(focused(), 'Zelfde 2'); // on where it was
   });
 
   group('the player', () {
