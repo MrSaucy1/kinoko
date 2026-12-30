@@ -276,20 +276,58 @@ void main() {
       expect(engine.isPlaying, isFalse);
     });
 
-    screenTest('the next-episode card: right goes to "Aftiteling bekijken"', tv: true, (tester, server) async {
+    screenTest('the next-episode card: right goes to "Aftiteling kijken"', tv: true, (tester, server) async {
       await play(tester, server, markers: {'credits': {'start': 1100, 'end': 1200}});
       engine.at(1000);
       await hideControls(tester);
       engine.at(1101);
       await tester.settle(700);
-      expect(find.text('Aftiteling bekijken'), findsOneWidget);
+      expect(find.text('Aftiteling kijken'), findsOneWidget);
       await tester.sendKeyEvent(right);
       await tester.settle(300);
-      expect(focused(), 'Aftiteling bekijken');
+      expect(focused(), 'Aftiteling kijken');
       expect(engine.seeks, isEmpty);
       await tester.sendKeyEvent(ok);
       await tester.settle(300);
-      expect(find.text('Aftiteling bekijken'), findsNothing);
+      expect(find.text('Aftiteling kijken'), findsNothing);
+    });
+
+    screenTest('back and up put the buttons away first; back again leaves', tv: true, (tester, server) async {
+      Phone.onWifi = () async => true;
+      PlayerScreen.engine = () => engine = FakeEngine();
+      server.on('GET /api/titles/7', (_) => show(7));
+      server.on('POST /api/play', (c) => {'fileId': 101, 'mode': 'direct', 'url': '/f', 'duration': 1200});
+      late BuildContext context;
+      await tester.pumpWidget(tvApp(Builder(builder: (c) {
+        context = c;
+        return const SizedBox();
+      })));
+      openPlayer(context, const PlayRequest(titleId: 7, episodeId: 1));
+      await tester.settle();
+      bool shown() => tester.widget<AnimatedOpacity>(find.ancestor(of: find.byIcon(Icons.tune_rounded), matching: find.byType(AnimatedOpacity)).first).opacity == 1;
+      expect(shown(), isTrue);
+      await tester.key(up);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'time-bar');
+      await tester.key(up);
+      expect(shown(), isFalse);
+      await tester.key(down);
+      expect(shown(), isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.settle();
+      expect(shown(), isFalse);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.settle(1000);
+      expect(find.byType(PlayerScreen), findsNothing);
+      // Paused, the buttons stay; then back leaves at once.
+      openPlayer(context, const PlayRequest(titleId: 7, episodeId: 1));
+      await tester.settle();
+      await tester.key(ok);
+      await tester.pump(const Duration(seconds: 6));
+      expect(shown(), isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.settle(1000);
+      expect(find.byType(PlayerScreen), findsNothing);
     });
 
     screenTest('after the intro the arrows and OK work the picture again', tv: true, (tester, server) async {

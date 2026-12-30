@@ -345,12 +345,14 @@ class _AskFieldState extends State<_AskField> {
 }
 
 /// A sheet from below, with a handle to pull it away. [children] make a list that scrolls when it must.
-Future<T?> showKSheet<T>(BuildContext context, {String title = '', required List<Widget> Function(BuildContext) children, bool root = true}) => showModalBottomSheet<T>(
+/// [clear]: what is behind it stays bright, to see there what a choice does.
+Future<T?> showKSheet<T>(BuildContext context, {String title = '', required List<Widget> Function(BuildContext) children, bool root = true, double maxWidth = 560, bool clear = false}) => showModalBottomSheet<T>(
       context: context,
       useRootNavigator: root,
       isScrollControlled: true,
+      barrierColor: clear ? Colors.transparent : null,
       sheetAnimationStyle: AnimationStyle(duration: K.dur(context, const Duration(milliseconds: 340)), reverseDuration: K.dur(context, const Duration(milliseconds: 240)), curve: KMotion.soft, reverseCurve: KMotion.ease),
-      constraints: BoxConstraints(maxWidth: 560, maxHeight: MediaQuery.sizeOf(context).height * .86),
+      constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: MediaQuery.sizeOf(context).height * .86),
       builder: (ctx) => SafeArea(
         child: Padding(
           padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),

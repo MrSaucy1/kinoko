@@ -211,15 +211,13 @@ void main() {
 
         await tester.tap(find.byIcon(Icons.subtitles_rounded));
         await tester.settle();
-        await tester.ensureVisible(find.text('Grootte, kleur en plaats'));
-        await tester.tap(find.text('Grootte, kleur en plaats'));
-        await tester.settle();
-        if (tv) expect(focused(), 'Normaal');
+        if (tv) expect(focused(), 'Uit');
+        await tester.ensureVisible(find.text('Groot'));
         await tester.tap(find.text('Groot'));
         await tester.settle();
         expect(engine.log.last, 'look large');
         expect(server.to('PUT /api/player/prefs').single.body, {'subSize': 'large'});
-        expect(find.text('Weergave van ondertitels'), findsOneWidget); // still open
+        expect(find.text('Zo zien ze eruit'), findsOneWidget); // still open
         expect(tester.takeException(), isNull);
       });
     }
