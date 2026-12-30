@@ -107,7 +107,17 @@ jobs:
           mv=$(grep '^version:' ../music/pubspec.yaml | tr -d ' ' | cut -d':' -f2 | cut -d'+' -f1)
           cp ../music/build/app/outputs/flutter-apk/app-release.apk "dist/$repo-music-v$mv.apk"
 
-      # Only main publishes; a manual run on another branch just proves that everything builds.
+      # A manual run on another branch publishes nothing; its APKs can be downloaded from the run itself.
+      - name: Keep the test APKs
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kinoko-test-apks
+          path: app/dist/*.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      # Only main publishes.
       - name: Publish release
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
