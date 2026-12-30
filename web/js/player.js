@@ -3,6 +3,7 @@
 // recovering from failures is in playback.js; looks are in css/player.css.
 import { api, h, svg, parseData, icon, state, go, toast, act, mountLayer, openModal, fmtTime, fmtBitrate, move, calm, habit, logo, refresh } from './core.js';
 import { inviteDialog } from './views.js';
+import { subtitleLayer } from './subtitles.js';
 import { browserCaps, openMedia, afterFailure, reallyEnded, episodeAfter, untilBack, isAway } from './playback.js';
 
 const Q_LABEL = { original: 'Origineel', 1080: '1080p', 720: '720p', 480: '480p', 360: '360p' };
@@ -72,7 +73,8 @@ export async function startPlayback(opts) {
   const drawVol = () => muteBtn.replaceChildren(icon(video.muted || video.volume === 0 ? 'mute' : 'vol'));
   const overlay = h('div'); // skip / upnext / panels / toasts live here
   const statsBox = h('pre.p-stats.hide');
-  const stage = h('div.stage', video, h('div.p-shade'),
+  const subs = subtitleLayer(video);
+  const stage = h('div.stage', video, h('div.p-shade'), subs.el,
     h('div.p-ui',
       h('div.p-top', h('button.icon-btn', { 'aria-label': 'Terug', onclick: () => close() }, icon('back')), h('div.grow', title, sub),
         !isGuest && h('button', { 'aria-label': room ? 'Uitnodigen' : 'Samen kijken', onclick: () => startRoom() }, icon('users'), word(room ? 'Uitnodigen' : 'Samen kijken')),
@@ -86,6 +88,7 @@ export async function startPlayback(opts) {
     center, statsBox, overlay);
   const el = h('div.player', { role: 'dialog', 'aria-label': 'Videospeler', tabIndex: -1 }, stage);
   const unmount = mountLayer(el);
+  subs.start(el);
   el.focus({ preventScroll: true }); video.volume = Number(vol.value);
 
   // ---- helpers -------------------------------------------------------------
@@ -116,7 +119,11 @@ export async function startPlayback(opts) {
       if (el.classList.contains('idle')) wake(); else if (!video.paused) { clearTimeout(idleTimer); el.classList.add('idle'); }
     });
   }
-  const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen()).catch(() => {});
+  const fullscreen = () => {
+    // iPhones only know a full screen of the film itself, with the controls of the phone.
+    if (!el.requestFullscreen) { if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); return; }
+    (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen()).catch(() => {});
+  };
 
   function toggle() { if (video.paused) video.play().catch(() => {}); else video.pause(); }
   function jump(d) { video.currentTime = Math.max(0, Math.min(duration() - 1, video.currentTime + d)); wake(); }
@@ -292,7 +299,7 @@ export async function startPlayback(opts) {
     if (room && play.state && play.state.position > 1 && !position) goal = position = play.state.position;
     for (const t of [...video.querySelectorAll('track')]) t.remove();
     subOffset = Number(play.subOffsetMs) || 0;
-    for (const s of play.subtitles) addTrack(s, false);
+    for (const s of play.subtitles) addTrack(s);
     pickTrack();
     drawMarks();
     media = openMedia(video, play, { position, autoplay, onFail: failed, onBlocked: () => { spinner(false); showPlaying(false); } });
@@ -310,10 +317,7 @@ export async function startPlayback(opts) {
   // ---- subtitles ---------------------------------------------------------------
   const tracks = () => [...video.querySelectorAll('track')];
   const infoOf = (t) => (play.subtitles.find((s) => String(s.id) === t.dataset.id) || {});
-  let shown = null, shownAt = 0;
-  const show = (t) => { shown = t; shownAt = Date.now(); for (const x of tracks()) x.track.mode = x === t ? 'showing' : 'disabled'; setTimeout(syncCues, 300); };
-  // Just after loading, Chrome turns on a track of its own choice as well; two at once is never what was asked.
-  video.textTracks.addEventListener('change', () => { if (Date.now() - shownAt < 4000) for (const x of tracks()) if (x !== shown && x.track.mode === 'showing') x.track.mode = 'disabled'; });
+  const show = (t) => { subs.show(t); setTimeout(syncCues, 300); };
   /** The language that is wanted, whole subtitles first. Off, or not there: only the lines for foreign parts. */
   function pickTrack() {
     const pref = detail && detail.prefs, want = pref && pref.subLang ? (pref.subLang === 'off' ? '' : pref.subLang) : (localStorage.getItem('kinoko_sub') || '');
@@ -327,26 +331,24 @@ export async function startPlayback(opts) {
   }
   function chooseBurn(s) { burnSub = s.index; burnLang = s.lang; localStorage.setItem('kinoko_sub', ''); load(video.currentTime, !video.paused); }
   function toggleSubs() {
-    const on = tracks().find((t) => t.track.mode === 'showing' && !infoOf(t).forced);
+    const on = tracks().find((t) => t === subs.shown && !infoOf(t).forced);
     if (on || (play.burnSub != null && burnLang)) { chooseSub(null, ''); note('Ondertitels uit'); return; }
     const last = tracks().find((t) => !infoOf(t).forced && t.srclang === (lastSub || (navigator.language || 'nl').slice(0, 2))) || tracks().find((t) => !infoOf(t).forced);
     if (last) { chooseSub(last, last.srclang); note(last.label); } else note('Deze versie heeft geen ondertitels.');
   }
-  function addTrack(s, on) {
+  function addTrack(s) {
     const t = h('track', { kind: 'subtitles', label: s.label, srclang: s.lang, src: s.url });
     t.dataset.id = s.id;
     video.append(t);
-    t.track.mode = on ? 'showing' : 'disabled';
+    t.track.mode = 'disabled';
     t.addEventListener('load', syncCues);
     return t;
   }
-  // Timing and height: cues are changed in place; each track remembers how far it was already moved.
+  // Timing: cues are changed in place; each track remembers how far it was already moved.
   function syncCues() {
     for (const el of tracks()) {
       const tr = el.track, diff = (subOffset - (el._moved || 0)) / 1000;
       if (!tr.cues || !tr.cues.length) continue;
-      const lift = prefs.subPosition === 'high' ? -4 : 'auto';
-      if ((el._lift || 'auto') !== lift) { for (const c of [...tr.cues]) if (c.line === 'auto' || c.line === -4) c.line = lift; el._lift = lift; }
       if (!diff) continue;
       for (const c of [...tr.cues]) { c.startTime = Math.max(0, c.startTime + diff); c.endTime = Math.max(0.01, c.endTime + diff); }
       el._moved = subOffset;
@@ -360,7 +362,7 @@ export async function startPlayback(opts) {
   }
   const savePref = (body) => { if (!isGuest && detail && detail.kind === 'show') { detail.prefs = { ...(detail.prefs || {}), ...body }; api(`/api/titles/${detail.id}/prefs`, { method: 'PUT', body }).catch(() => {}); } };
   /** Habits are visible as data-attributes; css/player.css does the rest. */
-  function drawPrefs() { for (const [k] of LOOKS) el.dataset[k] = prefs[k]; syncCues(); drawStats(); }
+  function drawPrefs() { for (const [k] of LOOKS) el.dataset[k] = prefs[k]; subs.place(); drawStats(); }
   function setPref(k, v) {
     prefs[k] = v; drawPrefs();
     if (isGuest) localStorage.setItem('kinoko_player', JSON.stringify(prefs)); else api('/api/player/prefs', { method: 'PUT', body: { [k]: v } }).catch((e) => toast(e.message, 'bad'));
@@ -426,7 +428,7 @@ export async function startPlayback(opts) {
   }
 
   function drawSubs(p, opt, chips, check, cur) {
-    const list = tracks(), active = list.find((t) => t.track.mode === 'showing' && !(infoOf(t).forced && t.dataset.id === String(play.forcedSub))), pictures = play.burnSubs || [];
+    const list = tracks(), active = list.find((t) => t === subs.shown && !(infoOf(t).forced && t.dataset.id === String(play.forcedSub))), pictures = play.burnSubs || [];
     const burning = burnLang ? (burnSub !== undefined ? burnSub : play.burnSub) : null, sound = audioChosen ? audio : play.audioIndex ?? audio;
     const left = h('div', h('h3', 'Ondertiteling'), opt('Uit', !active && burning == null, () => chooseSub(null, '')),
       list.map((t) => opt(t.label, t === active && burning == null, () => chooseSub(t, t.srclang))),
@@ -450,7 +452,7 @@ export async function startPlayback(opts) {
       try {
         const r = await api(`/api/files/${fileId}/subtitles/search?langs=nl,en`);
         results.replaceChildren(r.results.length ? r.results.map((s) => h('button.opt', { onclick: async () => {
-          try { const d = await api(`/api/files/${fileId}/subtitles/download`, { method: 'POST', body: { url: s.url, lang: s.lang } }); play.subtitles.push(d.subtitle); const t = addTrack(d.subtitle, false); chooseSub(t, s.lang); note('Ondertiteling toegevoegd'); panel('subs', true); }
+          try { const d = await api(`/api/files/${fileId}/subtitles/download`, { method: 'POST', body: { url: s.url, lang: s.lang } }); play.subtitles.push(d.subtitle); const t = addTrack(d.subtitle); chooseSub(t, s.lang); note('Ondertiteling toegevoegd'); panel('subs', true); }
           catch (err) { toast(err.message, 'bad'); }
         } }, icon('download'), s.label)) : h('p.p-hint', 'Niets gevonden voor deze titel.'));
       } catch (err) { results.replaceChildren(h('p.p-hint', err.message)); }
@@ -632,6 +634,7 @@ export async function startPlayback(opts) {
     document.removeEventListener('keydown', onKey);
     if (ws) { ws.onclose = null; ws.close(); }
     if (media) { media.close(); media = null; }
+    subs.stop();
     video.removeAttribute('src'); video.load();
     endSession();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
