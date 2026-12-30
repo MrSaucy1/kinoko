@@ -10,11 +10,14 @@ class Data {}
 export const parseData = (text) => JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.setPrototypeOf(v, Data.prototype) : v));
 
 export async function api(path, { method = 'GET', body, headers = {} } = {}) {
-  const res = await fetch(path, {
-    method,
-    headers: { ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch { throw new ApiError(0, 'Kinoko is niet bereikbaar. Controleer je verbinding en of de server aanstaat.'); }
   let data = null;
   try { data = parseData(await res.text()); } catch { /* empty body */ }
   if (!res.ok) {
@@ -177,6 +180,7 @@ export function toast(message, kind = '', action = null) {
   const wait = () => { clearTimeout(timer); timer = setTimeout(gone, 5000); };
   el.addEventListener('mouseenter', () => clearTimeout(timer)); el.addEventListener('mouseleave', wait);
   el.addEventListener('focusin', () => clearTimeout(timer)); el.addEventListener('focusout', wait);
+  for (const old of [...box.children]) if (old.firstElementChild.textContent === message) old.remove();
   while (box.children.length > 2) box.firstElementChild.remove();
   box.append(el);
   // The top layer, so that it is seen over a dialog and over a film that fills the screen.
