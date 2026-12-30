@@ -253,7 +253,6 @@ class _ShellState extends State<Shell> {
                       child: Tappable(
                         focusNode: _menu[i],
                         radius: 16,
-                        focusScale: 1.12,
                         onTap: () => setState(() => _index = i),
                         onFocus: (f) {
                           if (f && _index != i) setState(() => _index = i);

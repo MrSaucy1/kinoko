@@ -141,7 +141,6 @@ class _WatchNightTeaser extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(pad, 0, pad, 28),
       child: Tappable(
         radius: 20,
-        focusScale: 1.02,
         onTap: () => openWatchNight(context),
         child: Container(
           padding: const EdgeInsets.all(20),
@@ -261,7 +260,7 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
                 Text(t['title'].toString(), textAlign: Device.isTv ? TextAlign.start : TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: Device.isTv ? 46 : 32, fontWeight: FontWeight.w900, letterSpacing: -1, height: 1.02, shadows: const [Shadow(blurRadius: 30)])),
                 const SizedBox(height: 10),
                 Row(mainAxisSize: MainAxisSize.min, children: [
-                  if (rating != null) ...[const Icon(Icons.star_rounded, color: K.gold, size: 18), Text(' ${rating.toStringAsFixed(1)}   ', style: const TextStyle(fontWeight: FontWeight.w700))],
+                  if (rating != null) ...[const Icon(Icons.star_rounded, color: K.warn, size: 18), Text(' ${rating.toStringAsFixed(1)}   ', style: const TextStyle(fontWeight: FontWeight.w700))],
                   Flexible(child: Text(meta, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.lilac, fontWeight: FontWeight.w600))),
                 ]),
                 if (Device.isTv) ...[
@@ -278,7 +277,7 @@ class _HeroState extends State<_Hero> with SingleTickerProviderStateMixin {
           right: pad,
           bottom: 14,
           child: Row(mainAxisAlignment: Device.isTv ? MainAxisAlignment.start : MainAxisAlignment.center, children: [
-            Flexible(child: KButton('Afspelen', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => widget.onPlay(t))),
+            Flexible(child: KButton('Afspelen', icon: Icons.play_arrow_rounded, primary: true, autofocus: Device.isTv, onTap: () => widget.onPlay(t))),
             const SizedBox(width: 10),
             Flexible(child: KButton('Meer info', icon: Icons.info_outline_rounded, onTap: () => widget.onOpen(t))),
           ]),

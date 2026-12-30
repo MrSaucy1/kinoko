@@ -63,7 +63,6 @@ class DownloadsScreen extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 10),
       child: Tappable(
         radius: 14,
-        focusScale: 1.01,
         onTap: done ? () => openPlayer(context, PlayRequest(offline: d)) : null,
         child: Container(
           padding: const EdgeInsets.all(10),

@@ -91,16 +91,13 @@ bool _fonts = false;
 Future<void> _loadFonts() async {
   if (_fonts) return;
   _fonts = true;
-  // The real font, so widths mean something. Part of every Flutter SDK.
+  // The real letters, so widths mean something.
+  Future<ByteData> read(String path) async => ByteData.sublistView(File(path).readAsBytesSync());
+  await (FontLoader(K.font)..addFont(read('../packages/kinoko_core/fonts/archivo.ttf'))).load();
+  // Part of every Flutter SDK.
   final root = Platform.environment['FLUTTER_ROOT'];
-  final dir = Directory('${root ?? File(Platform.resolvedExecutable).parent.parent.parent.parent.path}/bin/cache/artifacts/material_fonts');
-  if (!dir.existsSync()) return;
-  final l = FontLoader('Roboto');
-  for (final f in ['Regular', 'Medium', 'Bold', 'Black']) {
-    final file = File('${dir.path}/Roboto-$f.ttf');
-    if (file.existsSync()) l.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
-  }
-  await l.load();
+  final icons = '${root ?? File(Platform.resolvedExecutable).parent.parent.parent.parent.path}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
+  if (File(icons).existsSync()) await (FontLoader('MaterialIcons')..addFont(read(icons))).load();
 }
 
 /// A widget test signed in to [FakeServer], on a screen of [size].

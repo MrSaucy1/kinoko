@@ -17,3 +17,12 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+
+flutter:
+  fonts:
+    # Variable: weight 100-900 and width 62-125. Licence: fonts/OFL.txt.
+    - family: Archivo
+      fonts:
+        - asset: fonts/archivo.ttf
+  assets:
+    - fonts/OFL.txt

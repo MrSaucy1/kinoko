@@ -289,7 +289,6 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
       child: Tappable(
         autofocus: autofocus,
         radius: 10,
-        focusScale: 1.02,
         onTap: () {
           Navigator.pop(ctx);
           onTap();
@@ -450,7 +449,6 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: Tappable(
                     radius: 14,
-                    focusScale: 1.06,
                     autofocus: Device.isTv && o == options.first,
                     onTap: () => c.room?.castVote((o['id'] as num).toInt()),
                     child: Container(
@@ -648,7 +646,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                       child: LayoutBuilder(builder: (_, box) {
                         final from = (numOf(intro['start']) / d).clamp(0.0, 1.0), to = (numOf(intro['end']) / d).clamp(0.0, 1.0);
                         return Stack(children: [
-                          Positioned(left: box.maxWidth * from, width: math.max(3, box.maxWidth * (to - from)), top: box.maxHeight / 2 - 2, height: 4, child: const ColoredBox(color: K.gold)),
+                          Positioned(left: box.maxWidth * from, width: math.max(3, box.maxWidth * (to - from)), top: box.maxHeight / 2 - 2, height: 4, child: const ColoredBox(color: K.warn)),
                         ]);
                       }),
                     ),
@@ -723,7 +721,6 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     focusNode: _playFocus,
                     onTap: _togglePlay,
                     radius: 40,
-                    focusScale: 1.1,
                     child: Container(
                       width: 64,
                       height: 64,
@@ -804,7 +801,6 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                   focusNode: _nextFocus,
                   onTap: () => c.goNext(auto: true),
                   radius: 40,
-                  focusScale: 1.12,
                   child: SizedBox(
                     width: 58,
                     height: 58,
@@ -898,7 +894,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               for (final e in const ['😂', '😱', '😍', '👏', '🔥', '😢'])
-                Tappable(radius: 10, focusScale: 1.2, onTap: () => room.react(e), child: Padding(padding: const EdgeInsets.all(6), child: Text(e, style: const TextStyle(fontSize: 22)))),
+                Tappable(radius: 10, onTap: () => room.react(e), child: Padding(padding: const EdgeInsets.all(6), child: Text(e, style: const TextStyle(fontSize: 22)))),
             ]),
           ),
           if (!Device.isTv)

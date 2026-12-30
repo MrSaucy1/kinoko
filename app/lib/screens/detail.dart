@@ -177,7 +177,7 @@ class _DetailScreenState extends State<DetailScreen> {
         padding: EdgeInsets.fromLTRB(pad, 10, pad, 18),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Wrap(spacing: 10, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            if (rating != null) Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.star_rounded, color: K.gold, size: 18), Text(' ${rating.toStringAsFixed(1)}', style: const TextStyle(fontWeight: FontWeight.w700))]),
+            if (rating != null) Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.star_rounded, color: K.warn, size: 18), Text(' ${rating.toStringAsFixed(1)}', style: const TextStyle(fontWeight: FontWeight.w700))]),
             if (d['year'] != null) Text('${d['year']}', style: const TextStyle(color: K.lilac, fontWeight: FontWeight.w600)),
             if (d['age'] != null)
               Semantics(
@@ -202,14 +202,14 @@ class _DetailScreenState extends State<DetailScreen> {
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: K.line)),
-              child: Row(children: [const Icon(Icons.info_outline_rounded, color: K.gold), const SizedBox(width: 12), Expanded(child: Text(missing))]),
+              child: Row(children: [const Icon(Icons.info_outline_rounded, color: K.warn), const SizedBox(width: 12), Expanded(child: Text(missing))]),
             ),
             const SizedBox(height: 14),
           ],
           Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            if (isMovie && versions.isNotEmpty) KButton(resume > 0 ? 'Verder · ${fmtTime(resume)}' : 'Afspelen', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => _play(d, resume: resume)),
+            if (isMovie && versions.isNotEmpty) KButton(resume > 0 ? 'Verder · ${fmtTime(resume)}' : 'Afspelen', icon: Icons.play_arrow_rounded, primary: true, autofocus: Device.isTv, onTap: () => _play(d, resume: resume)),
             if (isMovie && resume > 0) KButton('Vanaf begin', onTap: () => _play(d, resume: 0)),
-            if (!isMovie && nextUp != null) KButton('${numOf((nextUp['progress'] as Json?)?['position']) > 0 ? 'Verder' : 'Afspelen'} · S${nextUp['season']} A${nextUp['episode']}', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => _play(d, episode: nextUp)),
+            if (!isMovie && nextUp != null) KButton('${numOf((nextUp['progress'] as Json?)?['position']) > 0 ? 'Verder' : 'Afspelen'} · S${nextUp['season']} A${nextUp['episode']}', icon: Icons.play_arrow_rounded, primary: true, autofocus: Device.isTv, onTap: () => _play(d, episode: nextUp)),
             RoundIcon(d['inList'] == true ? Icons.check_rounded : Icons.add_rounded, tooltip: 'Mijn lijst', active: d['inList'] == true, autofocus: Device.isTv && missing != null, onTap: () => _toggleList(d)),
             if (isMovie ? curVersion != null : nextVersion != null)
               RoundIcon(Icons.groups_rounded, tooltip: 'Samen kijken', onTap: () => _together(((isMovie ? curVersion! : nextVersion!)['fileId'] as num).toInt())),
@@ -241,7 +241,6 @@ class _DetailScreenState extends State<DetailScreen> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Tappable(
                   radius: 12,
-                  focusScale: 1.02,
                   onTap: () => setState(() {
                     _fileId = (v['fileId'] as num).toInt();
                     _quality = null;
@@ -317,7 +316,6 @@ class _DetailScreenState extends State<DetailScreen> {
             padding: EdgeInsets.fromLTRB(pad, 0, pad, 8),
             child: Tappable(
               radius: 12,
-              focusScale: 1.02,
               onTap: () => openPlayer(context, PlayRequest(extra: x)),
               child: Container(
                 padding: const EdgeInsets.all(12),
@@ -359,7 +357,6 @@ class _DetailScreenState extends State<DetailScreen> {
       padding: const EdgeInsets.only(bottom: 8),
       child: Tappable(
         radius: 12,
-        focusScale: 1.02,
         onTap: () => _play(d, episode: e, resume: at),
         child: Container(
           padding: const EdgeInsets.all(8),

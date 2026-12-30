@@ -145,7 +145,6 @@ class _ListsScreenState extends State<ListsScreen> {
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Tappable(
                   radius: 14,
-                  focusScale: 1.02,
                   onTap: () async {
                     await Navigator.push(context, MaterialPageRoute(builder: (_) => ListScreen((l['id'] as num).toInt())));
                     _reload();

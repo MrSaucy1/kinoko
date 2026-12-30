@@ -166,7 +166,6 @@ class _LiveScreenState extends State<LiveScreen> {
                   final c = _channels[i];
                   return Tappable(
                     radius: 12,
-                    focusScale: 1.04,
                     onTap: () => openPlayer(context, PlayRequest(channel: c)),
                     onLongPress: () => _toggleFav(c),
                     child: Container(
@@ -185,7 +184,7 @@ class _LiveScreenState extends State<LiveScreen> {
                         ),
                         const SizedBox(width: 12),
                         Expanded(child: Text(c['name'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
-                        if (c['favorite'] == true) const Icon(Icons.star_rounded, color: K.gold, size: 20),
+                        if (c['favorite'] == true) const Icon(Icons.star_rounded, color: K.warn, size: 20),
                       ]),
                     ),
                   );

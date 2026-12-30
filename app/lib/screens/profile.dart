@@ -83,7 +83,6 @@ class ProfileScreen extends StatelessWidget {
           padding: const EdgeInsets.only(bottom: 10),
           child: Tappable(
             radius: 14,
-            focusScale: 1.02,
             autofocus: autofocus,
             onTap: onTap,
             child: Container(

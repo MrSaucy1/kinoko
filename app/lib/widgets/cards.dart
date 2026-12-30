@@ -21,7 +21,7 @@ class _Away extends StatelessWidget {
   @override
   Widget build(BuildContext context) => const ColoredBox(
         color: Color(0x99000000),
-        child: Align(alignment: Alignment.topLeft, child: Padding(padding: EdgeInsets.all(8), child: Badge2('Niet beschikbaar', color: K.gold))),
+        child: Align(alignment: Alignment.topLeft, child: Padding(padding: EdgeInsets.all(8), child: Badge2('Niet beschikbaar', color: K.warn))),
       );
 }
 
@@ -45,7 +45,6 @@ class PosterCard extends StatelessWidget {
         autofocus: autofocus,
         onFocus: onFocus,
         radius: 12,
-        focusScale: 1.08,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(12),
           child: AspectRatio(

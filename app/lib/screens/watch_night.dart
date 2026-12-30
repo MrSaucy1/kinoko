@@ -84,7 +84,7 @@ class _WatchNightScreenState extends State<WatchNightScreen> with TickerProvider
   Widget build(BuildContext context) {
     final theme = _data?['theme'] as Json?;
     final colors = strings(theme?['colors']);
-    final a = colors.isNotEmpty ? _hex(colors[0]) : K.orchid, b = colors.length > 1 ? _hex(colors[1]) : K.gold;
+    final a = colors.isNotEmpty ? _hex(colors[0]) : K.orchid, b = colors.length > 1 ? _hex(colors[1]) : K.warn;
     final picks = listOf(_data?['picks']);
     final reel = strings(_data?['reel']);
     return Scaffold(
