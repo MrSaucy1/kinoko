@@ -27,6 +27,14 @@ export async function api(path, { method = 'GET', body, headers = {} } = {}) {
   return data;
 }
 
+/** What this browser is called in lists of devices: "Chrome op Windows". */
+export function deviceName(ua = navigator.userAgent, touch = navigator.maxTouchPoints || 0) {
+  const pick = (list) => (list.find(([, re]) => re.test(ua)) || [''])[0];
+  const app = pick([['Edge', /Edg/], ['Opera', /OPR\//], ['Samsung Internet', /SamsungBrowser/], ['Firefox', /Firefox|FxiOS/], ['Chrome', /Chrome|CriOS/], ['Safari', /Safari/]]) || 'Browser';
+  const on = pick([['iPhone', /iPhone/], ['iPad', /iPad/], ['Android', /Android/], ['Windows', /Windows/], ['ChromeOS', /CrOS/], ['Mac', /Mac OS X/], ['Linux', /Linux/]]);
+  return on ? `${app} op ${on === 'Mac' && touch > 1 ? 'iPad' : on}` : app;
+}
+
 export function setToken(t) { state.token = t; if (t) localStorage.setItem('kinoko_token', t); else localStorage.removeItem('kinoko_token'); }
 
 // The views build DOM with nested arrays and `cond && node`. Native append /
