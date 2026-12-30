@@ -9,7 +9,7 @@ import { makeApp, mkUser, mkFile, call, tmp } from './helpers.js';
 const { db, sha256 } = await import('../src/db.js');
 const { run, ffmpegAvailable } = await import('../src/ffmpeg.js');
 const hasFfmpeg = !!(await ffmpegAvailable());
-const { createSession } = await import('../src/auth.js');
+const auth = await import('../src/auth.js'), { createSession } = auth;
 const { default: streamRoutes, transcodeSessions } = await import('../src/stream.js');
 const { default: activityRoutes } = await import('../src/activity.js');
 const { default: watchRoutes } = await import('../src/watch.js');
@@ -58,6 +58,18 @@ test('a linked server also hears that the film was closed, or stopped by the adm
   // Two viewers of the linked server keep their own film.
   await play(ann, f.fileId, '480'); await play(bob, f.fileId, '480'); assert.equal(transcodeSessions().length, 2);
   assert.equal((await play(cor, f.fileId, '480')).code, 503, 'the limit still holds');
+  await stopAll();
+});
+
+test('signing out, or losing the account, frees the conversion on the linked server at once', async () => {
+  await limit(4, 4);
+  const f = linked(), eva = mkUser('user', 'Eva'), finn = mkUser('user', 'Finn');
+  await play(eva, f.fileId, '480'); await play(finn, f.fileId, '480'); const p = await play(ann, f.fileId, '480'); assert.equal(transcodeSessions().length, 3);
+  const { deleteSession, accessChanged } = auth;
+  if (deleteSession) deleteSession(eva.token); else db.prepare('DELETE FROM sessions WHERE user_id = ?').run(eva.id);
+  accessChanged(); assert.ok(await until(() => transcodeSessions().length === 2), 'signed out');
+  db.prepare('DELETE FROM users WHERE id = ?').run(finn.id); accessChanged(); assert.ok(await until(() => transcodeSessions().length === 1), 'account gone');
+  assert.equal((await app.inject({ url: p.url })).statusCode, 200, 'the others watch on');
   await stopAll();
 });
 
