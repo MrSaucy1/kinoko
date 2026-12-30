@@ -241,7 +241,7 @@ function buildSide() {
     const x = current(); if (!x || of === x.id) return; of = x.id; lines = null; at = -1; words.replaceChildren(h('div.skel', { style: { height: '160px' } })); words.scrollTop = 0;
     let d; try { d = await api(`/api/music/tracks/${x.id}/lyrics`); } catch (e) { of = 0; words.replaceChildren(emptyState('De tekst kon niet worden geladen', e.message)); return; }
     if (of !== x.id) return;
-    if (d.synced) { lines = d.lines; rows = lines.map((l) => h('button.word', { onclick: () => { still = 0; seekTo(l.t); if (P.audio.paused) toggle(); } }, l.text || '♪')); words.replaceChildren(...rows); wordsTime(); }
+    if (d.synced) { lines = d.lines; rows = lines.map((l) => h('button.verse', { onclick: () => { still = 0; seekTo(l.t); if (P.audio.paused) toggle(); } }, l.text || '♪')); words.replaceChildren(...rows); wordsTime(); }
     else if (d.plain) words.replaceChildren(h('p.plain', d.plain)); else words.replaceChildren(emptyState('Geen songtekst', 'Zet een .lrc-bestand met dezelfde naam naast het nummer, of de tekst in het bestand zelf.'));
   }
   function wordsTime() {
