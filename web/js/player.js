@@ -587,7 +587,7 @@ export async function startPlayback(opts) {
   window.addEventListener('pagehide', onLeave);
   document.addEventListener('keydown', onKey);
   // The admin ended this stream: say so and leave the player.
-  const onServer = (e) => { if (e.detail && e.detail.t === 'stopped' && !room) { toast(e.detail.message || 'De beheerder heeft deze stream gestopt.', 'bad'); closed = true; cleanup(); } };
+  const onServer = (e) => { if (e.detail && e.detail.t === 'stopped') { toast(e.detail.message || 'De beheerder heeft deze stream gestopt.', 'bad'); closed = true; cleanup(); if (room) go('/'); } };
   window.addEventListener('kinoko:event', onServer);
   function cleanup() {
     window.removeEventListener('kinoko:event', onServer); window.removeEventListener('pagehide', onLeave); window.removeEventListener('online', tryNow);
