@@ -157,6 +157,22 @@ void main() {
     expect(socket.sent.where((m) => m['t'] == 'load'), hasLength(1));
   });
 
+  room('late for the next episode: falls in with what is already playing', (tester, server) async {
+    await join(tester, server, me: 'u2');
+    engine.at(1195);
+    engine.end();
+    await tester.pump(const Duration(seconds: 6));
+    server.on('POST /api/watch/ABC234/play', (_) => {'fileId': 102, 'mode': 'direct', 'url': '/f2', 'duration': 1200, 'state': state(true, 40)});
+    // The server answers only this member: nobody started anything (byId is empty), the room plays on.
+    socket.say({'t': 'load', 'byId': '', 'room': info(102, episode: 2), 'state': state(true, 40)});
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(c.episode!['id'], 2);
+    expect(engine.opened.last.start, 40);
+    expect(engine.isPlaying, isTrue);
+    expect(socket.sent.where((m) => m['t'] == 'play' || m['t'] == 'pause'), isEmpty); // and leaves the others alone
+  });
+
   room('changing quality keeps in step with the room', (tester, server) async {
     await join(tester, server);
     engine.at(300);
