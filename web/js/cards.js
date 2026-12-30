@@ -98,7 +98,7 @@ export function pagedGrid(first, load, { start = 0, draw = (c) => tile(c) } = {}
 // ---------------------------------------------------------------------------
 let flight = null, home = null;
 /** Remembers where the poster is that was just chosen. */
-function lift(id, img) { const r = img && img.naturalWidth ? img.getBoundingClientRect() : null; flight = r && r.width ? { id, rect: r, src: img.currentSrc || img.src, img, at: performance.now() } : null; }
+export function lift(id, img) { const r = img && img.naturalWidth ? img.getBoundingClientRect() : null; flight = r && r.width ? { id, rect: r, src: img.currentSrc || img.src, img, at: performance.now() } : null; }
 /** The poster picture of the card that was just chosen, if it was this one. */
 export const lifted = (id) => (flight && flight.id === id ? flight.img : null);
 /** A film page says goodbye: its poster may fly back to the card it came from. */
