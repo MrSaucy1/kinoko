@@ -28,6 +28,8 @@ Future<void> loadFonts() async {
     l.addFont(File('${dir.path}/Roboto-$f.ttf').readAsBytes().then((b) => ByteData.view(b.buffer)));
   }
   await l.load();
+  // The apps' own letter, by the name the theme uses.
+  await (FontLoader('packages/kinoko_core/Archivo')..addFont(File('../packages/kinoko_core/fonts/archivo.ttf').readAsBytes().then((b) => ByteData.view(b.buffer)))).load();
 }
 
 void answers() {
