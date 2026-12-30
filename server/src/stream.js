@@ -566,6 +566,8 @@ export function markersFor(fileId) {
  */
 export async function playLocal(file, body = {}, ctx) {
   if (!fs.existsSync(file.path)) throw new HttpError(404, 'Het bestand staat niet meer op schijf. Scan de bibliotheek opnieuw.');
+  // ffprobe found nothing in it: a conversion would only fail, again and again.
+  if (!file.vcodec && !file.acodec && !file.duration && file.probe_tries > 0) throw new HttpError(422, 'Dit bestand is niet te lezen. Het is beschadigd of nog niet helemaal gekopieerd.');
   const ref = { kind: 'file', id: file.id };
   const { play, streams, audioLang } = await open(file, ref, body, ctx);
   const ticket = (hours, extra) => issueTicket(ctx.owner, ref, hours, { list: ctx.tickets, ...extra });

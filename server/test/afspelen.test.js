@@ -293,3 +293,14 @@ test('subtitle looks are remembered per account', async () => {
   assert.equal((await call(app, eva, 'PUT', '/api/player/prefs', { subSize: '<b>' })).statusCode, 400);
   assert.equal((await app.inject({ url: '/api/player/prefs' })).statusCode, 401);
 });
+
+test('a file ffprobe finds nothing in: said at once, instead of a conversion that keeps failing', async () => {
+  const at = path.join(tmp('stuk-'), 'Stuk (2010).mkv'); fs.writeFileSync(at, Buffer.alloc(4096, 7));
+  const f = mkFile({ title: 'Stuk', file: at }).fid ?? db.prepare('SELECT id FROM files WHERE path = ?').get(at).id;
+  db.prepare("UPDATE files SET vcodec = '', acodec = '', duration = 0, probe_tries = 1 WHERE id = ?").run(f);
+  const r = await call(app, ann, 'POST', '/api/play', { fileId: f, caps: web });
+  assert.equal(r.statusCode, 422); assert.match(r.json().error, /niet te lezen/);
+  // Not looked at yet (no ffprobe on this server): then it is worth a try.
+  db.prepare('UPDATE files SET probe_tries = 0 WHERE id = ?').run(f);
+  assert.notEqual((await call(app, ann, 'POST', '/api/play', { fileId: f, caps: 'any' })).statusCode, 422);
+});

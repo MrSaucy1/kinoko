@@ -16,6 +16,7 @@ const seasonName = (n) => (n === 0 ? 'Specials' : `Seizoen ${n}`);
 
 /** What playing this version comes down to, as far as it is certain beforehand; the server has the last word. */
 function describeVersion(v, quality) {
+  if (!v.vcodec && !v.duration) return ['Dit bestand is niet te lezen', 'Het is beschadigd of nog niet helemaal gekopieerd.'];
   if (quality !== 'original') return [`Speelt in ${Q_LABEL[quality]} vanaf ${v.server.name}`, 'De server zet de film om naar deze kwaliteit.'];
   const c = browserCaps(), plain = c.containers.includes(v.container) && c.vcodecs.includes(v.vcodec) && c.acodecs.includes(v.acodec) && !v.hdr, known = c.vcodecs.includes(v.vcodec) || (c.remux && c.remux.vcodecs.includes(v.vcodec));
   const line = [plain ? `Zonder omzetten, ${fmtBitrate(v.bitrate)}.` : known ? `${fmtBitrate(v.bitrate)}.` : `${fmtBitrate(v.bitrate)}. De server zet het beeld om, want deze browser kent geen ${CODEC[v.vcodec] || v.vcodec.toUpperCase()}.`,
