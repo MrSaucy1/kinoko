@@ -196,9 +196,15 @@ export async function act(btn, fn) {
   finally { if (btn) { btn.disabled = false; if (focused && btn.isConnected && document.activeElement === document.body) btn.focus({ preventScroll: true }); } }
 }
 export async function copyText(text, label = 'Gekopieerd') {
+  let done = true;
   try { await navigator.clipboard.writeText(text); }
-  catch { const t = h('textarea', { value: text }); document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
-  toast(label);
+  catch {
+    // Without https there is no clipboard, only this old way. An open dialog makes the rest of the page unreachable, so it goes in there.
+    const back = document.activeElement, t = h('textarea', { value: text, style: { position: 'fixed', opacity: 0 } });
+    ([...document.querySelectorAll('dialog[open]')].pop() || document.body).append(t); t.select(); done = document.execCommand('copy'); t.remove();
+    if (back && back.focus) back.focus({ preventScroll: true });
+  }
+  if (done) toast(label); else toast('Kopiëren lukt niet in deze browser. Selecteer de tekst en kopieer hem zelf.', 'bad');
 }
 
 export const fmtTime = (s) => {
