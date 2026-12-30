@@ -11,6 +11,7 @@ import { audit } from './audit.js';
 import { searchOnline, downloadOnline, setRemoteSubs, toVtt } from './subtitles.js';
 import { imgUrl, setPeerPicture, sniff } from './metadata.js';
 import { issueTicket, useTicket, hold, peerOwner } from './tickets.js';
+import { plainPlay } from './plain.js';
 import { trackPlay } from './activity.js';
 import { httpUrl, isLoopbackUrl } from './outbound.js';
 import { LIMITS, text, cleanTitle, cleanPlay, cleanSubtitle, cleanSubSearch, cleanPlaylist, mediaKind, mediaQuery, streamType, parsePeerImage, readJson, readBytes } from './peerdata.js';
@@ -338,9 +339,9 @@ export default async function routes(app) {
     return f;
   };
   app.post('/api/federation/play', { preHandler: requirePeer }, async (req) => {
-    const file = sharedFile(Number(req.body?.fileId));
+    const body = plainPlay(req.body), file = sharedFile(Number(body.fileId));
     const ctx = { owner: peerOwner(req.peer), name: `${req.peer.name} (gekoppelde server)`, tickets: [] };
-    const { quality, audio, caps, avoid, burnSub, position, relay: version, share } = req.body || {};
+    const { quality, audio, caps, avoid, burnSub, position, relay: version, share } = body;
     // People who watch together over there may share one conversion here.
     if (typeof share === 'string' && /^[\w-]{12,64}$/.test(share)) ctx.share = `p${req.peer.id}:${share}`;
     // An older server cannot pass a remux on, so its viewers get what that version knows: the file itself or a conversion.
@@ -368,7 +369,7 @@ export default async function routes(app) {
     if (!peer) throw new HttpError(403, 'Deze link is verlopen.');
     if (!kind) throw new HttpError(404, 'Niet gevonden.');
     if (!inScope(use.entry.scope, rest)) throw new HttpError(403, 'Deze link is niet voor dit bestand.');
-    const download = kind === 'stream' && req.query.download === '1';
+    const query = mediaQuery(req.raw.url.split('?').slice(1).join('?')), download = kind === 'stream' && /[?&]download=1/.test(query);
     // A stream is the original by definition, whatever the link was handed out as.
     if (use.entry.original || kind === 'stream') {
       const file = db.prepare('SELECT * FROM files WHERE id = ?').get(use.id);
@@ -377,10 +378,9 @@ export default async function routes(app) {
     const ctl = new AbortController();
     reply.raw.once('close', () => ctl.abort());
     hold(use, reply);
-    const search = req.raw.url.includes('?') ? req.raw.url.slice(req.raw.url.indexOf('?') + 1) : '';
     const range = /^bytes=\d*-\d*$/.test(req.headers.range || '') ? { Range: req.headers.range } : {};
     let r;
-    try { r = await peerRequest(peer, `/api/${rest}${mediaQuery(search)}`, { headers: { 'Accept-Encoding': 'identity', ...range }, signal: ctl.signal }); }
+    try { r = await peerRequest(peer, `/api/${rest}${query}`, { headers: { 'Accept-Encoding': 'identity', ...range }, signal: ctl.signal }); }
     catch { throw new HttpError(502, `Server "${peer.name}" is niet bereikbaar.`); }
     reply.header('Content-Security-Policy', "sandbox; default-src 'none'; frame-ancestors 'none'").header('X-Content-Type-Options', 'nosniff');
     if (r.status !== 200 && r.status !== 206) {

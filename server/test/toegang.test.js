@@ -515,5 +515,5 @@ test('a relayed link opens the one thing it was made for, and the original stays
   peerSays.play = direct;
   const room = (await call(app, admin, 'POST', '/api/watch', { fileId: file, guests: true })).json().code, guest = (await call(app, null, 'POST', `/api/watch/${room}/guest`, { name: 'Gast' })).json().guest;
   const g = (await app.inject({ method: 'POST', url: `/api/watch/${room}/play`, headers: { 'x-guest': guest }, payload: {} })).json();
-  assert.equal(g.download, undefined); assert.equal(await code(g.url), 200); assert.equal(await code(`${g.url}?download=1`), 403); assert.equal(await code(swap(g.subtitles[0].url, `stream/${T}?download=1`)), 403);
+  assert.equal(g.download, undefined); assert.equal(await code(g.url), 200); assert.equal(await code(`${g.url}?download=1`), 403); for (const q of ['download=1&download=0', 'download=0&download=1', 'q=1&download=1&download=1']) assert.equal(await code(`${g.url}?${q}`), 403, q); assert.equal(await code(swap(g.subtitles[0].url, `stream/${T}?download=1`)), 403);
 });

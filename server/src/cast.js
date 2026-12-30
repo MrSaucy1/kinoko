@@ -11,6 +11,7 @@ import { requireUser } from './auth.js';
 import { requireFile } from './access.js';
 import { playLocal, applyLimit, limitFor, stripOriginal } from './stream.js';
 import { issueTicket, revokeTicket, sessionOwner } from './tickets.js';
+import { plain, plainPlay } from './plain.js';
 import { trackPlay, stopStream } from './activity.js';
 
 // ---------------------------------------------------------------------------
@@ -225,7 +226,7 @@ export default async function routes(app) {
   app.post('/api/cast/:id/play', { preHandler: requireUser }, async (req) => {
     const device = devices.get(String(req.params.id));
     if (!device) throw new HttpError(404, 'Dit apparaat is niet (meer) gevonden. Zoek opnieuw.');
-    const b = req.body || {}, base = baseFor(device.host), position = Math.max(0, Number(b.position) || 0);
+    const b = plainPlay(req.body), base = baseFor(device.host), position = Math.max(0, Number(b.position) || 0);
     const cast = { userId: req.user.id, title: '', playId: null, tickets: [] };
     let url, type, meta;
     // Somebody's own previous cast makes room before the next one asks for a place. What another viewer has on this
@@ -256,8 +257,7 @@ export default async function routes(app) {
     }
     cast.title = meta.title;
     if (device.kind === 'chromecast') {
-      const link = new CastLink(device.host, device.port), before = sessions.get(device.id);
-      if (before?.link) before.link.close();
+      const link = new CastLink(device.host, device.port);   // the previous one stays open until this film is accepted (nowPlays)
       try { await link.connect(); await link.load(url, type, meta, position); }
       catch { link.close(); endCast(cast); throw new HttpError(502, `${device.name} kon dit niet afspelen of reageert niet.`); }
       nowPlays(device.id, { ...cast, link });
@@ -275,7 +275,7 @@ export default async function routes(app) {
     const device = devices.get(String(req.params.id)), s = sessions.get(String(req.params.id));
     // Only whoever started it (or an admin) holds the remote.
     if (!device || !s || (s.userId !== req.user.id && req.user.role !== 'admin')) throw new HttpError(404, 'Hier speelt niets van jou.');
-    const cmd = String(req.body?.cmd || ''), position = Math.max(0, Number(req.body?.position) || 0);
+    const { cmd: asked } = plain(req.body, ['cmd']), cmd = String(asked || ''), position = Math.max(0, Number(plain(req.body, ['position']).position) || 0);
     if (!['play', 'pause', 'stop', 'seek'].includes(cmd)) throw new HttpError(400, 'Onbekende opdracht.');
     if (cmd === 'stop') {
       // The place is free again whatever the device answers.

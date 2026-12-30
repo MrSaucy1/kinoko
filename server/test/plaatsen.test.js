@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
 import http from 'node:http';
+import tls from 'node:tls';
+import { spawnSync } from 'node:child_process';
 import { makeApp, mkUser, mkFile, call, tmp } from './helpers.js';
 const { db, sha256 } = await import('../src/db.js');
 const { run, ffmpegAvailable } = await import('../src/ffmpeg.js');
@@ -14,7 +16,7 @@ const { default: streamRoutes, transcodeSessions } = await import('../src/stream
 const { default: activityRoutes } = await import('../src/activity.js');
 const { default: watchRoutes } = await import('../src/watch.js');
 const { default: federationRoutes } = await import('../src/federation.js');
-const { default: castRoutes, addDevice } = await import('../src/cast.js');
+const { default: castRoutes, addDevice, encodeCast, decodeCast } = await import('../src/cast.js');
 
 const app = await makeApp(streamRoutes, activityRoutes, watchRoutes, federationRoutes, castRoutes);
 const base = await app.listen({ port: 0, host: '127.0.0.1' });
@@ -187,4 +189,45 @@ test('one account cannot take every place with remuxes: somebody else can still 
   await stopAll(); await limit(2, 1); assert.equal((await play(ann, films[0], '360')).code, 200); assert.equal((await play({ token: createSession(ann.id, 'x') }, films[1], '360')).code, 503);
   assert.equal((await play(bob, films[0], '360')).code, 200); assert.equal((await play(cor, films[0], '360')).code, 503);
   await stopAll(); await limit(0, 0);
+});
+
+test('a Chromecast that refuses somebody else\'s film still listens to whoever was watching', { skip: spawnSync('openssl', ['version']).status !== 0 && 'openssl is niet geïnstalleerd' }, async () => {
+  const d = tmp('tls-'), kf = path.join(d, 'k.pem'), cf = path.join(d, 'c.pem');
+  assert.equal(spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', kf, '-out', cf, '-days', '2', '-subj', '/CN=proef']).status, 0);
+  const heard = []; let refuse = false; const sockets = new Set();
+  const tv = tls.createServer({ key: fs.readFileSync(kf), cert: fs.readFileSync(cf) }, (sock) => {
+    sockets.add(sock); sock.on('error', () => {}); let buf = Buffer.alloc(0);
+    const say = (namespace, payload) => sock.write(encodeCast({ source: 'receiver-0', destination: 'sender-0', namespace, payload }));
+    sock.on('data', (x) => { buf = Buffer.concat([buf, x]); while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+      const n = buf.readUInt32BE(0), m = decodeCast(buf.subarray(4, 4 + n)), p = m.payload || {}; buf = buf.subarray(4 + n);
+      if (p.type === 'LAUNCH') say(m.namespace, { type: 'RECEIVER_STATUS', requestId: p.requestId, status: { applications: [{ appId: p.appId, transportId: 't1' }] } });
+      else if (p.type === 'LOAD') say(m.namespace, refuse ? { type: 'LOAD_FAILED', requestId: p.requestId } : { type: 'MEDIA_STATUS', requestId: p.requestId, status: [{ mediaSessionId: 7 }] });
+      else if (!['CONNECT', 'PING'].includes(p.type)) heard.push(p.type);
+    } });
+  });
+  await new Promise((r) => tv.listen(0, '127.0.0.1', r)); addDevice({ id: 'cc', kind: 'chromecast', name: 'Woonkamer', host: '127.0.0.1', port: tv.address().port });
+  const cast = async (who) => (await call(app, who, 'POST', '/api/cast/cc/play', { fileId: mkFile({ libraryId: lib }).fileId, quality: '360' })).statusCode, control = (who, cmd) => call(app, who, 'POST', '/api/cast/cc/control', { cmd });
+  try {
+    assert.equal(await cast(ann), 200); refuse = true; assert.equal(await cast(bob), 502); refuse = false;
+    assert.equal((await control(ann, 'pause')).statusCode, 200); assert.ok(await until(() => heard.includes('PAUSE')), 'the pause arrives');
+    assert.equal(transcodeSessions().length, 1);
+    // Once it is really taken over, the first link closes.
+    assert.equal(await cast(bob), 200); assert.equal((await control(ann, 'pause')).statusCode, 404); assert.ok(await until(() => [...sockets].filter((s) => !s.destroyed).length === 1));
+    await control(bob, 'stop');
+  } finally { for (const s of sockets) s.destroy(); tv.close(); }
+});
+
+test('an object where a number or a name belongs is a 400, not a fault of the server', async () => {
+  const bad = { toString: 1, valueOf: 1 }, f = mkFile({ libraryId: lib }), { code } = (await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId })).json();
+  addDevice({ id: 'tv9', kind: 'dlna', name: 'x', host: '127.0.0.1', control: 'http://127.0.0.1:1/' });
+  const v2 = { v: 2, containers: ['mp4'] };
+  const odd = [{ quality: bad }, { audio: bad }, { position: bad }, { fileId: bad }, { quality: '360', caps: { ...v2, audioChannels: bad } }, { caps: { ...v2, vcodecs: ['h264'], video: { h264: { bits: bad } } } }];
+  for (const url of ['/api/play', `/api/watch/${code}/play`, '/api/cast/tv9/play']) for (const x of odd) {
+    if ((/watch/.test(url) && x.fileId) || (/cast/.test(url) && (x.caps || x.audio))) continue;
+    assert.equal((await call(app, ann, 'POST', url, { fileId: f.fileId, ...x })).statusCode, 400, `${url} ${Object.keys(x)}`);
+  }
+  assert.equal((await app.inject({ method: 'POST', url: '/api/federation/play', headers: { authorization: `Peer ${key}` }, payload: { fileId: f.fileId, audio: bad, quality: '360' } })).statusCode, 400);
+  for (const x of [{ titleId: bad }, { position: bad }, { duration: bad }, { episodeId: bad }]) assert.equal((await call(app, ann, 'POST', '/api/progress', { titleId: f.titleId, position: 1, duration: 2, ...x })).statusCode, 400);
+  assert.equal((await call(app, ann, 'POST', '/api/watch', { fileId: f.fileId, position: bad })).statusCode, 400);
+  assert.equal((await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, quality: 'original', audio: null, position: null, caps: null })).statusCode, 200, 'empty is not wrong');
 });

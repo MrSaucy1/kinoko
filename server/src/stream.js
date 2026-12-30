@@ -16,6 +16,7 @@ import { decide, isV2, rangeOf } from './decide.js';
 import { keyframes, pieces } from './keyframes.js';
 import { splitFragments, TIME_OFFSET } from './fragments.js';
 import playerPrefs from './playerprefs.js';
+import { plain, plainPlay } from './plain.js';
 import { requireFile, requireTitle, scopeFor, canSeeExtra, canSeeFile } from './access.js';
 import { alsoInFile } from './titles.js';
 import { logWatch } from './watchlog.js';
@@ -682,7 +683,7 @@ export default async function routes(app) {
   });
 
   app.post('/api/play', { preHandler: requireUser }, async (req) => {
-    const body = req.body || {};
+    const body = plainPlay(req.body);
     const file = requireFile(req.user, body.fileId);
     const lim = applyLimit(file, body, limitFor(req.user));
     const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, tickets: [] };
@@ -707,14 +708,14 @@ export default async function routes(app) {
     if (!x || !canSeeExtra(scopeFor(req.user), x)) throw new HttpError(404, 'Dit extra bestaat niet meer.');
     const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, tickets: [] };
     endPlays(ctx.owner);
-    const play = await playExtra(x, req.body || {}, limitFor(req.user), ctx);
+    const play = await playExtra(x, plainPlay(req.body), limitFor(req.user), ctx);
     trackPlay(ctx, { ...x, extraName: x.name }, play, ctx.tickets);
     return play;
   });
 
   // Subtitle timing correction, remembered per user and file.
   app.put('/api/files/:id/sub-offset', { preHandler: requireUser }, async (req) => {
-    const fileId = Number(req.params.id), ms = Math.round(Number(req.body?.offsetMs));
+    const fileId = Number(req.params.id), ms = Math.round(Number(plain(req.body, ['offsetMs']).offsetMs));
     requireFile(req.user, fileId);
     if (!Number.isFinite(ms) || Math.abs(ms) > 600_000) throw new HttpError(400, 'Ongeldige verschuiving.');
     if (ms === 0) db.prepare('DELETE FROM sub_offsets WHERE user_id = ? AND file_id = ?').run(req.user.id, fileId);
@@ -725,7 +726,7 @@ export default async function routes(app) {
   // `at`: when this was so, in seconds, for a client that could not report it at the time. What the server
   // heard about a later moment stays. A clock that runs ahead counts as now.
   app.post('/api/progress', { preHandler: requireUser }, async (req) => {
-    const { titleId, episodeId = 0, position = 0, duration = 0, watched, paused, at, fileId } = req.body || {};
+    const { titleId, episodeId = 0, position = 0, duration = 0, watched, paused, at, fileId } = plain(req.body, ['titleId', 'episodeId', 'position', 'duration', 'at', 'fileId']);
     if (at !== undefined && !(Number.isFinite(at) && at > 0 && at < 1e11)) throw new HttpError(400, 'Ongeldig tijdstip: geef seconden sinds 1970.');
     requireTitle(req.user, titleId);
     const key = [req.user.id, Number(titleId), Number(episodeId) || 0];
