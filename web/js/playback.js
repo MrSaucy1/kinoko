@@ -40,6 +40,14 @@ export function afterFailure(play, kind, tries, avoid = []) {
   if (tries < 4) return { action: 'again', wait: tries ? Math.min(8000, 1000 * 2 ** (tries - 1)) : 0 };
   return { action: 'stop' };
 }
+/**
+ * The server does not answer at all (a restart, an update, the network): ask again, less and less often, for five
+ * minutes. Returns how long to wait, or null when it has been long enough.
+ */
+export const untilBack = (tries) => (tries < 33 ? Math.min(10_000, 1000 * 2 ** tries) : null);
+/** No answer, or only one from the proxy in front of the server. An answer of Kinoko's own is about the film. */
+export const isAway = (e) => !(e && e.status) || e.status === 502 || e.status === 504;
+
 /** A stream that breaks off also "ends"; the film is over only near its end. */
 export const reallyEnded = (time, duration) => !(duration > 0) || time >= duration - Math.max(5, Math.min(30, duration * 0.02));
 

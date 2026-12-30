@@ -16,6 +16,7 @@ import { decide, isV2, rangeOf } from './decide.js';
 import { keyframes, pieces } from './keyframes.js';
 import { splitFragments, TIME_OFFSET } from './fragments.js';
 import playerPrefs from './playerprefs.js';
+import { plain, plainPlay } from './plain.js';
 import { requireFile, requireTitle, scopeFor, canSeeExtra, canSeeFile } from './access.js';
 import { alsoInFile } from './titles.js';
 import { logWatch } from './watchlog.js';
@@ -77,17 +78,17 @@ export function transcodeLimits() {
 /** Takes up a place: an encoder that runs, or one that is about to (a player asks for its first segment within seconds). */
 const occupies = (s) => !!s.proc || s.starting || (!s.procSeen && Date.now() - s.createdAt < 30_000);
 /**
- * A remux copies the picture and at most converts sound, so four of them count as one conversion, and there is
- * always room for four next to a full house. Returns whether one more (light or not) fits within `max`.
+ * A remux copies the picture and at most converts sound, so four of them count as one conversion. The house has one
+ * conversion's worth of room more than its limit, for remuxes; as an account never gets that extra, however many
+ * remuxes it starts there is still room for somebody else. Does one more (light or not) fit?
  */
 const LIGHT = 4;
-function roomFor(light, max, list) {
-  const lights = list.filter((s) => s.remux).length, full = list.length - lights;
-  return light ? full + (lights + 1) / LIGHT <= max + 1 : full + Math.floor(lights / LIGHT) < max;
-}
+const load = (list) => { const lights = list.filter((s) => s.remux).length; return { full: list.length - lights, all: list.length - lights + lights / LIGHT }; };
+function fitsHouse(light, max, list) { const now = load(list); return light ? now.all + 1 / LIGHT <= max + 1 : now.full < max && now.all <= max; }
+function fitsAccount(light, max, list) { return load(list).all + (light ? 1 / LIGHT : 1) <= max; }
 function hasPlace(light, except = null) {
   const { total } = transcodeLimits();
-  const fits = () => roomFor(light, total, [...sessions.values()].filter((s) => s !== except && occupies(s)));
+  const fits = () => fitsHouse(light, total, [...sessions.values()].filter((s) => s !== except && occupies(s)));
   if (fits()) return true;
   // Full: encoders nobody has asked anything of for a while make room first. They start again when needed.
   for (const s of sessions.values()) if (s !== except && s.proc && Date.now() - s.lastAccess > 45_000) stopProc(s);
@@ -99,7 +100,7 @@ function requirePlace(owner, light) {
   requireShare(owner, light, lim);
 }
 function hasShare(key, light, lim = transcodeLimits(), except = null) {
-  const theirs = () => [...sessions.values()].filter((s) => s !== except && occupies(s) && uses(s, key)), fits = () => roomFor(light, lim.perUser, theirs());
+  const theirs = () => [...sessions.values()].filter((s) => s !== except && occupies(s) && uses(s, key)), fits = () => fitsAccount(light, lim.perUser, theirs());
   if (fits()) return true;
   for (const s of theirs()) if (s.proc && Date.now() - s.lastAccess > 45_000) stopProc(s);
   return fits();
@@ -238,10 +239,34 @@ async function startProc(s, startSeg, back) {
 
 /** Holds a remux up while it is far ahead of the viewer; ffmpeg waits for us to read on. */
 async function waitTurn(s, proc, n) {
-  while (s.proc === proc && segStart(s, n) - segStart(s, Math.max(s.lastRequested, s.procStart)) > AHEAD) { s.paused = true; await new Promise((r) => setTimeout(r, 250)); }
+  while (s.proc === proc && farAhead(s, n)) { s.paused = true; await new Promise((r) => setTimeout(r, 250)); }
   if (s.proc === proc) s.paused = false;
 }
 const AHEAD = 180, BEHIND = 300;   // seconds of film kept ready after and before the place the viewer is at
+const NEAR = 2;                    // pieces around a viewer that always stay
+const MB = 1024 * 1024;
+/** The same, in bytes per session: a 4K film fills a small disk long before three minutes are ready. */
+export const SPACE = {
+  ahead: 400 * MB, behind: 200 * MB,
+  /** Fewer bytes left than there should be? Then only what is needed right now is made and kept. */
+  low() {
+    if (Date.now() - measured.at > 2000) {
+      measured.at = Date.now();
+      try { const d = fs.statfsSync(dataPath('transcode')); measured.low = d.bavail * d.bsize < Math.min(1024 * MB, d.blocks * d.bsize / 10); } catch { measured.low = false; }
+    }
+    return measured.low;
+  },
+};
+const measured = { at: 0, low: false };
+const sizeOf = (s, n) => { try { return fs.statSync(segPath(s, n)).size; } catch { return 0; } };
+/** Is piece n further than needed from the viewers? What somebody waits for, and one more, is always made. */
+function farAhead(s, n) {
+  const at = Math.max(s.lastRequested, s.procStart, ...[...s.views].filter((v) => v.waiting).map((v) => v.lastRequested));
+  if (n <= at + 1) return false;
+  if (segStart(s, n) - segStart(s, at) > AHEAD || SPACE.low()) return true;
+  let bytes = 0; for (let k = at + 1; k < n; k++) if ((bytes += sizeOf(s, k)) > SPACE.ahead) return true;
+  return false;
+}
 
 function advanceHead(s) { while (fs.existsSync(segPath(s, s.head + 1))) s.head++; }
 
@@ -323,6 +348,8 @@ async function ensureInit(v, init) {
  * Returns the view.
  * `remux` = { starts, copyAudio } copies the picture; without it the film is converted to `quality`.
  */
+/** No film lasts longer than this, whatever its header says; the length decides how long the playlist gets. */
+const MAX_LENGTH = 100 * 3600;
 export function createHlsSession(file, { quality = 720, audio = 0, remux = null, details = {}, burn = null, channels = 2, reason = '', position = 0 } = {}, access) {
   const alike = access.share ? JSON.stringify([access.share, access.ref.kind, access.ref.id, remux ? 'remux' : Number(quality), Number(audio) || 0, burn, channels, !!remux?.copyAudio]) : null;
   const twin = alike && [...sessions.values()].find((s) => s.alike === alike);
@@ -334,15 +361,15 @@ export function createHlsSession(file, { quality = 720, audio = 0, remux = null,
   const q = QUALITIES[quality] || QUALITIES[720];
   const srcH = file.height || q.height;
   const height = Math.max(144, Math.min(q.height, srcH) & ~1);
-  const id = randomToken(18);
+  const id = randomToken(18), duration = Math.max(0, Math.min(Number(file.duration) || 0, MAX_LENGTH));
   const s = {
     id, views: new Set(), alike, quality: remux ? 'original' : QUALITIES[quality] ? Number(quality) : 720, createdAt: Date.now(), turn: 0, starting: false, procSeen: false,
     source: { height: file.height, bitrate: file.bitrate }, reason,
-    file: file.path, dir: dataPath('transcode', id), duration: file.duration, height, width: file.width > 0 && srcH ? Math.round(file.width * height / srcH / 2) * 2 : Math.round(height * 16 / 18) * 2,
+    file: file.path, dir: dataPath('transcode', id), duration, height, width: file.width > 0 && srcH ? Math.round(file.width * height / srcH / 2) * 2 : Math.round(height * 16 / 18) * 2,
     hdr: rangeOf(file, details) !== 'sdr', interlaced: !!details.interlaced, burn, channels,
     video: Math.round(q.video * Math.min(1, (height / q.height) ** 1.5)), audio: Number(audio) || 0,
     remux: !!remux, starts: remux?.starts || null, copyAudio: !!remux?.copyAudio, acodec: remux?.acodec, vcodec: file.vcodec, container: file.container,
-    segCount: remux ? remux.starts.length : Math.max(1, Math.ceil(file.duration / SEG)), proc: null, procStart: 0, head: -1, pipeIndex: 0,
+    segCount: remux ? remux.starts.length : Math.max(1, Math.ceil(duration / SEG)), proc: null, procStart: 0, head: -1, pipeIndex: 0,
     lastAccess: Date.now(), lastRequested: 0, paused: false, exited: false, stderr: '', pipeline: '',
   };
   // Where the viewer is going to begin, so the first run starts there and not at the front of the film.
@@ -370,7 +397,7 @@ function closeView(v) {
 function playlist(s) {
   const from = (i) => (i < s.segCount ? segStart(s, i) : Math.max(s.duration, segStart(s, s.segCount - 1) + 0.1));
   const lengths = Array.from({ length: s.segCount }, (_, i) => from(i + 1) - from(i));
-  const lines = ['#EXTM3U', `#EXT-X-VERSION:${s.remux ? 7 : 3}`, `#EXT-X-TARGETDURATION:${s.remux ? Math.ceil(Math.max(...lengths)) : SEG}`, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD', '#EXT-X-INDEPENDENT-SEGMENTS', ...(s.remux ? ['#EXT-X-MAP:URI="init.mp4"'] : [])];
+  const lines = ['#EXTM3U', `#EXT-X-VERSION:${s.remux ? 7 : 3}`, `#EXT-X-TARGETDURATION:${s.remux ? Math.ceil(lengths.reduce((x, y) => Math.max(x, y), 0)) : SEG}`, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD', '#EXT-X-INDEPENDENT-SEGMENTS', ...(s.remux ? ['#EXT-X-MAP:URI="init.mp4"'] : [])];
   lengths.forEach((d, i) => lines.push(`#EXTINF:${d.toFixed(3)},`, path.basename(segPath(s, i))));
   lines.push('#EXT-X-ENDLIST');
   return lines.join('\n') + '\n';
@@ -384,15 +411,27 @@ function closeSession(s) {
   fs.rm(s.dir, { recursive: true, force: true }, () => {});
 }
 
-/** Throws finished pieces away: all of them, or those the viewer has long passed. They are made again when needed. */
+/**
+ * Throws finished pieces away: all of them, or those out of reach of the viewers, in seconds or in bytes. They are
+ * made again when needed, so going back further than what is kept only takes a moment longer.
+ */
 function sweepPieces(s, all) {
   let names; try { names = fs.readdirSync(s.dir); } catch { return; }
-  const here = segStart(s, s.lastRequested);
-  for (const name of names) {
-    const m = /^(\d{5})\.(?:ts|m4s)$/.exec(name); if (!m) continue;
-    const n = Number(m[1]);
-    // Left behind by an earlier run and out of reach of this one, or well before the viewer.
-    if (all || segStart(s, n) < here - BEHIND || segStart(s, n) > here + AHEAD * 3) fs.rm(path.join(s.dir, name), { force: true }, () => {});
+  const here = [...s.views].filter((v) => Date.now() - v.lastAccess < 60_000).map((v) => v.lastRequested); if (!here.length) here.push(s.lastRequested);
+  const from = Math.min(...here), to = Math.max(...here), low = SPACE.low();
+  const have = names.map((name) => /^(\d{5})\.(?:ts|m4s)$/.exec(name)).filter(Boolean).map((m) => Number(m[1])).sort((x, y) => x - y);
+  const drop = (n) => fs.rm(segPath(s, n), { force: true }, () => {});
+  if (all) { have.forEach(drop); return; }
+  let behind = 0, ahead = 0;
+  for (const n of have.filter((x) => x < from).reverse()) {
+    behind += sizeOf(s, n);
+    if (n < from - NEAR && (low || behind > SPACE.behind || segStart(s, n) < segStart(s, from) - BEHIND)) drop(n);
+  }
+  // Ahead of the viewer the encoder holds itself back; what an earlier run left there is counted here.
+  for (const n of have.filter((x) => x > from + NEAR)) {
+    if (here.some((x) => Math.abs(n - x) <= NEAR)) continue;
+    ahead += sizeOf(s, n);
+    if (segStart(s, n) > segStart(s, to) + AHEAD * 3 || ((low || ahead > SPACE.ahead) && !(s.proc && n >= s.procStart && n <= s.head))) drop(n);
   }
 }
 
@@ -405,14 +444,14 @@ export function tidySessions(t = Date.now()) {
     if (idle > IDLE.forget) { closeSession(s); continue; }
     if (idle > IDLE.clear) { if (s.proc) stopProc(s); if (!s.cleared) { s.cleared = true; sweepPieces(s, true); } continue; }
     s.cleared = false;
-    if (idle > IDLE.stop) { if (s.proc) stopProc(s); continue; }
+    if (idle > IDLE.stop) { if (s.proc) stopProc(s); if (SPACE.low()) sweepPieces(s, true); continue; }
     advanceHead(s);
     sweepPieces(s, false);
     if (!s.proc || s.remux) continue;
-    const ahead = s.head - s.lastRequested;
+    const ahead = s.head - s.lastRequested, low = SPACE.low();
     try {
-      if (!s.paused && ahead > AHEAD / SEG) { s.proc.kill('SIGSTOP'); s.paused = true; }
-      else if (s.paused && ahead < 20) { s.proc.kill('SIGCONT'); s.paused = false; }
+      if (!s.paused && ahead > (low ? NEAR : AHEAD / SEG)) { s.proc.kill('SIGSTOP'); s.paused = true; }
+      else if (s.paused && ahead < (low ? NEAR : 20)) { s.proc.kill('SIGCONT'); s.paused = false; }
     } catch { /* process gone */ }
   }
 }
@@ -491,7 +530,7 @@ async function open(file, ref, { quality = 'original', audio = 0, caps = 'any', 
   let d = decide(file, streams, caps, want), starts = null;
   if (d.method === 'remux') {
     const times = await keyframes(ref.kind === 'extra' ? `x${file.id}` : String(file.id), file.path, { size: file.size, mtime: file.mtime, start: streams.video?.start || 0, duration: file.duration });
-    if (times) starts = pieces(times, file.duration);
+    if (times) starts = pieces(times, Math.min(file.duration, MAX_LENGTH));
     else { d = decide(file, streams, caps, { ...want, avoid: [...want.avoid, 'remux'] }); d.codes.push('noindex'); d.reason += ' De verpakking aanpassen kan bij dit bestand (nog) niet.'; }
   }
   const audioLang = streams.audio?.[d.audio]?.lang || 'und';
@@ -644,7 +683,7 @@ export default async function routes(app) {
   });
 
   app.post('/api/play', { preHandler: requireUser }, async (req) => {
-    const body = req.body || {};
+    const body = plainPlay(req.body);
     const file = requireFile(req.user, body.fileId);
     const lim = applyLimit(file, body, limitFor(req.user));
     const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, tickets: [] };
@@ -669,14 +708,14 @@ export default async function routes(app) {
     if (!x || !canSeeExtra(scopeFor(req.user), x)) throw new HttpError(404, 'Dit extra bestaat niet meer.');
     const ctx = { owner: sessionOwner(req.user), name: req.user.name, user: req.user, tickets: [] };
     endPlays(ctx.owner);
-    const play = await playExtra(x, req.body || {}, limitFor(req.user), ctx);
+    const play = await playExtra(x, plainPlay(req.body), limitFor(req.user), ctx);
     trackPlay(ctx, { ...x, extraName: x.name }, play, ctx.tickets);
     return play;
   });
 
   // Subtitle timing correction, remembered per user and file.
   app.put('/api/files/:id/sub-offset', { preHandler: requireUser }, async (req) => {
-    const fileId = Number(req.params.id), ms = Math.round(Number(req.body?.offsetMs));
+    const fileId = Number(req.params.id), ms = Math.round(Number(plain(req.body, ['offsetMs']).offsetMs));
     requireFile(req.user, fileId);
     if (!Number.isFinite(ms) || Math.abs(ms) > 600_000) throw new HttpError(400, 'Ongeldige verschuiving.');
     if (ms === 0) db.prepare('DELETE FROM sub_offsets WHERE user_id = ? AND file_id = ?').run(req.user.id, fileId);
@@ -687,7 +726,7 @@ export default async function routes(app) {
   // `at`: when this was so, in seconds, for a client that could not report it at the time. What the server
   // heard about a later moment stays. A clock that runs ahead counts as now.
   app.post('/api/progress', { preHandler: requireUser }, async (req) => {
-    const { titleId, episodeId = 0, position = 0, duration = 0, watched, paused, at, fileId } = req.body || {};
+    const { titleId, episodeId = 0, position = 0, duration = 0, watched, paused, at, fileId } = plain(req.body, ['titleId', 'episodeId', 'position', 'duration', 'at', 'fileId']);
     if (at !== undefined && !(Number.isFinite(at) && at > 0 && at < 1e11)) throw new HttpError(400, 'Ongeldig tijdstip: geef seconden sinds 1970.');
     requireTitle(req.user, titleId);
     const key = [req.user.id, Number(titleId), Number(episodeId) || 0];

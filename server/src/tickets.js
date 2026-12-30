@@ -94,8 +94,8 @@ export const openTransfers = (list) => list.reduce((n, t) => n + (tickets.get(t)
 
 function sweep() {
   const t = Date.now();
-  // Unused tickets are checked when they are used; only running transfers need cutting here.
-  for (const [id, e] of tickets) if (e.expires < t || (e.open.size && !allowed(e.owner, e.ref))) revokeTicket(id);
+  // Unused tickets are checked when they are used; what runs now, here or on their behalf on a linked server, ends here.
+  for (const [id, e] of tickets) if (e.expires < t || ((e.open.size || e.onEnd) && !allowed(e.owner, e.ref))) revokeTicket(id);
 }
 onAccessChange(sweep);
 // Catches what has no event of its own: an idle session that ran out, a library no longer shared.

@@ -9,8 +9,15 @@ import { run } from './ffmpeg.js';
 import { onScanFinished } from './library.js';
 
 const VERSION = 1, MAX_INDEX = 64 * 1024 * 1024;
+// A file says itself how large its tables are, and a damaged or hostile one may say anything. Everything below is
+// held against the real size and these limits, which are well above what a film of a whole day needs. Past them the
+// index counts as unreadable.
+const MAX_PARTS = 1_000_000, MAX_PICTURES = 6_000_000, MAX_KEYS = 200_000, MAX_SEEKS = 32;
+/** Counts work done on one file; past the limit reading stops. */
+const budget = (left) => (n = 1) => { left -= n; if (left < 0) throw new Error('index onredelijk groot'); };
 
-const reader = (fh) => async (pos, len) => {
+const reader = (fh, size) => async (pos, len) => {
+  len = Math.max(0, Math.min(len, size - pos, MAX_INDEX));
   const b = Buffer.alloc(len); let got = 0;
   while (got < len) { const { bytesRead } = await fh.read(b, got, len - got, pos + got); if (!bytesRead) break; got += bytesRead; }
   return b.subarray(0, got);
@@ -27,11 +34,12 @@ function element(b, o) {
   for (let i = 1; i < sl; i++) { size = size * 256 + b[o + i]; if (b[o + i] !== 0xff) unknown = false; }
   return { id, start: o + sl, end: unknown ? null : o + sl + size };
 }
-function* children(b, from = 0, to = b.length) { for (let o = from; o < to;) { const e = element(b, o); if (!e || e.end === null || e.end > to) return; yield e; o = e.end; } }
-const uint = (b, e) => { let n = 0; for (let i = e.start; i < e.end; i++) n = n * 256 + b[i]; return n; };
+function* walk(b, step, from = 0, to = b.length) { for (let o = from; o < to;) { const e = element(b, o); if (!e || e.end === null || e.end > to) return; step(); yield e; o = e.end; } }
+const uint = (b, e) => { let n = 0; for (let i = e.start; i < e.end && i < e.start + 8; i++) n = n * 256 + b[i]; return n; };
 
 async function matroska(fh, size) {
-  const read = reader(fh), head = await read(0, 64), ebml = element(head, 0);
+  const step = budget(MAX_PARTS), children = (b, from, to) => walk(b, step, from, to);
+  const read = reader(fh, size), head = await read(0, 64), ebml = element(head, 0);
   if (!ebml || ebml.id !== 0x1a45dfa3 || !ebml.end) return null;
   const seg = element(await read(ebml.end, 16), 0);
   if (!seg || seg.id !== 0x18538067) return null;
@@ -40,7 +48,7 @@ async function matroska(fh, size) {
   const seeks = [];
   const load = async (pos) => {
     const e = element(await read(pos, 16), 0);
-    if (!e || e.end === null || e.end > MAX_INDEX) return null;
+    if (!e || e.end === null || e.end - e.start > MAX_INDEX || pos + e.end > size) return null;
     return { ...e, body: async () => read(pos + e.start, e.end - e.start), next: pos + e.end };
   };
   const handle = async (e) => {
@@ -58,7 +66,7 @@ async function matroska(fh, size) {
       for (const s of children(b)) {
         let id = 0, pos = -1;
         for (const c of children(b, s.start, s.end)) { if (c.id === 0x53ab) id = uint(b, c); else if (c.id === 0x53ac) pos = uint(b, c); }
-        if (pos >= 0) seeks.push({ id, pos: base + pos });
+        if (pos >= 0 && seeks.length < MAX_SEEKS) seeks.push({ id, pos: base + pos });
       }
     } else if (e.id === 0x1c53bb6b) cues = await e.body();
   };
@@ -79,23 +87,24 @@ async function matroska(fh, size) {
       else if (c.id === 0xb7) for (const x of children(cues, c.start, c.end)) if (x.id === 0xf7 && uint(cues, x) === track) mine = true;
     }
     if (mine && t !== null) out.push(t * scale / 1e9);
+    if (out.length > MAX_KEYS) return null;
   }
   return out;
 }
 
 // ---- MP4 / MOV ---------------------------------------------------------------------
-function* boxes(b, from = 0, to = b.length) {
+function* parts(b, step, from = 0, to = b.length) {
   for (let o = from; o + 8 <= to;) {
     let n = b.readUInt32BE(o), h = 8; const type = b.toString('latin1', o + 4, o + 8);
     if (n === 1) { n = Number(b.readBigUInt64BE(o + 8)); h = 16; } else if (n === 0) n = to - o;
     if (n < h || o + n > to) return;
-    yield { type, start: o + h, end: o + n }; o += n;
+    step(); yield { type, start: o + h, end: o + n }; o += n;
   }
 }
-const inside = (b, box, type) => { for (const x of boxes(b, box.start, box.end)) if (x.type === type) return x; return null; };
 
 async function mp4(fh, size) {
-  const read = reader(fh);
+  const read = reader(fh, size), step = budget(MAX_PARTS), boxes = (b, from, to) => parts(b, step, from, to);
+  const inside = (b, box, type) => { for (const x of boxes(b, box.start, box.end)) if (x.type === type) return x; return null; };
   let moov = null;
   for (let pos = 0, i = 0; pos + 8 <= size && i < 5000; i++) {
     const b = await read(pos, 16); if (b.length < 8) break;
@@ -103,7 +112,7 @@ async function mp4(fh, size) {
     if (n === 1) { if (b.length < 16) break; n = Number(b.readBigUInt64BE(8)); } else if (n === 0) n = size - pos;
     if (n < 8) return null;
     if (type === 'moof') return null;                       // fragmented: the index is spread over the file
-    if (type === 'moov') { if (n > MAX_INDEX) return null; moov = await read(pos, n); break; }
+    if (type === 'moov') { if (n > MAX_INDEX || n > size - pos) return null; moov = await read(pos, n); break; }
     pos += n;
   }
   if (!moov) return null;
@@ -125,20 +134,26 @@ async function mp4(fh, size) {
         shift -= at; if (n - i > 1) return null;            // a real edit (parts left out): leave it to ffprobe
       }
     }
-    const runs = (box) => { const n = moov.readUInt32BE(box.start + 4), a = []; for (let i = 0, o = box.start + 8; i < n && o + 8 <= box.end; i++, o += 8) a.push([moov.readUInt32BE(o), moov.readInt32BE(o + 4)]); return a; };
-    const times = runs(stts), ctts = inside(moov, stbl, 'ctts'), late = ctts ? runs(ctts) : null, stss = inside(moov, stbl, 'stss');
-    let wanted = null;
-    if (stss) { wanted = []; const n = moov.readUInt32BE(stss.start + 4); for (let i = 0, o = stss.start + 8; i < n && o + 4 <= stss.end; i++, o += 4) wanted.push(moov.readUInt32BE(o)); }
-    const out = [];
-    let sample = 1, dts = 0, k = 0, li = 0, lLeft = late?.length ? late[0][0] : Infinity;
-    for (const [count, delta] of times) {
-      for (let i = 0; i < count; i++, sample++, dts += delta) {
-        while (late && lLeft === 0 && li < late.length - 1) { li++; lLeft = late[li][0]; }
-        const isKey = wanted ? wanted[k] === sample : true;
-        if (isKey) { if (wanted) k++; out.push((dts + (late?.length ? late[li][1] : 0) + shift) / scale); }
+    // The rows stay where they are, in the header: [how many, value]. `rows` is what really fits in the box.
+    const table = (box, width) => (box ? { at: box.start + 8, rows: Math.min(moov.readUInt32BE(box.start + 4), Math.floor((box.end - box.start - 8) / width)) } : null);
+    const times = table(stts, 8), late = table(inside(moov, stbl, 'ctts'), 8), keys = table(inside(moov, stbl, 'stss'), 4);
+    const first = (t, i) => moov.readUInt32BE(t.at + i * 8), second = (t, i) => moov.readInt32BE(t.at + i * 8 + 4), keyAt = (i) => (i < keys.rows ? moov.readUInt32BE(keys.at + i * 4) : 0);
+    step(times.rows);
+    let pictures = 0; for (let i = 0; i < times.rows; i++) if ((pictures += first(times, i)) > MAX_PICTURES) return null;
+    if (keys && (keys.rows > MAX_KEYS || keyAt(keys.rows - 1) > pictures)) return null;
+    const out = [], hasLate = late?.rows > 0;
+    let sample = 1, dts = 0, k = 0, li = 0, lLeft = hasLate ? first(late, 0) : Infinity, last = -Infinity;
+    for (let row = 0; row < times.rows; row++) {
+      const delta = moov.readUInt32BE(times.at + row * 8 + 4);
+      for (let i = first(times, row); i > 0; i--, sample++, dts += delta) {
+        while (hasLate && lLeft === 0 && li < late.rows - 1) { li++; lLeft = first(late, li); }
         lLeft--;
+        // Without a key table every picture is one (cameras, editors); one a second is plenty to cut at.
+        if (keys ? keyAt(k) !== sample : dts - last < scale) continue;
+        k++; last = dts;
+        if (out.push((dts + (hasLate ? second(late, li) : 0) + shift) / scale) > MAX_KEYS) return null;
       }
-      if (wanted && k >= wanted.length) break;
+      if (keys && k >= keys.rows) break;
     }
     return out;
   }
@@ -147,9 +162,11 @@ async function mp4(fh, size) {
 
 // ---- anything else -----------------------------------------------------------------
 async function scan(file) {
-  const r = await run(config.ffprobe, ['-v', 'error', '-select_streams', 'V:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', file], { timeout: 15 * 60_000, maxBuffer: 64 * 1024 * 1024 });
+  const r = await run(config.ffprobe, ['-v', 'error', '-select_streams', 'V:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', file], { timeout: 15 * 60_000, maxBuffer: 32 * 1024 * 1024 });
   if (r.code !== 0) return null;
-  return r.stdout.split('\n').filter((l) => /,K/.test(l)).map((l) => parseFloat(l)).filter(Number.isFinite);
+  const out = [];
+  for (const m of r.stdout.matchAll(/^(-?[\d.]+),K/gm)) if (out.push(Number(m[1])) > MAX_KEYS) return null;
+  return out;
 }
 
 /** Longest stretch without a keyframe that is still pleasant to seek in; longer means converting instead. */
@@ -158,7 +175,7 @@ const usable = (times, duration) => { if (!times?.length || times[0] > MAX_GAP) 
 
 /** Reads the keyframe times (seconds from the start of the film) out of a file. `quick`: only the file's own index. */
 export async function readKeyframes(file, { start = 0, duration = 0, quick = false } = {}) {
-  const tidy = (list) => [...new Set((list || []).map((t) => Math.round((t - start) * 1000) / 1000))].sort((a, b) => a - b);
+  const tidy = (list) => [...new Set((list || []).filter(Number.isFinite).map((t) => Math.round((t - start) * 1000) / 1000))].sort((a, b) => a - b);
   let list = null;
   try {
     const fh = await fs.promises.open(file);
@@ -174,7 +191,7 @@ export async function readKeyframes(file, { start = 0, duration = 0, quick = fal
 // ---- remembered per file --------------------------------------------------------------
 const dir = () => dataPath('keyframes');
 const busy = new Map();   // key -> promise
-let line = Promise.resolve();   // long scans go one at a time
+let line = Promise.resolve(), quickLine = Promise.resolve();   // long scans go one at a time, and so do reads of an index
 
 /**
  * Keyframe times for a film, or null when there are none to be had within `wait` ms. A scan that takes longer
@@ -185,7 +202,8 @@ export async function keyframes(key, file, { size = 0, mtime = 0, start = 0, dur
   try { const c = JSON.parse(await fs.promises.readFile(at, 'utf8')); if (c.v === VERSION && c.size === size && c.mtime === mtime) return c.times.length ? c.times : null; } catch { /* not known yet */ }
   if (!busy.has(key)) {
     const job = (async () => {
-      let times = await readKeyframes(file, { start, duration, quick: true });
+      const soon = quickLine.then(() => readKeyframes(file, { start, duration, quick: true })); quickLine = soon.catch(() => {});
+      let times = await soon;
       if (!times) { const mine = line.then(() => readKeyframes(file, { start, duration })); line = mine.catch(() => {}); times = await mine; }
       await fs.promises.mkdir(dir(), { recursive: true });
       await fs.promises.writeFile(`${at}.tmp`, JSON.stringify({ v: VERSION, size, mtime, times })); await fs.promises.rename(`${at}.tmp`, at);

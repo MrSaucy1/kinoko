@@ -44,6 +44,7 @@
 .p-stats { position: absolute; left: 22px; top: 84px; z-index: 3; margin: 0; max-width: min(560px, calc(100% - 44px)); padding: 12px 14px; border-radius: 10px; background: rgba(7, 5, 12, .82); font: 12.5px/1.55 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; }
 .p-wait { display: grid; justify-items: center; gap: 14px; }
 .p-wait p { padding: 6px 12px; border-radius: 8px; background: rgba(7, 5, 12, .7); font-size: 14px; }
+.p-away .spin { width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgba(255, 255, 255, .2); border-top-color: var(--orchid); animation: spin .8s linear infinite; }
 .p-trouble { position: absolute; inset: 0; z-index: 5; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; text-align: center; background: rgba(7, 5, 12, .72); }
 .upnext button.ring { padding: 0; cursor: pointer; }
 .p-seek .hide, .p-stats.hide { display: none; }

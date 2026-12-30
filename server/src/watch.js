@@ -8,6 +8,7 @@ import { card } from './catalog.js';
 import { openFile, applyLimit, limitFor, stripOriginal } from './stream.js';
 import { trackPlay, endPlays } from './activity.js';
 import { sessionOwner, guestOwner, setGuestCheck } from './tickets.js';
+import { plain, plainPlay } from './plain.js';
 import { sameOrigin } from './origin.js';
 import { requireFile, requireTitle, canSeeFile, scopeFor } from './access.js';
 
@@ -184,7 +185,7 @@ setInterval(() => {
 
 export default async function routes(app) {
   app.post('/api/watch', { preHandler: requireUser }, async (req) => {
-    const { fileId, position = 0, guests } = req.body || {};
+    const { fileId, position = 0, guests } = plain(req.body, ['fileId', 'position']);
     const file = requireFile(req.user, fileId);
     let code; do { code = newCode(); } while (rooms.has(code));
     rooms.set(code, {
@@ -271,7 +272,7 @@ export default async function routes(app) {
     const file = db.prepare('SELECT * FROM files WHERE id = ?').get(room.fileId);
     if (!file) throw new HttpError(404, 'Deze versie bestaat niet meer.');
     // A guest watches under the limit of whoever opened the room.
-    const lim = applyLimit(file, req.body || {}, limitFor(me.user || accountOf(room.hostId)));
+    const lim = applyLimit(file, plainPlay(req.body), limitFor(me.user || accountOf(room.hostId)));
     const ctx = { owner: me.guest ? guestOwner(room.code, me.token, room.hostId) : sessionOwner(me.user), name: me.guest ? `${me.name} (gast van ${room.hostName})` : me.name, user: me.user, tickets: [], share: room.share };
     endPlays(ctx.owner);
     const play = await openFile(file, lim.body, ctx);
