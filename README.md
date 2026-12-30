@@ -23,7 +23,7 @@ install/  Proxmox-helperscript, installer en de root-beheerhulp
 | **Home** | Uitgelicht, verder kijken, aanbevelingen, rijen per genre, collecties. |
 | **Versies** | Staat een film op meerdere (gekoppelde) servers, dan kiest Kinoko de hoogste bitrate; je ziet per versie van welke server hij komt en kunt zelf wisselen. |
 | **Afspelen** | Kan het apparaat het bestand aan, dan speelt het origineel. Past alleen de verpakking of het geluid niet, dan blijft het beeld onaangeroerd en gaat het zonder omzetten van beeld naar HLS. Pas daarna wordt omgezet. De reden staat in de speler (Statistieken) en in Activiteit. De webspeler kent hoofdstukken, snelheid, slaaptimer, ondertitelstijl en sneltoetsen (`?`). |
-| **Transcoderen** | Lagere kwaliteit wordt live omgezet (HLS) met VA-API, Quick Sync, NVENC of V4L2; valt terug op software. HDR wordt daarbij omgezet naar SDR. |
+| **Omzetten (transcoderen)** | Lagere kwaliteit wordt live omgezet (HLS) met VA-API, Quick Sync, NVENC of V4L2; valt terug op software. HDR wordt daarbij omgezet naar SDR. |
 | **Samen kijken** | Uitnodigen via link of code; afspelen, pauzeren en spoelen is voor iedereen gelijk. Chat en emoji-reacties, ook voor gasten zonder account. |
 | **Servers koppelen** | Koppellink maken, bij de ander plakken: elkaars bibliotheken verschijnen als eigen titels. |
 | **Intro overslaan / volgende aflevering** | Intro's en aftiteling worden herkend via hoofdstukken en geluidsvergelijking binnen een seizoen. |
@@ -84,7 +84,7 @@ voor het commando.
 **Let op bij een unprivileged container:** de mediamap wordt alleen-lezen
 gekoppeld op `/mnt/media`; de bestanden moeten voor "anderen" leesbaar zijn.
 
-Bijwerken kan via *Beheer → Overzicht → Kinoko bijwerken*.
+Bijwerken kan via *Beheer → Algemeen → Kinoko bijwerken*.
 
 De instellingen van de service (poort, datamap, `KINOKO_…`) staan in
 `/etc/kinoko/kinoko.env`. Het installatiescript opnieuw draaien laat dat bestand
@@ -133,7 +133,7 @@ Anime/Titel/[Groep] Titel - 1015.mkv                doorlopende nummering
 Titel (2009).nl.forced.srt, Titel (2009).en.sdh.srt, Subs/2_English.srt      losse ondertitels, ook later toegevoegd
 ```
 
-- **Schijf of netwerkmap weg?** Kinoko verwijdert dan niets. Titels staan er als "niet beschikbaar" en alles gaat verder zodra de map terug is. Is een map ineens leeg of voor een groot deel weg, dan staat er een melding in *Beheer → Bibliotheken*.
+- **Schijf of netwerkmap weg?** Kinoko verwijdert dan niets. Titels staan er als "niet beschikbaar" en alles gaat verder zodra de map terug is. Is een map ineens leeg of voor een groot deel weg, dan staat er een melding in *Beheer → Mappen*.
 - Een los verwijderd bestand verdwijnt na 30 dagen uit de database (aan te passen). Wat iemand heeft bekeken of op een lijst zette, blijft bewaard tot je het zelf opruimt bij *Beheer → Nakijken*.
 - **Hernoemen en verplaatsen** kan: voortgang, lijsten en likes gaan mee.
 - **Niet herkend of verkeerd gekoppeld?** *Beheer → Nakijken*, of het tandwiel op de pagina van een titel. Wat je zelf invult of kiest, wordt vastgezet.
@@ -205,8 +205,8 @@ proxy elders: zet `KINOKO_TRUST_PROXY` op het adres van die proxy.
 
 Kinoko accepteert WebSockets (Samen kijken, meldingen) alleen van pagina's op
 zijn eigen adres. Laat de proxy daarom de oorspronkelijke `Host` doorgeven
-(nginx: `proxy_set_header Host $http_host;`) of vul je adres in bij Beheer → Externe
-toegang. Luistert de proxy op een andere poort dan 80 of 443, gebruik dan niet
+(nginx: `proxy_set_header Host $http_host;`) of vul je adres in bij Beheer → Toegang
+van buiten. Luistert de proxy op een andere poort dan 80 of 443, gebruik dan niet
 `$host`: daar ontbreekt de poort in, en dan weigert Kinoko de verbinding. De poort
 apart meesturen mag ook (`proxy_set_header X-Forwarded-Port $server_port;`). Gaat
 dit mis, dan staat er een melding met de oplossing in het beheer. Gebruik je meer adressen, zet de andere dan met komma's ertussen in
@@ -216,13 +216,13 @@ logboek van de service.
 ## Goed om te weten
 
 - Lopende opnames tellen mee voor de opslaglimiet. Een opname begint alleen met minstens 1 GB vrije schijfruimte en pauzeert onder 0,5 GB; wat er al is blijft bewaard.
-- Een apparaat dat 90 dagen niet is gebruikt, wordt vanzelf uitgelogd (aan te passen in Beheer → Overzicht). Onder Apparaten zie je waar je bent ingelogd en log je een apparaat uit.
+- Een apparaat dat 90 dagen niet is gebruikt, wordt vanzelf uitgelogd (aan te passen in Beheer → Algemeen). Onder Apparaten zie je waar je bent ingelogd en log je een apparaat uit.
 - Posters en afbeeldingen zijn zonder inloggen op te vragen; al het andere vraagt een account, een gast-token of een tijdelijke afspeellink.
 - Afspeel- en downloadlinks horen bij de sessie waarvoor ze zijn gemaakt. Ze stoppen meteen als je dat apparaat uitlogt, het account verdwijnt of de toegang tot de titel vervalt.
 - Houd gekoppelde servers op dezelfde versie: werk ze **allebei** bij. Zolang de kijkende server nog een oude versie heeft, laat die bij het wisselen van kwaliteit de vorige omzetting niet los en kan de andere server ongeveer een minuut "druk" melden.
 - Streams en afbeeldingen van een gekoppelde server lopen via je eigen server. Wat die server aanlevert wordt gecontroleerd; twee servers in hetzelfde thuisnetwerk koppelen kan gewoon, maar niet met `localhost` als adres.
-- **Gasten bij Samen kijken** zien nooit meer dan wie de kijksessie begon en kunnen niets downloaden. Mag iemand met een account op je server een titel niet zien (kindermodus, afgeschermde bibliotheek), dan staan gasten voor die titel uit tot de host ze in het zijpaneel toelaat. Helemaal uitzetten kan in Beheer → Overzicht.
-- **Omzettingen** hebben een maximum: standaard de helft van het aantal processorkernen (minstens 2), met een videokaart het aantal kernen (minstens 4), en hooguit 3 per gebruiker. Muziek wacht in een rij. Aanpassen kan in Beheer → Transcoderen, stoppen in Beheer → Activiteit. Alleen de verpakking aanpassen telt voor een kwart mee, ook binnen de grens per gebruiker, en wie samen kijkt in dezelfde kwaliteit deelt één omzetting.
+- **Gasten bij Samen kijken** zien nooit meer dan wie de kijksessie begon en kunnen niets downloaden. Mag iemand met een account op je server een titel niet zien (kindermodus, afgeschermde bibliotheek), dan staan gasten voor die titel uit tot de host ze in het zijpaneel toelaat. Helemaal uitzetten kan in Beheer → Algemeen.
+- **Omzettingen** hebben een maximum: standaard de helft van het aantal processorkernen (minstens 2), met een videokaart het aantal kernen (minstens 4), en hooguit 3 per gebruiker. Muziek wacht in een rij. Aanpassen kan in Beheer → Omzetten, stoppen in Beheer → Activiteit. Alleen de verpakking aanpassen telt voor een kwart mee, ook binnen de grens per gebruiker, en wie samen kijkt in dezelfde kwaliteit deelt één omzetting.
 - HDR (PQ/HLG) wordt bij transcoderen omgezet naar SDR: op VA-API met `tonemap_vaapi`, anders in software met `zscale`+`tonemap` (ffmpeg met libzimg, standaard op Debian/Ubuntu). Kan dat op jouw ffmpeg niet, dan valt Kinoko terug op omzetten zonder tonemapping. Direct afspelen blijft HDR.
 - Live tv in de browser werkt alleen bij providers die HLS aanbieden; in de apps speelt alles.
 - Bronnen: This product uses the TMDB API but is not endorsed or certified by TMDB. Verder Cinemeta, Wikidata, MusicBrainz en OpenSubtitles.

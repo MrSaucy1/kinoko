@@ -195,4 +195,4 @@ echo
 echo "    Status:    systemctl status kinoko"
 echo "    Instellingen: $SETTINGS"
 echo "    Logboek:   journalctl -u kinoko -f"
-echo "    Bijwerken: via Beheer → Overzicht → Kinoko bijwerken"
+echo "    Bijwerken: via Beheer → Algemeen → Kinoko bijwerken"
