@@ -323,6 +323,8 @@ async function ensureInit(v, init) {
  * Returns the view.
  * `remux` = { starts, copyAudio } copies the picture; without it the film is converted to `quality`.
  */
+/** No film lasts longer than this, whatever its header says; the length decides how long the playlist gets. */
+const MAX_LENGTH = 100 * 3600;
 export function createHlsSession(file, { quality = 720, audio = 0, remux = null, details = {}, burn = null, channels = 2, reason = '', position = 0 } = {}, access) {
   const alike = access.share ? JSON.stringify([access.share, access.ref.kind, access.ref.id, remux ? 'remux' : Number(quality), Number(audio) || 0, burn, channels, !!remux?.copyAudio]) : null;
   const twin = alike && [...sessions.values()].find((s) => s.alike === alike);
@@ -334,15 +336,15 @@ export function createHlsSession(file, { quality = 720, audio = 0, remux = null,
   const q = QUALITIES[quality] || QUALITIES[720];
   const srcH = file.height || q.height;
   const height = Math.max(144, Math.min(q.height, srcH) & ~1);
-  const id = randomToken(18);
+  const id = randomToken(18), duration = Math.max(0, Math.min(Number(file.duration) || 0, MAX_LENGTH));
   const s = {
     id, views: new Set(), alike, quality: remux ? 'original' : QUALITIES[quality] ? Number(quality) : 720, createdAt: Date.now(), turn: 0, starting: false, procSeen: false,
     source: { height: file.height, bitrate: file.bitrate }, reason,
-    file: file.path, dir: dataPath('transcode', id), duration: file.duration, height, width: file.width > 0 && srcH ? Math.round(file.width * height / srcH / 2) * 2 : Math.round(height * 16 / 18) * 2,
+    file: file.path, dir: dataPath('transcode', id), duration, height, width: file.width > 0 && srcH ? Math.round(file.width * height / srcH / 2) * 2 : Math.round(height * 16 / 18) * 2,
     hdr: rangeOf(file, details) !== 'sdr', interlaced: !!details.interlaced, burn, channels,
     video: Math.round(q.video * Math.min(1, (height / q.height) ** 1.5)), audio: Number(audio) || 0,
     remux: !!remux, starts: remux?.starts || null, copyAudio: !!remux?.copyAudio, acodec: remux?.acodec, vcodec: file.vcodec, container: file.container,
-    segCount: remux ? remux.starts.length : Math.max(1, Math.ceil(file.duration / SEG)), proc: null, procStart: 0, head: -1, pipeIndex: 0,
+    segCount: remux ? remux.starts.length : Math.max(1, Math.ceil(duration / SEG)), proc: null, procStart: 0, head: -1, pipeIndex: 0,
     lastAccess: Date.now(), lastRequested: 0, paused: false, exited: false, stderr: '', pipeline: '',
   };
   // Where the viewer is going to begin, so the first run starts there and not at the front of the film.
@@ -370,7 +372,7 @@ function closeView(v) {
 function playlist(s) {
   const from = (i) => (i < s.segCount ? segStart(s, i) : Math.max(s.duration, segStart(s, s.segCount - 1) + 0.1));
   const lengths = Array.from({ length: s.segCount }, (_, i) => from(i + 1) - from(i));
-  const lines = ['#EXTM3U', `#EXT-X-VERSION:${s.remux ? 7 : 3}`, `#EXT-X-TARGETDURATION:${s.remux ? Math.ceil(Math.max(...lengths)) : SEG}`, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD', '#EXT-X-INDEPENDENT-SEGMENTS', ...(s.remux ? ['#EXT-X-MAP:URI="init.mp4"'] : [])];
+  const lines = ['#EXTM3U', `#EXT-X-VERSION:${s.remux ? 7 : 3}`, `#EXT-X-TARGETDURATION:${s.remux ? Math.ceil(lengths.reduce((x, y) => Math.max(x, y), 0)) : SEG}`, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD', '#EXT-X-INDEPENDENT-SEGMENTS', ...(s.remux ? ['#EXT-X-MAP:URI="init.mp4"'] : [])];
   lengths.forEach((d, i) => lines.push(`#EXTINF:${d.toFixed(3)},`, path.basename(segPath(s, i))));
   lines.push('#EXT-X-ENDLIST');
   return lines.join('\n') + '\n';
@@ -491,7 +493,7 @@ async function open(file, ref, { quality = 'original', audio = 0, caps = 'any', 
   let d = decide(file, streams, caps, want), starts = null;
   if (d.method === 'remux') {
     const times = await keyframes(ref.kind === 'extra' ? `x${file.id}` : String(file.id), file.path, { size: file.size, mtime: file.mtime, start: streams.video?.start || 0, duration: file.duration });
-    if (times) starts = pieces(times, file.duration);
+    if (times) starts = pieces(times, Math.min(file.duration, MAX_LENGTH));
     else { d = decide(file, streams, caps, { ...want, avoid: [...want.avoid, 'remux'] }); d.codes.push('noindex'); d.reason += ' De verpakking aanpassen kan bij dit bestand (nog) niet.'; }
   }
   const audioLang = streams.audio?.[d.audio]?.lang || 'und';

@@ -65,7 +65,7 @@ export function pixelFormat(name) {
 
 /** Probes one file. Returns null when ffprobe cannot read it. */
 export async function probe(file) {
-  const r = await run(config.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', '-show_chapters', file], { timeout: 45_000 });
+  const r = await run(config.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', '-show_chapters', file], { timeout: 45_000, maxBuffer: 16 * 1024 * 1024 });
   if (r.code !== 0) return null;
   let j; try { j = JSON.parse(r.stdout); } catch { return null; }
   const streams = j.streams || [];
