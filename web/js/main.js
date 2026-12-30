@@ -1,42 +1,54 @@
-import { api, h, parseData, state, route, render, go, setView, setToken, act, toast, icon } from './core.js';
-import { homeView, gridView, browsePage, browseView, liveView, openDetail, listsView, listView, wrappedView, sharedWrappedView, requestsView } from './views.js';
+import { api, h, parseData, state, route, render, go, setView, setToken, act, toast, icon, logo, applyHabits, copyText, emptyState, pageTitle, nav } from './core.js';
+import { homeView, gridView, browseView, searchView, collectionsView, myListView, listsView, listView, wrappedView, sharedWrappedView, requestsView } from './views.js';
+import { titleView } from './title.js';
+import { liveView } from './live.js';
+import { preferencesView, passwordInput } from './account.js';
+import { kinds } from './shell.js';
+import { browsePage } from './cards.js';
 import { joinRoomView } from './player.js';
 import { adminView, setupView } from './admin.js';
 import { musicView } from './music.js';
 
+applyHabits();
+history.scrollRestoration = 'manual';
+nav.key = (history.state && history.state.key) || 0;
+
+const auth = (tag, props, ...kids) => { setView(h('main.auth', h(`${tag}.auth-in`, props, logo(), kids))); };
+/** Shows under the field what is wrong, instead of in a message that goes away. */
+function problemLine() { const el = h('p.err.hide', { role: 'alert' }); return { el, set: (text) => { el.textContent = text || ''; el.classList.toggle('hide', !text); } }; }
+
 function loginView(_, query) {
-  const next = query.get('next') || '/';
-  const name = h('input.input', { autocomplete: 'username', required: true, autofocus: true }), pass = h('input.input', { type: 'password', autocomplete: 'current-password', required: true });
+  const next = query.get('next') || '/', problem = problemLine();
+  const name = h('input.input', { autocomplete: 'username', autocapitalize: 'none', required: true, autofocus: true }), pass = passwordInput({ autocomplete: 'current-password', required: true });
   const code = h('input.input', { inputMode: 'numeric', autocomplete: 'one-time-code', placeholder: '123456', maxLength: 12 });
   const codeField = h('label.field.hide', h('span', 'Code uit je authenticator-app'), code, h('small', 'Geen toegang tot de app? Vul een herstelcode in.'));
-  setView(h('div.auth', h('form.auth-card', { onsubmit: (e) => { e.preventDefault(); act(e.submitter, async () => {
-    const r = await api('/api/auth/login', { method: 'POST', body: { name: name.value, password: pass.value, device: 'Web', ...(code.value.trim() && { code: code.value.trim() }) } });
+  pageTitle('Inloggen');
+  auth('form', { onsubmit: (e) => { e.preventDefault(); problem.set(''); act(e.submitter, async () => {
+    let r; try { r = await api('/api/auth/login', { method: 'POST', body: { name: name.value, password: pass.input.value, device: 'Web', ...(code.value.trim() && { code: code.value.trim() }) } }); }
+    catch (err) { problem.set(err.message); (codeField.classList.contains('hide') ? pass.input : code).focus(); return; }
     if (r.totpRequired) { codeField.classList.remove('hide'); code.required = true; code.focus(); return; }
     setToken(r.token); state.user = r.user; connectEvents();
     if (r.user.role === 'admin') { try { state.onboarded = (await api('/api/admin/settings')).onboarded; } catch { /* wizard check is best-effort */ } }
     go(next.startsWith('/') && !next.startsWith('//') ? next : '/');
-  }); } }, h('div.logo', h('span', 'Kinoko')), h('h1', 'Welkom terug'), h('p', `Log in op ${state.info.name}.`),
-    h('div.stack', h('label.field', h('span', 'Naam'), name), h('label.field', h('span', 'Wachtwoord'), pass), codeField, h('button.btn.primary.lg', { style: { marginTop: '6px' } }, 'Inloggen')))));
+  }); } }, h('h1', 'Welkom terug'), h('p', `Log in op ${state.info.name}.`), h('div.stack', h('label.field', h('span', 'Naam'), name), h('label.field', h('span', 'Wachtwoord'), pass.box), codeField, problem.el, h('button.btn.primary.lg', 'Inloggen')));
+  name.focus();
 }
 
 async function joinView({ code }) {
   let inv = { valid: false };
   try { inv = await api(`/api/auth/invite/${encodeURIComponent(code)}`); } catch { /* shown as invalid */ }
-  if (!inv.valid) { setView(h('div.auth', h('div.auth-card', h('div.logo', h('span', 'Kinoko')), h('h1', 'Uitnodiging verlopen'), h('p', 'Deze link is niet (meer) geldig. Vraag de beheerder om een nieuwe.'), h('a.btn', { href: '/login' }, 'Naar inloggen')))); return; }
-  const name = h('input.input', { autocomplete: 'username', required: true, minLength: 2, autofocus: true }), pass = h('input.input', { type: 'password', autocomplete: 'new-password', required: true, minLength: 6 });
-  setView(h('div.auth', h('form.auth-card', { onsubmit: (e) => { e.preventDefault(); act(e.submitter, async () => {
-    const r = await api('/api/auth/register', { method: 'POST', body: { code, name: name.value, password: pass.value, device: 'Web' } });
-    setToken(r.token); state.user = r.user; connectEvents(); toast(`Welkom, ${r.user.name}!`); go('/');
-  }); } }, h('div.logo', h('span', 'Kinoko')), h('h1', `Je bent uitgenodigd voor ${inv.server}`), h('p', 'Kies een naam en wachtwoord om te beginnen met kijken.'),
-    h('div.stack', h('label.field', h('span', 'Naam'), name), h('label.field', h('span', 'Wachtwoord'), pass, h('small', 'Minstens 6 tekens.')), h('button.btn.primary.lg', { style: { marginTop: '6px' } }, 'Account aanmaken')))));
+  if (!inv.valid) { auth('div', {}, h('h1', 'Uitnodiging verlopen'), h('p', 'Deze link is niet (meer) geldig. Vraag de beheerder om een nieuwe.'), h('a.btn', { href: '/login' }, 'Naar inloggen')); return; }
+  const problem = problemLine(), name = h('input.input', { autocomplete: 'username', autocapitalize: 'none', required: true, minLength: 2, autofocus: true }), pass = passwordInput({ autocomplete: 'new-password', required: true, minLength: 6 });
+  auth('form', { onsubmit: (e) => { e.preventDefault(); problem.set(''); act(e.submitter, async () => {
+    let r; try { r = await api('/api/auth/register', { method: 'POST', body: { code, name: name.value, password: pass.input.value, device: 'Web' } }); } catch (err) { problem.set(err.message); return; }
+    setToken(r.token); state.user = r.user; connectEvents(); toast(`Welkom, ${r.user.name}`); go('/');
+  }); } }, h('h1', `Je bent uitgenodigd voor ${inv.server}`), h('p', 'Kies een naam en wachtwoord om te beginnen met kijken.'), h('div.stack', h('label.field', h('span', 'Naam'), name), h('label.field', h('span', 'Wachtwoord'), pass.box, h('small', 'Minstens 6 tekens.')), problem.el, h('button.btn.primary.lg', 'Account aanmaken')));
 }
 
 // A server-link opened in a browser: explain what to do with it.
-function linkInfoView() {
-  setView(h('div.auth', h('div.auth-card', h('div.logo', h('span', 'Kinoko')), h('h1', 'Dit is een koppellink'), h('p', `Hiermee koppel je een andere Kinoko-server aan ${state.info.name}, zodat jullie elkaars bibliotheken kunnen bekijken.`),
-    h('div.steps-list', h('div', 'Open het beheer van ', h('b', 'je eigen'), ' Kinoko-server.'), h('div', 'Ga naar ', h('b', 'Gekoppelde servers'), '.'), h('div', 'Plak deze link bij "Koppellink ontvangen?".')),
-    h('div.codebox', { style: { marginTop: '18px' } }, h('span.grow', location.href), h('button.btn.sm', { onclick: () => import('./core.js').then((c) => c.copyText(location.href, 'Link gekopieerd')) }, icon('copy'))))));
-}
+const linkInfoView = () => auth('div', {}, h('h1', 'Dit is een koppellink'), h('p', `Hiermee koppel je een andere Kinoko-server aan ${state.info.name}, zodat jullie elkaars films en series kunnen bekijken.`),
+  h('ol.steps-list', h('li', 'Open het beheer van je eigen Kinoko-server.'), h('li', 'Ga naar Gekoppelde servers en kies Koppellink plakken.'), h('li', 'Plak daar deze link.')),
+  h('div.codebox', { style: { marginTop: '16px' } }, h('span.grow', location.href), h('button.icon-btn', { 'aria-label': 'Link kopiëren', onclick: () => copyText(location.href, 'Link gekopieerd') }, icon('copy'))));
 
 // Live messages from the server for this account (e.g. "continue here?").
 let events = null, eventsFor = '';
@@ -56,9 +68,9 @@ export function connectEvents() {
 }
 function resumeOffer(m) {
   for (const old of document.querySelectorAll('.offer')) old.remove();
-  const where = m.episodeId ? ` · S${m.season} A${m.episode}` : '';
+  const where = m.episodeId ? `, S${m.season} A${m.episode}` : '';
   const el = h('div.offer', h('div.grow', h('small', 'Gepauzeerd op een ander apparaat'), h('b', `${m.title}${where}`)),
-    h('button.btn.primary.sm', { onclick: async () => { el.remove(); (await import('./player.js')).startPlayback({ titleId: m.titleId, episodeId: m.episodeId || undefined, resume: m.position }); } }, icon('play'), 'Verder kijken'),
+    h('button.btn.primary', { onclick: async () => { el.remove(); (await import('./player.js')).startPlayback({ titleId: m.titleId, episodeId: m.episodeId || undefined, resume: m.position }); } }, icon('play'), 'Verder kijken'),
     h('button.icon-btn', { 'aria-label': 'Sluiten', onclick: () => el.remove() }, icon('x')));
   document.body.append(el);
   setTimeout(() => el.remove(), 30_000);
@@ -80,25 +92,28 @@ route('/join/:code', joinView);
 route('/w/:code', joinRoomView);
 route('/link/:token', linkInfoView);
 route('/', guard(() => homeView()));
-route('/films', guard(() => homeView('movie')));
-route('/series', guard(() => homeView('show')));
+route('/films', guard((_, q) => browseView('movie', q)));
+route('/series', guard((_, q) => browseView('show', q)));
+route('/bladeren', guard((_, q) => browseView(null, q)));
 route('/live', guard(() => liveView()));
-route('/mijn-lijst', guard(() => gridView({ active: 'mylist', title: 'Mijn lijst', load: async () => { const d = await api('/api/home'); return { items: (d.rows.find((r) => r.id === 'mylist') || { items: [] }).items }; } })));
-route('/zoeken', guard((_, q) => gridView({ active: 'search', title: `Resultaten voor "${q.get('q') || ''}"`, load: browsePage({ q: q.get('q') }), lead: (d) => `${d.total} gevonden` })));
-route('/genre/:name', guard(({ name }, q) => gridView({ active: q.get('kind') || 'home', title: name, load: browsePage({ genre: name, sort: 'rating', kind: q.get('kind') }), lead: (d) => `${d.total} titels` })));
-route('/bladeren', guard((_, q) => browseView(q)));
-route('/collectie/:id', guard(({ id }) => gridView({ active: 'home', title: 'Collectie', load: () => api(`/api/collections/${id}`), lead: (d) => `${d.count} films` })));
-route('/titel/:id', guard(async ({ id }) => { const off = await homeView(); openDetail(Number(id)); return off; }));
+route('/mijn-lijst', guard(() => myListView()));
+route('/zoeken', guard((_, q) => searchView(q)));
+route('/genre/:name', guard(({ name }, q) => gridView({ active: q.get('kind') || '', title: name, load: browsePage({ genre: name, sort: 'rating', kind: q.get('kind') }), bar: q.get('kind') && kinds(q.get('kind')) })));
+route('/collecties', guard(() => collectionsView()));
+route('/collectie/:id', guard(({ id }) => gridView({ active: 'movie', title: 'Collectie', load: async (o) => (o ? { items: [] } : api(`/api/collections/${id}`)), lead: (d) => `${d.count} films` })));
+route('/titel/:id', guard(({ id }) => titleView(Number(id))));
+route('/voorkeuren', guard(() => preferencesView()));
 route('/lijsten', guard(() => listsView()));
 route('/lijsten/:id', guard((p) => listView(p)));
 route('/wrapped', guard((p, q) => wrappedView(p, q)));
-route('/verzoeken', guard(() => requestsView()));
+route('/verzoeken', guard((p, q) => requestsView(q)));
 route('/wrapped/:token', sharedWrappedView);
 route('/muziek', guard((p, q) => musicView({}, q)));
 route('/muziek/:section', guard((p, q) => musicView(p, q)));
 route('/muziek/:section/:id', guard((p, q) => musicView(p, q)));
 route('/beheer', guard(() => adminView({})));
 route('/beheer/:section', guard((p) => adminView(p)));
+route('/beheer/:section/:id', guard((p) => adminView(p)));
 
 (async () => {
   try {
@@ -109,8 +124,8 @@ route('/beheer/:section', guard((p) => adminView(p)));
         if (state.user.role === 'admin') state.onboarded = (await api('/api/admin/settings')).onboarded;
       } catch { /* expired session: api() already cleared the token */ }
     }
-  } catch { setView(h('div.empty', h('h2', 'Server niet bereikbaar'), h('p', 'Kinoko reageert niet. Probeer het zo opnieuw.'), h('button.btn', { onclick: () => location.reload() }, 'Opnieuw proberen'))); return; }
-  document.title = state.info.name === 'Kinoko' ? 'Kinoko' : `${state.info.name} · Kinoko`;
+  } catch { auth('div', {}, h('div', { style: { marginTop: '40px' } }, emptyState('Server niet bereikbaar', 'Kinoko reageert niet. Controleer of de server aanstaat en probeer het opnieuw.', h('button.btn', { onclick: () => location.reload() }, icon('refresh'), 'Opnieuw proberen')))); return; }
+  pageTitle();
   render();
   connectEvents();
 })();

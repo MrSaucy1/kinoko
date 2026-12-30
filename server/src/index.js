@@ -117,7 +117,9 @@ for (const [url, file] of Object.entries(vendor)) {
   const body = fs.readFileSync(file), tag = `W/"${sha256(body).slice(0, 24)}"`;
   app.get(url, (req, reply) => reply.header('Content-Type', 'text/javascript; charset=utf-8').header('Cache-Control', 'public, max-age=86400').header('ETag', tag).send(body));
 }
-await app.register(fastifyStatic, { root: config.webDir, index: false, cacheControl: false, setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') });
+await app.register(fastifyStatic, { root: config.webDir, index: false, cacheControl: false, 
+  // The typeface never changes under the same name; everything else is checked each time.
+  setHeaders: (res, file) => res.setHeader('Cache-Control', file.endsWith('.woff2') ? 'public, max-age=31536000, immutable' : 'no-cache') });
 const indexHtml = () => fs.readFileSync(path.join(config.webDir, 'index.html'), 'utf8');
 app.setNotFoundHandler((req, reply) => {
   if (req.url.startsWith('/api/') || req.method !== 'GET') return reply.code(404).send({ error: 'Niet gevonden.' });

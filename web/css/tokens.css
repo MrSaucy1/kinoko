@@ -1,0 +1,48 @@
+/* Kinoko's design tokens: colour, type, space and motion. The apps use the same values (kinoko_core, K and KMotion).
+   Purple means "you can do this, or this is where you were"; white means "you are here". No decorative gradients. */
+@font-face {
+  /* Archivo, SIL Open Font License 1.1 (fonts/OFL.txt). One file with weight and width. */
+  font-family: Archivo; src: url(/fonts/archivo.woff2) format("woff2");
+  font-weight: 100 900; font-stretch: 62% 125%; font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #000;
+  --surface: #121114;        /* sidebar, dialog, panel */
+  --surface-2: #1c1a20;      /* second button, skeleton, empty poster */
+  --surface-3: #2a2730;      /* hover, divider, switch that is off */
+  --line: #77717f;           /* borders of fields and choices: 3:1 on every surface */
+  --text: #f2f0f5;
+  --soft: #d0ccd6;           /* text over a picture or a tint */
+  --muted: #aaa5b3;
+  --faint: #8a8494;          /* names of menu groups; never on surface-3 */
+  --violet: #6f35e8; --violet-up: #7d45f0; --violet-down: #5c2bc4;
+  --orchid: #b89cff;         /* link, progress, chosen icon */
+  --violet-tint: #221a36;
+  --ok: #5fcf97; --warn: #e8b04a; --bad: #ff7d85;
+  --track: #4a4552;          /* what is left of a progress bar */
+
+  --r-art: 4px; --r: 8px; --r-panel: 12px;
+  --float: 0 16px 48px rgba(0, 0, 0, .65);
+  --pad: 48px;
+  --bar: 64px;               /* top bar */
+
+  /* Motion answers what the viewer does. Appearing may spring, disappearing never does. */
+  --press: 80ms; --fast: 120ms; --base: 200ms; --wide: 320ms; --grow: 360ms; --fade: 400ms;
+  --ease: cubic-bezier(.2, 0, 0, 1);
+  --spring: var(--ease); --soft-spring: var(--ease);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring: linear(0,.0298,.1055,.2091,.3265,.447,.5628,.6688,.762,.8409,.9054,.956,.994,1.0211,1.0389,1.0493,1.0478,1.0419,1.0339,1.0256,1.0177,1.0111,1.006,1.0023,1);
+    --soft-spring: linear(0,.0318,.1087,.2093,.3189,.4276,.5293,.6207,.7003,.7677,.8236,.869,.9051,.9333,.9549,.971,.9847,.9932,.998,1.0004,1.0014,1.0015,1.0011,1.0006,1);
+  }
+}
+@media (max-width: 900px) { :root { --pad: 16px; --bar: 56px; } }
+
+/* Rest: the system asks for less motion, or the viewer does (Voorkeuren). Everything is simply there. */
+.calm, .calm *, .calm *::before, .calm *::after, .calm *::backdrop { transition-duration: 0s !important; transition-delay: 0s !important; animation: none !important; scroll-behavior: auto !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, *::backdrop { transition-duration: 0s !important; transition-delay: 0s !important; animation: none !important; scroll-behavior: auto !important; }
+}
