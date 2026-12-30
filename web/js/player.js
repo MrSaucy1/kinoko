@@ -218,10 +218,11 @@ export async function startPlayback(opts) {
   const nextEpisode = () => (episode ? episodeAfter(episodes, episode.id, fileId) : null);
   function goNext() { const next = nextEpisode(); if (next) { report(true); playEpisode(next); } }
   async function playEpisode(next, position = 0) {
+    if (ws && ws.readyState !== 1) { note('De verbinding met de anderen is even weg.'); return; }
     hideUpNext(); upnextDismissed = false;
     episode = next; versions = next.versions; fileId = versions[0].fileId; audio = 0; audioChosen = false; burnSub = undefined; avoid = [];
     if (quality !== 'original' && !versions[0].qualities.includes(quality)) quality = 'original';
-    if (ws) ws.send(JSON.stringify({ t: 'load', fileId })); // room follows through the 'load' broadcast
+    if (ws) { goOn = video.ended || !video.paused; ws.send(JSON.stringify({ t: 'load', fileId })); } // room follows through the 'load' broadcast
     else await load(position);
   }
 
@@ -502,7 +503,7 @@ export async function startPlayback(opts) {
   progressTimer = setInterval(() => { if (!video.paused) report(); }, 10_000);
 
   // ---- Watch Together ----------------------------------------------------------
-  let log = null, memberBox = null, guestRow = null;
+  let log = null, memberBox = null, guestRow = null, goOn = false;   // goOn: we asked for the next episode while this one was playing
   // The host decides whether people without an account may join.
   function drawGuests(info) {
     if (!guestRow || !state.user || isGuest || (info.host !== state.user.name && state.user.role !== 'admin')) return;
@@ -531,11 +532,11 @@ export async function startPlayback(opts) {
       h('form.wt-form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim() && ws) { ws.send(JSON.stringify({ t: 'chat', text: input.value })); input.value = ''; } } }, input, h('button.btn.square', { 'aria-label': 'Versturen' }, icon('chat'))));
     el.append(side);
     const q = room.guest ? `guest=${encodeURIComponent(room.guest)}` : `token=${encodeURIComponent(state.token)}`;
-    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/watch/${room.code}/ws?${q}`);
-    let me = null;
-    ws.onmessage = async (ev) => {
+    let me = null, lost = 0;
+    const open = () => { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/watch/${room.code}/ws?${q}`); ws.onmessage = heard; ws.onclose = dropped; };
+    async function heard(ev) {
       const m = parseData(ev.data);
-      if (m.t === 'hello') { me = m.you; drawMembers(m.room.members); drawGuests(m.room); if (!voting) applyState(m.state); for (const c of m.chat || []) log.append(h('div.msg', h('b', c.from), c.text)); sys(voting ? 'Stem op een film; chatten kan alvast.' : 'Je kijkt nu samen. Iedereen kan pauzeren en spoelen.'); }
+      if (m.t === 'hello') { lost = 0; log.replaceChildren(); me = m.you; if (!voting && m.room.fileId && m.room.fileId !== fileId) { fileId = m.room.fileId; if (m.room.title) detail = { ...(detail || {}), ...(detail && detail.id === m.room.title.id ? {} : m.room.title) }; episode = m.room.episode && (episodes.find((e) => e.id === m.room.episode.id) || m.room.episode); await load(0, false); } drawMembers(m.room.members); drawGuests(m.room); if (!voting) applyState(m.state); for (const c of m.chat || []) log.append(h('div.msg', h('b', c.from), c.text)); sys(voting ? 'Stem op een film; chatten kan alvast.' : 'Je kijkt nu samen. Iedereen kan pauzeren en spoelen.'); }
       else if (m.t === 'vote') { if (voting) drawVote(m.vote); }
       else if (m.t === 'slow') note('Rustig aan, je stuurt te snel achter elkaar.');
       else if (m.t === 'members') { drawMembers(m.members); if (m.joined) sys(`${m.joined} kijkt mee`); if (m.left) sys(`${m.left} is weg`); }
@@ -550,12 +551,23 @@ export async function startPlayback(opts) {
         sys(`${m.by} start ${m.room.episode ? `S${m.room.episode.season} A${m.room.episode.episode}` : 'een andere versie'}`);
         const at = Date.now();
         await load(0, false);
+        // An episode that ran into this one: whoever asked for it starts it, and the others follow.
+        const mine = goOn && m.byId === me; goOn = false;
+        if (mine && play && play.fileId === m.room.fileId && !m.state.playing) video.play().catch(() => {});
         // The others were already watching this: fall in with them.
         if (m.state.playing && play) applyState({ playing: true, position: m.state.position + (Date.now() - at) / 1000 });
       } else if (m.t === 'chat') { log.append(h('div.msg', h('b', m.from), m.text)); log.scrollTop = log.scrollHeight; }
       else if (m.t === 'react') { const f = h('div.float-emoji', { style: { left: `${20 + Math.random() * 60}%` } }, m.emoji); stage.append(f); setTimeout(() => f.remove(), 2700); }
-    };
-    ws.onclose = () => { if (!closed) sys('Verbinding verbroken.'); };
+    }
+    // Sent away, or the room is gone: say so. A connection that merely fell away comes back by itself.
+    function dropped(e) {
+      if (closed) return;
+      const why = e.code === 4003 ? (isGuest ? 'Er mogen geen gasten meer meekijken bij deze kijksessie.' : 'Je account heeft geen toegang tot wat hier nu wordt gekeken.') : e.code === 4001 || e.code === 4004 ? 'Deze kijksessie is afgelopen.' : lost >= 20 ? 'De verbinding met de anderen is weg.' : null;
+      if (why) { sys(why); if (media) { media.close(); media = null; } video.pause(); clearTrouble(); spinner(false); el.classList.remove('idle'); overlay.append(h('div.p-trouble', { role: 'alert' }, h('p', why), h('div.row', h('button.btn', { onclick: () => close() }, 'Terug')))); return; }
+      if (!lost++) sys('De verbinding met de anderen viel weg. Kinoko probeert het opnieuw.');
+      setTimeout(() => { if (!closed) open(); }, Math.min(5000, 500 * 2 ** lost));
+    }
+    open();
     function drawMembers(list) { memberBox.replaceChildren(list.map((u) => h(`div.avatar.${u.avatar}`, { title: u.name + (u.guest ? ' (gast)' : '') }, u.name[0]))); }
   }
 

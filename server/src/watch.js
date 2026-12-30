@@ -98,7 +98,7 @@ function describe(room) {
   return {
     code: room.code, host: room.hostName, server: settings.get('server_name'),
     title: t ? card(t) : null,
-    episode: e ? { id: e.id, season: e.season, episode: e.episode, name: e.name } : null,
+    episode: e ? { id: e.id, season: e.season, episode: e.episode, name: e.name || `Aflevering ${e.episode}` } : null,
     fileId: room.fileId, members: members(room), vote: voteState(room), guests: !guestsBlocked(room),
   };
 }
