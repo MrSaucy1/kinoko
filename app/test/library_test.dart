@@ -88,6 +88,16 @@ void main() {
     });
   });
 
+  screenTest('a tv page shows two lines of the story, and all of it under Meer', tv: true, (tester, server) async {
+    server.on('GET /api/titles/5', (_) => movie(5, 'Film', extra: {'versions': [version(1)], 'overview': 'Het hele verhaal.', 'tagline': 'Een zin.'}));
+    await tester.pumpWidget(app(const DetailScreen(5), tv: true));
+    await tester.settle();
+    await tester.tap(find.text('Meer'));
+    await tester.settle();
+    expect(find.text('Een zin.\nHet hele verhaal.'), findsOneWidget);
+    expect(focused(), 'Aan een lijst toevoegen');
+  });
+
   group('seasons', () {
     screenTest('one season at a time; season 0 is called Specials', (tester, server) async {
       server.on('GET /api/titles/7', series);

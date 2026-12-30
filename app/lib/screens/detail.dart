@@ -199,6 +199,12 @@ class _DetailScreenState extends State<DetailScreen> {
             onTap();
           });
       return [
+        // The page of a tv has room for two lines of it.
+        if (Device.isTv && (t.d['overview'] ?? '') != '')
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text([if ((t.d['tagline'] ?? '') != '') t.d['tagline'], t.d['overview']].join('\n'), style: const TextStyle(color: K.onImage)),
+          ),
         item(Icons.playlist_add_rounded, 'Aan een lijst toevoegen', () => addToListSheet(context, t.d), first: true),
         if (t.movie && t.resume > 0) item(Icons.replay_rounded, 'Vanaf het begin', () => _play(t.d, resume: 0)),
         if (Device.isTv && together != null) item(Icons.group_outlined, 'Samen kijken', () => _together(together)),
