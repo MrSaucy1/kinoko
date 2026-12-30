@@ -111,26 +111,83 @@ const ICON = {
   bolt: '<path d="M13 2.500 5 13.500h6l-1 8 8-11h-6z"/>', spark: '<path d="M12 3v5M12 16v5M3 12h5M16 12h5M6 6l3 3M15 15l3 3M6 18l3-3M15 9l3-3"/>', cpu: '<rect x="5" y="5" width="14" height="14" rx="2.500"/><path d="M9.500 9.500h5v5h-5z"/>',
   lock: '<rect x="5" y="10.500" width="14" height="9.500" rx="2.500"/><path d="M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500"/>', cloud: '<path d="M7 18.500a4 4 0 0 1-.500-7.970A5.500 5.500 0 0 1 17.200 9.600 4.500 4.500 0 0 1 17 18.500z"/>',
   layers: '<path d="m12 3.500 9 4.500-9 4.500-9-4.500zM3.500 12.500l8.500 4.300 8.500-4.300M3.500 16.500l8.500 4.300 8.500-4.300"/>',
+  more: '<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.900"/><circle cx="12" cy="12" r="1.900"/><circle cx="19" cy="12" r="1.900"/></g>',
+  list: '<path d="M9 6h11M9 12h11M9 18h11M4.500 6h.010M4.500 12h.010M4.500 18h.010"/>',
+  sliders: '<path d="M3 7h9M18 7h3M3 17h3M12 17h9"/><circle cx="15" cy="7" r="2.500"/><circle cx="9" cy="17" r="2.500"/>',
+  note: '<path d="M9.500 17.500V5.500l10-2v12"/><circle cx="7" cy="17.500" r="2.500"/><circle cx="17" cy="15.500" r="2.500"/>',
+  key: '<circle cx="8" cy="15.500" r="4"/><path d="m11 12.500 8.500-8.500M16 7.500l3 3"/>',
+  shield: '<path d="M12 3.500 5 6v5.500c0 4.300 2.900 7.600 7 9 4.100-1.400 7-4.700 7-9V6z"/><path d="m9 12 2.200 2.200L15.200 10"/>',
+  exit: '<path d="M10 4H6a1.500 1.500 0 0 0-1.500 1.500v13A1.500 1.500 0 0 0 6 20h4M14.500 8l4 4-4 4M18.500 12H9.500"/>',
+  calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8.500 3v4M15.500 3v4"/>',
+  prev: '<path d="M18 5v14L8 12z" fill="currentColor" stroke="none"/><path d="M5.500 5v14"/>',
+  shuffle: '<path d="M3.500 7h3.200c1.300 0 2.500.700 3.200 1.800l4.200 6.400c.700 1.100 1.900 1.800 3.200 1.800h3.200M3.500 17h3.200c1.300 0 2.500-.700 3.200-1.800M14.100 8.800c.700-1.100 1.900-1.800 3.200-1.800h3.200M18 4.500 20.500 7 18 9.500M18 14.500l2.500 2.500-2.500 2.500"/>',
+  repeat: '<path d="M17 3.500 19.500 6 17 8.500M4.500 11.500V9A3 3 0 0 1 7.500 6h12M7 20.500 4.500 18 7 15.500M19.500 12.500V15a3 3 0 0 1-3 3h-12"/>',
+  repeat1: '<path d="M17 3.500 19.500 6 17 8.500M4.500 11.500V9A3 3 0 0 1 7.500 6h12M7 20.500 4.500 18 7 15.500M19.500 12.500V15a3 3 0 0 1-3 3h-12M11 10.500l1.500-1v5"/>',
+  grid: '<rect x="4" y="4" width="6.500" height="6.500" rx="1.200"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="1.200"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="1.200"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="1.200"/>',
+  sort: '<path d="M8 4.500v15M4.500 16 8 19.500 11.500 16M16 19.500v-15M12.500 8 16 4.500 19.500 8"/>',
+  lyrics: '<path d="M4 5.500h16M4 10h11M4 14.500h16M4 19h8"/>',
+  screen: '<rect x="3" y="4.500" width="18" height="12.500" rx="2"/><path d="M8.500 20.500h7M12 17v3.500"/>',
+  grip: '<path d="M5 9h14M5 15h14"/>',
+  radio: '<circle cx="12" cy="12" r="2"/><path d="M8 16a5.700 5.700 0 0 1 0-8M16 8a5.700 5.700 0 0 1 0 8M5 19a9.900 9.900 0 0 1 0-14M19 5a9.900 9.900 0 0 1 0 14"/>',
 };
 export function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'ic'); s.setAttribute('aria-hidden', 'true'); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor');
-  s.setAttribute('stroke-width', '1.900'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
+  s.setAttribute('stroke-width', '1.750'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
   s.innerHTML = Object.hasOwn(ICON, name) ? ICON[name] : '';   // our own drawings above, nothing else
   return s;
 }
 
-export function toast(message, kind = '') {
-  const el = h(`div.toast${kind ? '.' + kind : ''}`, message);
-  document.getElementById('toasts').append(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, kind === 'bad' ? 5200 : 3200);
+/** A drawing that can turn into another one: swap('plus', 'check') shows the second inside an element with .on. */
+export const swap = (from, to) => h('span.swap', icon(from), icon(to));
+
+/** Our mushroom, in two flat colours. */
+export const logo = () => h('span.logo', svg('svg', { viewBox: '0 0 64 64', 'aria-hidden': 'true' }, svg('path', { d: 'M32 8C17 8 7 18 7 29c0 4 2.500 6 6.500 6h37c4 0 6.500-2 6.500-6C57 18 47 8 32 8z', fill: '#8f63f5' }),
+  svg('path', { d: 'M25 35h14l2.500 16c.500 3.500-2 6-5.500 6h-8c-3.500 0-6-2.500-5.500-6z', fill: '#f2f0f5' }), ...[[21.5, 22, 4], [36, 16.5, 3], [45, 26, 3.4]].map(([cx, cy, r]) => svg('circle', { cx, cy, r, fill: '#f2f0f5' }))), 'Kinoko');
+
+// ---- motion ------------------------------------------------------------------
+/** True when nothing should move: the system says so, or the viewer did (Voorkeuren). */
+export const calm = () => document.documentElement.classList.contains('calm') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+const curve = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** element.animate() with one of our curves ('ease', 'spring', 'soft-spring', 'linear'); null when at rest. */
+export function move(el, frames, duration, easing = 'ease', options = {}) {
+  if (calm() || !el.animate) return null;
+  let how = easing === 'linear' ? 'linear' : curve(`--${easing}`);
+  if (how.startsWith('var(')) how = curve('--ease');
+  return el.animate(frames, { duration, easing: how || 'ease', ...options });
+}
+/** Choices about how this browser looks and behaves (Voorkeuren). */
+export const habit = {
+  get: (name, fallback = '') => { try { return localStorage.getItem(`kinoko_${name}`) ?? fallback; } catch { return fallback; } },
+  set: (name, value) => { try { if (value === '' || value == null) localStorage.removeItem(`kinoko_${name}`); else localStorage.setItem(`kinoko_${name}`, value); } catch { /* private mode */ } applyHabits(); },
+};
+export function applyHabits() {
+  document.documentElement.classList.toggle('calm', habit.get('calm') === '1');
+  document.documentElement.classList.toggle('no-titles', habit.get('titles') === 'off');
+}
+
+/** Says something at the bottom of the screen for five seconds. `action`: { label, run } such as undoing it. */
+export function toast(message, kind = '', action = null) {
+  const box = document.getElementById('toasts');
+  const el = h(`div.toast${kind ? '.' + kind : ''}`, h('span', message), action && h('button', { onclick: () => { gone(); action.run(); } }, action.label), h('button.x', { 'aria-label': 'Melding sluiten', onclick: () => gone() }, icon('x')));
+  let timer = null;
+  const gone = () => { clearTimeout(timer); el.classList.add('out'); setTimeout(() => { el.remove(); if (!box.children.length && box.hidePopover && box.matches(':popover-open')) box.hidePopover(); }, calm() ? 0 : 220); };
+  const wait = () => { clearTimeout(timer); timer = setTimeout(gone, 5000); };
+  el.addEventListener('mouseenter', () => clearTimeout(timer)); el.addEventListener('mouseleave', wait);
+  el.addEventListener('focusin', () => clearTimeout(timer)); el.addEventListener('focusout', wait);
+  while (box.children.length > 2) box.firstElementChild.remove();
+  box.append(el);
+  // The top layer, so that it is seen over a dialog and over a film that fills the screen.
+  if (box.showPopover) { try { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); } catch { /* the message is there all the same */ } }
+  wait();
 }
 /** Runs an async action from a button: disables it meanwhile, shows errors as a toast. */
 export async function act(btn, fn) {
+  const focused = btn && document.activeElement === btn;
   if (btn) btn.disabled = true;
   try { return await fn(); }
   catch (e) { toast(e.message || 'Er ging iets mis.', 'bad'); return undefined; }
-  finally { if (btn) btn.disabled = false; }
+  finally { if (btn) { btn.disabled = false; if (focused && btn.isConnected && document.activeElement === document.body) btn.focus({ preventScroll: true }); } }
 }
 export async function copyText(text, label = 'Gekopieerd') {
   try { await navigator.clipboard.writeText(text); }
@@ -143,31 +200,138 @@ export const fmtTime = (s) => {
   const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
   return hh ? `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${mm}:${String(ss).padStart(2, '0')}`;
 };
-export const fmtRuntime = (min) => (min ? (min >= 60 ? `${Math.floor(min / 60)}u ${min % 60}m` : `${min}m`) : '');
+export const fmtRuntime = (min) => (min ? (min >= 60 ? `${Math.floor(min / 60)} u${min % 60 ? ` ${min % 60} min` : ''}` : `${min} min`) : '');
+/** "nog 51 min"; `sec` seconds left. */
+export const fmtLeft = (sec) => (sec > 0 ? `nog ${fmtRuntime(Math.max(1, Math.round(sec / 60)))}` : '');
 export const fmtBitrate = (b) => (b ? (b >= 1e6 ? `${(b / 1e6).toFixed(1).replace('.', ',')} Mbps` : `${Math.round(b / 1000)} kbps`) : '');
 export const fmtSize = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1).replace('.', ',')} GB` : `${Math.round(b / 1e6)} MB`);
 export const fmtDate = (ts) => (ts ? new Date(ts * 1000).toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'nooit');
 
-// ---- overlay layer (modals, player) ---------------------------------------
+// ---- what lies on top: dialogs, menus, the player ---------------------------
 const layer = () => document.getElementById('layer');
+const lock = () => document.body.classList.toggle('locked', layer().children.length > 0);
+let dialogs = 0;
+/** A dialog; the browser keeps the focus inside and gives it back. `onClose` runs once, however it was closed. */
 export function openModal(content, { small = false, onClose } = {}) {
-  const close = () => { scrim.remove(); if (!layer().children.length) document.body.classList.remove('locked'); document.removeEventListener('keydown', onKey); if (onClose) onClose(); };
-  const onKey = (e) => { if (e.key === 'Escape' && layer().lastElementChild === scrim) close(); };
-  const modal = h(`div.modal${small ? '.small' : ''}`, h('button.icon-btn.modal-close', { onclick: close, 'aria-label': 'Sluiten' }, icon('x')), content);
-  const scrim = h('div.scrim', { onmousedown: (e) => { if (e.target === scrim) close(); } }, modal);
+  let closed = false;
+  const back = document.activeElement;
+  const close = () => {
+    if (closed) return; closed = true;
+    el.close(); setTimeout(() => { el.remove(); lock(); }, calm() ? 0 : 200);
+    if (back && back.isConnected && back !== document.body) back.focus({ preventScroll: true });
+    if (onClose) onClose();
+  };
+  const el = h(`dialog.modal${small ? '.small' : ''}`, content, h('button.icon-btn', { type: 'button', onclick: close, 'aria-label': 'Sluiten' }, icon('x')));
+  const head = el.querySelector('h2'); if (head) { head.id = `dialog-${++dialogs}`; el.setAttribute('aria-labelledby', head.id); }
+  el.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  el.addEventListener('mousedown', (e) => { if (e.target !== el) return; const r = el.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close(); });
+  // Keys are for the dialog, not for the player or the page under it.
+  el.addEventListener('keydown', (e) => e.stopPropagation());
   document.dispatchEvent(new Event('kinoko:layer'));
-  layer().append(scrim); document.body.classList.add('locked'); document.addEventListener('keydown', onKey);
-  return { close, modal };
+  layer().append(el); lock(); el.showModal();
+  return { close, modal: el };
 }
-export function mountLayer(el) { document.dispatchEvent(new Event('kinoko:layer')); layer().append(el); document.body.classList.add('locked'); return () => { el.remove(); if (!layer().children.length) document.body.classList.remove('locked'); }; }
+/** Puts `el` over the page, which cannot be reached until the returned function is called. */
+export function mountLayer(el) {
+  const back = document.activeElement;
+  document.dispatchEvent(new Event('kinoko:layer'));
+  layer().append(el); lock(); app().inert = true;
+  return () => { el.remove(); lock(); if (![...layer().children].some((x) => x.tagName !== 'DIALOG')) app().inert = false; if (back && back.isConnected && back !== document.body) back.focus({ preventScroll: true }); };
+}
 
+/** Asks before something happens: the title is the question, the text says what follows. Resolves to true or false. */
 export function confirmDialog(title, text, okLabel = 'Bevestigen') {
   return new Promise((resolve) => {
     let done = false;
-    const m = openModal(h('div.stack', h('h2', title), h('p.muted', text), h('div.row', { style: { marginTop: '10px' } }, h('span.spacer'),
-      h('button.btn', { onclick: () => m.close() }, 'Annuleren'),
-      h('button.btn.primary', { onclick: () => { done = true; resolve(true); m.close(); } }, okLabel))), { small: true, onClose: () => { if (!done) resolve(false); } });
+    const m = openModal(h('div.stack', h('h2', title), h('p.muted', text), h('div.foot', h('button.btn', { type: 'button', onclick: () => m.close() }, 'Annuleren'),
+      h('button.btn.primary', { type: 'button', autofocus: true, onclick: () => { done = true; m.close(); } }, okLabel))), { small: true, onClose: () => resolve(done) });
   });
+}
+/** Asks for one line of text. Resolves to that text, or null when cancelled; `empty` allows leaving it blank. */
+export function askDialog({ title, text = '', label, value = '', ok, empty = false, maxLength = 200, placeholder = '' }) {
+  return new Promise((resolve) => {
+    let answer = null;
+    const field = h('input.input', { value, maxLength, placeholder, autofocus: true }), problem = h('small.err.hide', { role: 'alert' }, 'Vul eerst iets in.');
+    const m = openModal(h('form.stack', { noValidate: true, onsubmit: (e) => { e.preventDefault(); if (!empty && !field.value.trim()) { problem.classList.remove('hide'); field.setAttribute('aria-invalid', 'true'); field.focus(); return; } answer = field.value.trim(); m.close(); } },
+      h('h2', title), text && h('p.muted', text), h('label.field', h('span', label), field, problem),
+      h('div.foot', h('button.btn', { type: 'button', onclick: () => m.close() }, 'Annuleren'), h('button.btn.primary', ok))), { small: true, onClose: () => resolve(answer) });
+    field.select();
+  });
+}
+
+/**
+ * A menu at a button. `items`: { label, icon, onclick | href, danger, on, note }, '-' for a line, or an element.
+ * Arrow keys walk through it, Escape and a click elsewhere close it.
+ */
+let openedMenu = null;
+export function openMenu(anchor, items) {
+  if (openedMenu) { const same = openedMenu.anchor === anchor; openedMenu.close(); if (same) return null; }
+  const el = h('div.menu', { role: 'menu', tabIndex: -1 }, items.flat().filter(Boolean).map((it) => {
+    if (it === '-') return h('hr');
+    if (it instanceof Node) return it;
+    return h(`${it.href ? 'a' : 'button'}${it.danger ? '.danger' : ''}${it.on ? '.on' : ''}`, { role: 'menuitem', ...(it.href ? { href: it.href } : { type: 'button' }), onclick: () => { close(true); if (it.onclick) it.onclick(); } }, it.icon && icon(it.icon), h('span.grow', it.label), it.note && h('small', it.note), it.on && icon('check'));
+  }));
+  const shade = h('div.menu-shade'), host = anchor.closest('dialog, .player') || document.body;
+  function close(focus = false) {
+    if (openedMenu !== me) return; openedMenu = null;
+    document.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', away); window.removeEventListener('popstate', away); shade.remove();
+    anchor.setAttribute('aria-expanded', 'false'); el.classList.add('out'); el.inert = true; setTimeout(() => el.remove(), calm() ? 0 : 240);
+    if (focus && anchor.isConnected) anchor.focus({ preventScroll: true });
+  }
+  const me = { anchor, close }; openedMenu = me;
+  const away = () => close(), outside = (e) => { if (!el.contains(e.target) && !anchor.contains(e.target)) close(); };
+  el.addEventListener('keydown', (e) => {
+    const all = [...el.querySelectorAll('[role=menuitem]')], i = all.indexOf(document.activeElement);
+    const to = { ArrowDown: all[(i + 1) % all.length], ArrowUp: all[(i - 1 + all.length) % all.length], Home: all[0], End: all[all.length - 1] }[e.key];
+    if (to) { e.preventDefault(); to.focus(); } else if (e.key === 'Escape') { e.preventDefault(); close(true); } else if (e.key === 'Tab') close(true);
+    e.stopPropagation();
+  });
+  host.append(shade, el); anchor.setAttribute('aria-expanded', 'true');
+  const r = anchor.getBoundingClientRect(), w = el.offsetWidth, hgt = el.offsetHeight, up = r.bottom + hgt + 12 > innerHeight && r.top > innerHeight - r.bottom, right = r.left + w + 12 > innerWidth;
+  el.style.left = `${Math.max(8, right ? Math.min(r.right, innerWidth - 8) - w : r.left)}px`;
+  el.style.top = `${Math.max(8, up ? r.top - hgt - 6 : Math.min(r.bottom + 6, innerHeight - hgt - 8))}px`;
+  el.style.transformOrigin = `${right ? '100%' : '0'} ${up ? '100%' : '0'}`;
+  document.addEventListener('pointerdown', outside, true); window.addEventListener('resize', away); window.addEventListener('popstate', away);
+  (el.querySelector('[role=menuitem]') || el).focus({ preventScroll: true });
+  return me;
+}
+
+// ---- what a page shows when there is nothing, or when it went wrong -----------
+export const emptyState = (title, text, ...actions) => h('div.empty', h('h2', title), text && h('p', text), actions.flat().filter(Boolean).length > 0 && h('div.row', actions));
+export const failure = (title, error, retry) => h('div.empty', { role: 'alert' }, h('h2', title), h('p', (error && error.message) || String(error || '')), retry && h('div.row', h('button.btn', { onclick: retry }, icon('refresh'), 'Opnieuw proberen')));
+/** A picture that fades in over its empty place; a picture that is already there simply stands there. */
+export function pic(src, alt = '') {
+  const img = h('img.pic', { alt, loading: 'lazy', decoding: 'async', draggable: false });
+  img.addEventListener('load', () => img.classList.add('in')); img.addEventListener('error', () => img.remove());
+  if (src) img.src = src;
+  if (img.complete && img.naturalWidth) img.classList.add('in');
+  return img;
+}
+/** One line in a list of settings: the name and what it does on the left, the control on the right. */
+export function setting(label, help, control, { full = false } = {}) {
+  const target = control instanceof Node && (control.matches('input, select, textarea') ? control : control.querySelector('input, select, textarea'));
+  if (target && !target.id) target.id = `f${Math.random().toString(36).slice(2, 9)}`;
+  return h(`div.setting${full ? '.full' : ''}`, target ? h('label.label', { htmlFor: target.id }, label) : h('span.label', label), help && h('p', help), h('div.control', control));
+}
+export const toggle = (checked, onchange, props = {}) => h('label.switch', h('input', { type: 'checkbox', role: 'switch', checked, onchange, ...props }), h('i'));
+export const select = (options, value, onchange, props = {}) => h('select.input', { onchange, ...props }, options.map(([v, text]) => h('option', { value: v, selected: String(v) === String(value) }, text)));
+/** Moves the line under a row of tabs to the chosen one. */
+export function slideLine(box, on = box.querySelector('[aria-current], [aria-selected=true]')) {
+  let line = box.querySelector(':scope > .slide');
+  if (!line) box.append(line = h('i.slide'));
+  line.style.transform = on && on.offsetWidth ? `translateX(${on.offsetLeft}px) scaleX(${on.offsetWidth / 100})` : 'scaleX(0)';
+}
+/** Tabs with arrow keys. `items`: [value, label]; `pick(value, direction)`. */
+export function tabs(items, value, pick, label = '') {
+  const box = h('div.tabs', { role: 'tablist', 'aria-label': label });
+  const set = (v) => { for (const b of box.querySelectorAll('button')) { const on = b.dataset.value === String(v); b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; } slideLine(box); };
+  let now = value;
+  const choose = (v) => { const from = items.findIndex(([x]) => x === now), to = items.findIndex(([x]) => x === v); now = v; set(v); pick(v, Math.sign(to - from)); };
+  box.append(items.map(([v, text]) => h('button', { type: 'button', role: 'tab', 'data-value': String(v), onclick: () => choose(v) }, text)));
+  box.addEventListener('keydown', (e) => { const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!step) return; e.preventDefault(); const all = [...box.querySelectorAll('button')], b = all[(all.indexOf(document.activeElement) + step + all.length) % all.length]; b.focus(); b.click(); });
+  set(value); requestAnimationFrame(() => slideLine(box)); if (document.fonts) document.fonts.ready.then(() => slideLine(box));
+  box.set = (v) => { now = v; set(v); };
+  return box;
 }
 
 // ---- router ----------------------------------------------------------------
@@ -177,34 +341,59 @@ export function route(pattern, handler) {
   const re = new RegExp('^' + pattern.replace(/:[a-z]+/gi, (m) => { keys.push(m.slice(1)); return '([^/]+)'; }) + '/?$');
   routes.push({ re, keys, handler });
 }
-export function go(path, { replace = false } = {}) {
-  if (replace) history.replaceState(null, '', path); else history.pushState(null, '', path);
+/** How we came to this page: 'push', 'replace' or 'pop' (back and forward). `key` belongs to this place in the history. */
+export const nav = { how: 'replace', key: 0 };
+const places = new Map(); let nextKey = Date.now();
+/** A page with changes that were not saved can ask first: leaveGuard.ask = async () => true | false. */
+export const leaveGuard = { ask: null, path: '' };
+const remember = () => places.set(nav.key, window.scrollY);
+export async function go(path, { replace = false } = {}) {
+  if (leaveGuard.ask && !(await leaveGuard.ask())) return;
+  leaveGuard.ask = null; remember();
+  nav.how = replace ? 'replace' : 'push'; if (!replace) nav.key = ++nextKey;
+  if (replace) history.replaceState({ key: nav.key }, '', path); else history.pushState({ key: nav.key }, '', path);
   render();
 }
-let cleanup = null;
+let cleanup = null, turn = 0;
 export async function render() {
-  const path = location.pathname;
+  const path = location.pathname, mine = ++turn;
   for (const r of routes) {
     const m = r.re.exec(path);
     if (!m) continue;
     const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
     if (cleanup) { try { cleanup(); } catch { /* view already gone */ } cleanup = null; }
-    window.scrollTo(0, 0);
-    const out = await r.handler(params, new URLSearchParams(location.search));
+    const how = nav.how, made = r.handler(params, new URLSearchParams(location.search));
+    if (how === 'push') window.scrollTo(0, 0);
+    const out = await made;
+    // Somebody was quicker: this page is no longer wanted.
+    if (mine !== turn) { if (typeof out === 'function') { try { out(); } catch { /* gone */ } } return; }
     if (typeof out === 'function') cleanup = out;
+    if (how === 'pop') window.scrollTo(0, places.get(nav.key) || 0);
+    // A new page is read from its title; whoever is typing keeps the field.
+    if (how === 'push' && (document.activeElement === document.body || !document.activeElement)) { const top = app().querySelector('main h1'); if (top) { top.tabIndex = -1; top.focus({ preventScroll: true }); } }
     return;
   }
   go('/', { replace: true });
 }
-window.addEventListener('popstate', render);
+window.addEventListener('popstate', async (e) => {
+  if (leaveGuard.ask) {
+    const to = location.pathname + location.search;
+    history.pushState({ key: nav.key }, '', leaveGuard.path);   // stay here while we ask
+    if (await leaveGuard.ask()) { leaveGuard.ask = null; go(to); }
+    return;
+  }
+  remember(); nav.how = 'pop'; nav.key = (e.state && e.state.key) || 0; render();
+});
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="/"]');
-  if (!a || a.target || e.metaKey || e.ctrlKey || a.hasAttribute('download')) return;
+  if (!a || e.defaultPrevented || a.target || e.metaKey || e.ctrlKey || e.shiftKey || a.hasAttribute('download')) return;
   e.preventDefault(); go(a.getAttribute('href'));
 });
+/** The name of the page in the tab of the browser. */
+export const pageTitle = (text = '') => { const own = state.info && state.info.name && state.info.name !== 'Kinoko' ? `${state.info.name} · Kinoko` : 'Kinoko'; document.title = text ? `${text} · ${own}` : own; };
 
 export const app = () => document.getElementById('app');
-export function setView(...children) { const el = app(); el.replaceChildren(...children.flat().filter(Boolean)); }
+export function setView(...children) { document.body.classList.remove('has-tabs'); app().replaceChildren(...children.flat().filter(Boolean)); }
 
 export function qrSvg(text) {
   const q = window.qrcode(0, 'M'); q.addData(text); q.make();
