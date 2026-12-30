@@ -103,7 +103,10 @@ class _TappableState extends State<Tappable> {
       _area = null;
     }
     widget.onFocus?.call(f);
-    if (f && widget.reveal) Scrollable.ensureVisible(context, alignment: 0.5, duration: K.dur(context, KMotion.base), curve: K.ease);
+    if (f && widget.reveal) {
+      final part = context.getInheritedWidgetOfExactType<_Part>()?.context;
+      Scrollable.ensureVisible(part ?? context, alignment: part == null ? 0.5 : 0, duration: K.dur(context, KMotion.base), curve: K.ease);
+    }
   }
 
   void _press(bool down) {
@@ -148,6 +151,21 @@ class _TappableState extends State<Tappable> {
       ),
     );
   }
+}
+
+/// A part of a page that belongs together: focus on anything in it scrolls to the top of the part.
+class FocusPart extends StatelessWidget {
+  final Widget child;
+  const FocusPart({super.key, required this.child});
+  @override
+  Widget build(BuildContext context) => _Part(context, child: child);
+}
+
+class _Part extends InheritedWidget {
+  final BuildContext context;
+  const _Part(this.context, {required super.child});
+  @override
+  bool updateShouldNotify(_Part old) => false;
 }
 
 /// One white line for all [Tappable]s in [child]: it glides from the one to the next and stays around the
@@ -457,6 +475,7 @@ class KProgress extends StatelessWidget {
         borderRadius: BorderRadius.circular(height / 2),
         child: SizedBox(
           height: height,
+          width: double.infinity,
           child: ColoredBox(color: K.track, child: FractionallySizedBox(alignment: Alignment.centerLeft, widthFactor: value.isFinite ? value.clamp(0.0, 1.0) : 0, child: const ColoredBox(color: K.orchid))),
         ),
       );
@@ -560,7 +579,10 @@ class NetImage extends StatelessWidget {
   final BoxFit fit;
   final String? fallbackText;
   final Alignment alignment;
-  const NetImage(this.path, {super.key, this.fit = BoxFit.cover, this.fallbackText, this.alignment = Alignment.center});
+
+  /// Decoded no wider than this many real pixels, for a large picture on a small machine.
+  final double? most;
+  const NetImage(this.path, {super.key, this.fit = BoxFit.cover, this.fallbackText, this.alignment = Alignment.center, this.most});
 
   @override
   Widget build(BuildContext context) {
@@ -574,7 +596,10 @@ class NetImage extends StatelessWidget {
     if (url == null) return placeholder;
     return LayoutBuilder(builder: (context, box) {
       ImageProvider<Object> image = NetworkImage(url);
-      if (box.hasBoundedWidth && box.hasBoundedHeight && !box.biggest.isEmpty) image = CoverImage(image, box.biggest * MediaQuery.devicePixelRatioOf(context));
+      if (box.hasBoundedWidth && box.hasBoundedHeight && !box.biggest.isEmpty) {
+        final real = box.biggest * MediaQuery.devicePixelRatioOf(context);
+        image = CoverImage(image, most == null ? real : real * math.min(1, most! / real.width));
+      }
       return Image(
         image: image,
         fit: fit,

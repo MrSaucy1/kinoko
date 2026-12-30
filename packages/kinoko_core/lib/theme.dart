@@ -165,8 +165,11 @@ String fmtTime(num seconds) {
 String fmtRuntime(num? minutes) {
   if (minutes == null || minutes <= 0) return '';
   final m = minutes.round();
-  return m >= 60 ? '${m ~/ 60}u ${m % 60}m' : '${m}m';
+  return m < 60 ? '$m min' : m % 60 == 0 ? '${m ~/ 60} u' : '${m ~/ 60} u ${m % 60} min';
 }
+
+/// What is left of a film of [duration] seconds: "nog 51 min".
+String fmtLeft(num position, num duration) => 'nog ${fmtRuntime(((duration - position) / 60).ceil().clamp(1, 9999))}';
 
 String fmtBitrate(num? bps) {
   if (bps == null || bps <= 0) return '';
