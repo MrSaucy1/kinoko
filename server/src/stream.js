@@ -238,10 +238,34 @@ async function startProc(s, startSeg, back) {
 
 /** Holds a remux up while it is far ahead of the viewer; ffmpeg waits for us to read on. */
 async function waitTurn(s, proc, n) {
-  while (s.proc === proc && segStart(s, n) - segStart(s, Math.max(s.lastRequested, s.procStart)) > AHEAD) { s.paused = true; await new Promise((r) => setTimeout(r, 250)); }
+  while (s.proc === proc && farAhead(s, n)) { s.paused = true; await new Promise((r) => setTimeout(r, 250)); }
   if (s.proc === proc) s.paused = false;
 }
 const AHEAD = 180, BEHIND = 300;   // seconds of film kept ready after and before the place the viewer is at
+const NEAR = 2;                    // pieces around a viewer that always stay
+const MB = 1024 * 1024;
+/** The same, in bytes per session: a 4K film fills a small disk long before three minutes are ready. */
+export const SPACE = {
+  ahead: 400 * MB, behind: 200 * MB,
+  /** Fewer bytes left than there should be? Then only what is needed right now is made and kept. */
+  low() {
+    if (Date.now() - measured.at > 2000) {
+      measured.at = Date.now();
+      try { const d = fs.statfsSync(dataPath('transcode')); measured.low = d.bavail * d.bsize < Math.min(1024 * MB, d.blocks * d.bsize / 10); } catch { measured.low = false; }
+    }
+    return measured.low;
+  },
+};
+const measured = { at: 0, low: false };
+const sizeOf = (s, n) => { try { return fs.statSync(segPath(s, n)).size; } catch { return 0; } };
+/** Is piece n further than needed from the viewers? What somebody waits for, and one more, is always made. */
+function farAhead(s, n) {
+  const at = Math.max(s.lastRequested, s.procStart, ...[...s.views].filter((v) => v.waiting).map((v) => v.lastRequested));
+  if (n <= at + 1) return false;
+  if (segStart(s, n) - segStart(s, at) > AHEAD || SPACE.low()) return true;
+  let bytes = 0; for (let k = at + 1; k < n; k++) if ((bytes += sizeOf(s, k)) > SPACE.ahead) return true;
+  return false;
+}
 
 function advanceHead(s) { while (fs.existsSync(segPath(s, s.head + 1))) s.head++; }
 
@@ -386,15 +410,27 @@ function closeSession(s) {
   fs.rm(s.dir, { recursive: true, force: true }, () => {});
 }
 
-/** Throws finished pieces away: all of them, or those the viewer has long passed. They are made again when needed. */
+/**
+ * Throws finished pieces away: all of them, or those out of reach of the viewers, in seconds or in bytes. They are
+ * made again when needed, so going back further than what is kept only takes a moment longer.
+ */
 function sweepPieces(s, all) {
   let names; try { names = fs.readdirSync(s.dir); } catch { return; }
-  const here = segStart(s, s.lastRequested);
-  for (const name of names) {
-    const m = /^(\d{5})\.(?:ts|m4s)$/.exec(name); if (!m) continue;
-    const n = Number(m[1]);
-    // Left behind by an earlier run and out of reach of this one, or well before the viewer.
-    if (all || segStart(s, n) < here - BEHIND || segStart(s, n) > here + AHEAD * 3) fs.rm(path.join(s.dir, name), { force: true }, () => {});
+  const here = [...s.views].filter((v) => Date.now() - v.lastAccess < 60_000).map((v) => v.lastRequested); if (!here.length) here.push(s.lastRequested);
+  const from = Math.min(...here), to = Math.max(...here), low = SPACE.low();
+  const have = names.map((name) => /^(\d{5})\.(?:ts|m4s)$/.exec(name)).filter(Boolean).map((m) => Number(m[1])).sort((x, y) => x - y);
+  const drop = (n) => fs.rm(segPath(s, n), { force: true }, () => {});
+  if (all) { have.forEach(drop); return; }
+  let behind = 0, ahead = 0;
+  for (const n of have.filter((x) => x < from).reverse()) {
+    behind += sizeOf(s, n);
+    if (n < from - NEAR && (low || behind > SPACE.behind || segStart(s, n) < segStart(s, from) - BEHIND)) drop(n);
+  }
+  // Ahead of the viewer the encoder holds itself back; what an earlier run left there is counted here.
+  for (const n of have.filter((x) => x > from + NEAR)) {
+    if (here.some((x) => Math.abs(n - x) <= NEAR)) continue;
+    ahead += sizeOf(s, n);
+    if (segStart(s, n) > segStart(s, to) + AHEAD * 3 || ((low || ahead > SPACE.ahead) && !(s.proc && n >= s.procStart && n <= s.head))) drop(n);
   }
 }
 
@@ -407,14 +443,14 @@ export function tidySessions(t = Date.now()) {
     if (idle > IDLE.forget) { closeSession(s); continue; }
     if (idle > IDLE.clear) { if (s.proc) stopProc(s); if (!s.cleared) { s.cleared = true; sweepPieces(s, true); } continue; }
     s.cleared = false;
-    if (idle > IDLE.stop) { if (s.proc) stopProc(s); continue; }
+    if (idle > IDLE.stop) { if (s.proc) stopProc(s); if (SPACE.low()) sweepPieces(s, true); continue; }
     advanceHead(s);
     sweepPieces(s, false);
     if (!s.proc || s.remux) continue;
-    const ahead = s.head - s.lastRequested;
+    const ahead = s.head - s.lastRequested, low = SPACE.low();
     try {
-      if (!s.paused && ahead > AHEAD / SEG) { s.proc.kill('SIGSTOP'); s.paused = true; }
-      else if (s.paused && ahead < 20) { s.proc.kill('SIGCONT'); s.paused = false; }
+      if (!s.paused && ahead > (low ? NEAR : AHEAD / SEG)) { s.proc.kill('SIGSTOP'); s.paused = true; }
+      else if (s.paused && ahead < (low ? NEAR : 20)) { s.proc.kill('SIGCONT'); s.paused = false; }
     } catch { /* process gone */ }
   }
 }
