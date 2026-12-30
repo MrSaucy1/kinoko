@@ -25,7 +25,7 @@ export function sameOrigin(req) {
   if (host && !/:\d+$/.test(mine) && host.replace(/:\d+$/, '') === mine && signedIn(req)) portTrouble = { origin: new URL(origin).origin, host: mine, at: now() };
   if (told.size < 20 && !told.has(host)) {
     told.add(host);
-    console.warn(`[kinoko] WebSocket vanaf "${host.replace(/[^\w.:[\]-]/g, '')}" geweigerd: dat adres hoort niet bij deze server. Stel het in bij Beheer → Externe toegang, of zet het in KINOKO_ORIGINS.`);
+    console.warn(`[kinoko] WebSocket vanaf "${host.replace(/[^\w.:[\]-]/g, '')}" geweigerd: dat adres hoort niet bij deze server. Stel het in bij Beheer → Toegang van buiten, of zet het in KINOKO_ORIGINS.`);
   }
   return false;
 }

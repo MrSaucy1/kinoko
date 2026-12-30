@@ -167,7 +167,7 @@ export async function searchView(query) {
   }
   if (channels && channels.channels && channels.channels.length) group('Zenders', channels.channels.length, null, h('ul.channels.wrapper', channels.channels.slice(0, 8).map((c) => channelRow(c, playChannel))));
   if (!kids.length) kids.push(h('div.wrapper', emptyState(`Niets gevonden voor “${q}”`, 'Controleer de spelling of probeer een ander woord.', !state.user.kids && h('a.btn', { href: `/verzoeken?q=${encodeURIComponent(q)}` }, 'Vraag deze titel aan'))));
-  box.replaceChildren(h('p.sr', { role: 'status' }, `${titles.total} titels gevonden`), kids);
+  box.replaceChildren(h('p.sr', { role: 'status' }, `${plural(titles.total, 'titel', 'titels')} gevonden`), kids);
   return () => { off(); if (grid) grid.stop(); };
 }
 
