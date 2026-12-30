@@ -20,19 +20,16 @@ void main() {
   test('formatting helpers', () {
     expect(fmtTime(75), '1:15');
     expect(fmtTime(3725), '1:02:05');
-    expect(fmtRuntime(133), '2u 13m');
+    expect(fmtRuntime(133), '2 u 13 min');
     expect(fmtBitrate(4088552), '4,1 Mbps');
     expect(fmtSize(1500000000), '1,5 GB');
   });
 
-  testWidgets('onboarding walks from the intro to the server form', (tester) async {
+  testWidgets('the first start asks for the server at once', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await api.load();
     await tester.pumpWidget(MaterialApp(theme: K.theme(tv: false), home: const OnboardingScreen()));
     await tester.pump(const Duration(milliseconds: 800));
-    expect(find.text('Je eigen streamingdienst'), findsOneWidget);
-    await tester.tap(find.text('Overslaan'));
-    await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Verbind met je server'), findsOneWidget);
     await tester.tap(find.text('Verbinden'));
     await tester.pump(const Duration(milliseconds: 100));
@@ -43,7 +40,7 @@ void main() {
     var taps = 0;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Center(child: PosterCard(const {'title': 'Up'}, width: 120, autofocus: true, onTap: () => taps++)))));
     await tester.pump();
-    expect(find.text('Up'), findsOneWidget); // fallback title when there is no artwork
+    expect(find.text('Up'), findsOneWidget); // the name is always there, once
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     expect(taps, 1);
     await tester.tap(find.byType(Tappable));

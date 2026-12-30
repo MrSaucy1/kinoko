@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kinoko/app.dart';
+import 'package:kinoko/screens/shell.dart';
 import 'package:kinoko/core/api.dart';
 import 'package:kinoko/core/theme.dart';
 import 'package:kinoko/screens/browse.dart';
@@ -25,6 +25,7 @@ Widget tvApp(Widget child) => MaterialApp(
     );
 
 late FakeEngine engine;
+late WidgetTester tester_;
 Future<void> play(WidgetTester tester, FakeServer server, {Json markers = const {}}) async {
   Phone.onWifi = () async => true;
   engine = FakeEngine();
@@ -42,15 +43,49 @@ Future<void> hideControls(WidgetTester tester) async {
 
 void main() {
   group('Home', () {
-    screenTest('the hero moves on without taking the focus away', tv: true, (tester, server) async {
+    String about() => tester_.widget<Text>(find.descendant(of: find.byType(TvAbout), matching: find.byType(Text)).first).data!;
+
+    screenTest('the upper half tells about the card with the focus, after a moment of standing still', tv: true, (tester, server) async {
+      tester_ = tester;
       await tester.pumpWidget(tvApp(const Shell()));
       await tester.settle();
-      expect(focused(), 'Afspelen');
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(seconds: 9));
-        await tester.settle(1000);
-        expect(focused(), 'Afspelen', reason: 'after ${i + 1} changes');
+      expect(focused(), 'T0-0');
+      expect(about(), 'T0-0');
+      for (var i = 0; i < 5; i++) {
+        await tester.sendKeyEvent(right);
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(about(), 'T0-0'); // walking past
       }
+      await tester.settle();
+      expect((focused(), about()), ('T0-5', 'T0-5'));
+      await tester.key(down);
+      await tester.settle();
+      expect((focused(), about()), ('T1-0', 'T1-0'));
+      final top = tester.getTopLeft(find.text('Rij 1')).dy;
+      await tester.key(up);
+      expect(focused(), 'T0-5'); // where it was
+      expect(tester.getTopLeft(find.text('Rij 0')).dy, top); // the chosen row always stands at the same height
+      await tester.pump(const Duration(seconds: 60));
+      expect((focused(), about()), ('T0-5', 'T0-5')); // nothing moves by itself
+    });
+
+    screenTest('the menu only changes the page when asked to', tv: true, (tester, server) async {
+      await tester.pumpWidget(tvApp(const Shell()));
+      await tester.settle();
+      await tester.key(left);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'menu-Home');
+      await tester.key(down);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'menu-Zoeken');
+      expect(find.byType(SearchScreen), findsNothing);
+      await tester.key(ok);
+      expect(find.byType(SearchScreen), findsOneWidget);
+      expect(focused(), 'a');
+      await tester.key(left);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'menu-Zoeken');
+      await tester.key(up);
+      await tester.key(right);
+      expect(focused(), 'T0-0');
+      expect(find.text('Live tv'), findsNothing); // this server has none
     });
 
     screenTest('down through the rows, right along one, and back', tv: true, (tester, server) async {
@@ -100,7 +135,18 @@ void main() {
     await tester.enterText(find.byType(TextField), 'abc');
     await tester.settle();
     await tester.key(down);
+    expect(focused(), 'd'); // right below the middle of the field
+    await tester.key(ok); // the letters write in the field
+    await tester.settle();
+    expect(server.to('GET /api/browse').last.query['q'], 'abcd');
+    for (var i = 0; i < 6; i++) {
+      await tester.key(right);
+    }
     expect(focused(), startsWith('Z'));
+    for (var i = 0; i < 9 && focused().startsWith('Z'); i++) {
+      await tester.key(left);
+    }
+    await tester.key(up);
     await tester.key(up);
     expect(FocusManager.instance.primaryFocus!.context!.findAncestorStateOfType<EditableTextState>(), isNotNull);
   });

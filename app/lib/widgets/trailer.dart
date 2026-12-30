@@ -5,9 +5,10 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import '../core/api.dart';
+import '../core/theme.dart';
 import 'common.dart';
 
-/// Artwork that turns into a muted trailer after a moment, like Netflix.
+/// Artwork that turns into a trailer, when the viewer asks for it.
 ///
 /// The trailer itself is the server's `/trailer.html` page (a chrome-less
 /// YouTube embed) in a WebView; it tells us when there is picture and when
@@ -23,14 +24,14 @@ class TrailerBackdrop extends StatefulWidget {
 
   /// Where the sound button sits; null hides it (tv: nothing to focus on).
   final Alignment? soundButton;
-  const TrailerBackdrop({super.key, required this.trailer, required this.child, this.delay = const Duration(milliseconds: 2500), this.onActive, this.soundButton});
+  const TrailerBackdrop({super.key, required this.trailer, required this.child, this.delay = Duration.zero, this.onActive, this.soundButton});
 
   @override
   State<TrailerBackdrop> createState() => _TrailerBackdropState();
 }
 
 class _TrailerBackdropState extends State<TrailerBackdrop> {
-  static bool _sound = false; // the viewer's choice sticks while the app runs
+  static bool _sound = true; // the viewer's choice sticks while the app runs
   Timer? _wait;
   WebViewController? _web;
   bool _visible = false;
@@ -102,7 +103,7 @@ class _TrailerBackdropState extends State<TrailerBackdrop> {
       if (web != null)
         AnimatedOpacity(
           opacity: _visible ? 1 : 0,
-          duration: const Duration(milliseconds: 900),
+          duration: K.dur(context, KMotion.tint),
           // Pure decoration: never takes touches or remote-control focus.
           child: IgnorePointer(child: ExcludeFocus(child: WebViewWidget(controller: web))),
         ),
@@ -113,7 +114,8 @@ class _TrailerBackdropState extends State<TrailerBackdrop> {
             padding: const EdgeInsets.all(12),
             child: RoundIcon(
               _sound ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-              tooltip: 'Geluid van de trailer',
+              tooltip: _sound ? 'Geluid van de trailer uit' : 'Geluid van de trailer aan',
+              filled: true,
               onTap: () {
                 setState(() => _sound = !_sound);
                 web.runJavaScript("window.kinokoTrailer('${_sound ? 'unmute' : 'mute'}')");

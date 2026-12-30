@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kinoko/app.dart';
+import 'package:kinoko/screens/shell.dart';
 import 'package:kinoko/core/api.dart';
 import 'package:kinoko/screens/browse.dart';
 import 'package:kinoko/screens/detail.dart';
@@ -39,12 +40,12 @@ void main() {
     await tester.pumpWidget(const KinokoApp());
     await tester.settle();
     server.on('GET /api/titles/1', (_) => FakeError(401, 'Niet ingelogd.'));
-    await tester.tap(find.text('Meer info'));
+    await tester.tap(find.bySemanticsLabel('Meer over deze titel'));
     await tester.settle(1000);
     await tester.settle(1000);
     expect(api.signedIn, isFalse);
     expect(find.byType(DetailScreen), findsNothing);
-    expect(find.text('Welkom terug'), findsOneWidget);
+    expect(find.text('Je account op Kinoko.'), findsOneWidget);
   });
 
   screenTest('a channel list that fails says so and can be tried again', (tester, server) async {
@@ -142,7 +143,7 @@ void main() {
 
   screenTest('a row only builds the cards near the screen', (tester, server) async {
     var built = 0;
-    await tester.pumpWidget(app(Shelf(title: 'Rij', height: 150, items: [for (var i = 0; i < 100; i++) movie(i, 'T$i')], builder: (c) {
+    await tester.pumpWidget(app(Shelf(title: 'Rij', width: 100, height: 250, items: [for (var i = 0; i < 100; i++) movie(i, 'T$i')], builder: (c, _, __) {
       built++;
       return PosterCard(c, onTap: () {});
     })));

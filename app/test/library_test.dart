@@ -7,6 +7,7 @@ import 'package:kinoko/player/tracks.dart';
 import 'package:kinoko/screens/browse.dart';
 import 'package:kinoko/screens/detail.dart';
 import 'package:kinoko/screens/home.dart';
+import 'package:kinoko/screens/library.dart';
 import 'package:kinoko/screens/player.dart';
 import 'package:kinoko/screens/profile.dart';
 import 'package:kinoko/services/device.dart';
@@ -105,7 +106,7 @@ void main() {
       await tester.tap(find.text('Seizoen 2'));
       await tester.settle();
       expect(asked(), ['next', '0']);
-      expect(find.text('Afspelen · S2 A1'), findsOneWidget);
+      expect(find.text('Afspelen, S2 A1'), findsOneWidget);
     });
 
     screenTest('a season that fails says so and can be tried again', (tester, server) async {
@@ -148,7 +149,9 @@ void main() {
     });
 
     Future<void> myList(WidgetTester tester) async {
-      await tester.pumpWidget(app(const ProfileScreen()));
+      await tester.pumpWidget(app(const LibraryScreen()));
+      await tester.settle();
+      await tester.tap(find.text('Lijsten'));
       await tester.settle();
       await tester.tap(find.text('Mijn lijst'));
       await tester.settle(1000);

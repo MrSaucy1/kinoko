@@ -88,7 +88,7 @@ Future<void> signIn({Map<String, Object> prefs = const {}}) async {
 }
 
 bool _fonts = false;
-Future<void> _loadFonts() async {
+Future<void> loadFonts() async {
   if (_fonts) return;
   _fonts = true;
   // The real letters, so widths mean something.
@@ -110,7 +110,7 @@ void screenTest(String name, Future<void> Function(WidgetTester, FakeServer) bod
     addTearDown(tester.view.reset);
     tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.runAsync(_loadFonts);
+    await tester.runAsync(loadFonts);
     await signIn();
     final server = FakeServer();
     server.on('GET /api/home', (_) => homeRows());
@@ -139,7 +139,7 @@ extension Settle on WidgetTester {
   }
 }
 
-/// The texts inside whatever has focus; 'NONE' when only a scope has it.
+/// The texts inside whatever has focus, or what it is called; 'NONE' when only a scope has it.
 String focused() {
   final n = FocusManager.instance.primaryFocus;
   final c = n?.context;
@@ -152,5 +152,13 @@ String focused() {
   }
 
   (c as Element).visitChildren(visit);
+  // A card on a tv has its name below it, outside of what has the focus.
+  if (out.isEmpty) {
+    c.visitAncestorElements((e) {
+      final label = e.widget is Semantics ? (e.widget as Semantics).properties.label : null;
+      if (label != null) out.add(label);
+      return label == null;
+    });
+  }
   return out.join('|');
 }

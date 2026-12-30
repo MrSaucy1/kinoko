@@ -5,29 +5,19 @@ import 'package:kinoko_core/about.dart';
 import '../core/api.dart';
 import '../core/theme.dart';
 import '../services/device.dart';
+import '../services/player_prefs.dart';
 import '../widgets/common.dart';
+import '../widgets/page_head.dart';
+import '../widgets/tv.dart';
 import 'admin.dart';
-import 'browse.dart';
 import 'player.dart';
 import 'social.dart';
 import 'watch_night.dart';
 
 /// Asks for a room code and joins that Watch Together session.
 Future<void> joinRoomDialog(BuildContext context, {String? code}) async {
-  final ctl = TextEditingController(text: code ?? '');
   final entered = code ??
-      await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Samen kijken'),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Vul de code in die je kreeg (6 tekens).', style: TextStyle(color: K.muted)),
-            const SizedBox(height: 14),
-            TextField(controller: ctl, autofocus: true, textCapitalization: TextCapitalization.characters, maxLength: 6, style: const TextStyle(fontSize: 26, letterSpacing: 6, fontWeight: FontWeight.w800), onSubmitted: (v) => Navigator.pop(ctx, v)),
-          ]),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuleren')), TextButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('Meekijken'))],
-        ),
-      );
+      await askDialog(context, title: 'Samen kijken', text: 'Vul de code in die je kreeg.', label: 'Code (6 tekens)', ok: 'Meekijken', maxLength: 6, capitalization: TextCapitalization.characters, style: const TextStyle(fontSize: 26, letterSpacing: 6, fontWeight: FontWeight.w700));
   if (entered == null || entered.trim().isEmpty || !context.mounted) return;
   final c = entered.trim().toUpperCase();
   try {
@@ -38,162 +28,144 @@ Future<void> joinRoomDialog(BuildContext context, {String? code}) async {
   }
 }
 
-/// The quality films start in. The original is the best picture; a lower one
-/// is converted by the server and saves data.
-Future<void> _qualitySheet(BuildContext context) => showModalBottomSheet<void>(
-      context: context,
-      useRootNavigator: true,
-      isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: 520),
-      builder: (_) => StatefulBuilder(
-        builder: (context, set) {
-          List<Widget> choice(String title, String current, Future<void> Function(String) save, {bool focus = false}) => [
-                Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 10),
-                Wrap(spacing: 8, runSpacing: 8, children: [
-                  for (final q in qualityLabels.entries) Pill(q.value, selected: q.key == current, autofocus: focus && q.key == current, onTap: () => save(q.key).then((_) => set(() {}))),
-                ]),
-                const SizedBox(height: 18),
-              ];
-          return SafeArea(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(22, 18, 22, 8),
-              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Videokwaliteit', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 14),
-                ...choice(Device.isTv ? 'Standaard' : 'Op wifi', QualityPrefs.wifi, QualityPrefs.setWifi, focus: Device.isTv),
-                if (!Device.isTv) ...choice('Op mobiele data', QualityPrefs.mobile, QualityPrefs.setMobile),
-                const Text('Tijdens het kijken kun je altijd een andere kiezen; die geldt dan ook voor de volgende afleveringen.', style: TextStyle(color: K.muted, fontSize: 13)),
-                const SizedBox(height: 10),
-              ]),
-            ),
-          );
-        },
-      ),
-    );
-
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final u = api.user ?? const {};
-    final pad = Device.isTv ? 48.0 : 16.0;
-    Widget item(IconData icon, String title, String sub, VoidCallback onTap, {bool autofocus = false}) => Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Tappable(
-            radius: 14,
-            autofocus: autofocus,
-            onTap: onTap,
-            child: Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: K.line)),
-              child: Row(children: [
-                Container(width: 42, height: 42, decoration: BoxDecoration(color: K.surface3, borderRadius: BorderRadius.circular(12)), child: Icon(icon, color: K.lilac)),
-                const SizedBox(width: 14),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: const TextStyle(fontWeight: FontWeight.w700)), Text(sub, style: const TextStyle(color: K.muted, fontSize: 13))])),
-                const Icon(Icons.chevron_right_rounded, color: K.faint),
-              ]),
-            ),
-          ),
-        );
-    return SafeArea(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: ListView(padding: EdgeInsets.fromLTRB(pad, 22, pad, 40), children: [
-            Row(children: [
-              Container(
-                width: 64,
-                height: 64,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(gradient: K.gradient, borderRadius: BorderRadius.circular(20)),
-                child: Text((u['name'] ?? '?').toString().characters.first.toUpperCase(), style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w900)),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text((u['name'] ?? '').toString(), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-                  Text('${api.serverName} · ${api.serverUrl}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13)),
-                ]),
-              ),
-            ]),
-            const SizedBox(height: 24),
-            item(Icons.groups_rounded, 'Samen kijken', 'Doe mee met een code van iemand anders', () => joinRoomDialog(context), autofocus: Device.isTv),
-            item(Icons.favorite_rounded, 'Mijn lijst', 'Alles wat je hebt bewaard', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _MyList()))),
-            item(Icons.playlist_play_rounded, 'Lijsten', 'Eigen lijsten, ook om te delen', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ListsScreen()))),
-            item(Icons.auto_awesome_rounded, 'Jouw jaar', 'Kinoko Wrapped: uren, top-titels en genres', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const WrappedScreen()))),
-            if (u['kids'] != true) item(Icons.add_circle_outline_rounded, 'Iets aanvragen', 'Vraag een film of serie aan bij de beheerder', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RequestsScreen()))),
-            item(Icons.casino_rounded, 'Watch Night', 'Dobbel voor drie films die bij het seizoen passen', () => openWatchNight(context)),
-            item(Icons.high_quality_rounded, 'Videokwaliteit', Device.isTv ? 'Hoe films standaard starten' : 'Hoe films standaard starten, op wifi en mobiel', () => _qualitySheet(context)),
-            item(Icons.devices_rounded, 'Apparaten', 'Waar je account is ingelogd; log een apparaat uit', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _Devices()))),
-            item(Icons.verified_user_rounded, 'Tweestapsverificatie', u['twoFactor'] == true ? 'Staat aan' : 'Extra code bij het inloggen', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _TwoFactor()))),
-            if (u['role'] == 'admin') item(Icons.admin_panel_settings_rounded, 'Beheer', 'Bibliotheken, gebruikers, live tv en instellingen van de server', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminScreen()))),
-            item(Icons.info_outline_rounded, 'Over Kinoko', 'Versie van de server en bronnen', () => Navigator.push(context, MaterialPageRoute(builder: (_) => const _About()))),
-            item(Icons.logout_rounded, 'Uitloggen', 'Je blijft verbonden met deze server', () => api.logout()),
-            item(Icons.dns_rounded, 'Andere server', 'Uitloggen en een ander serveradres invullen', () => api.logout(forgetServer: true)),
-            const SizedBox(height: 18),
-            const Center(child: Logo(size: 14)),
+    final u = api.user ?? const {}, tv = Device.isTv;
+    void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
+    Widget item(IconData icon, String title, String sub, VoidCallback onTap, {bool autofocus = false}) => KRow(title, sub: sub, icon: icon, autofocus: autofocus, onTap: onTap);
+    final list = ListView(padding: EdgeInsets.fromLTRB(tv ? tvLeft : 16, tv ? tvTop : 8, tv ? tvEdge : 16, 40), children: [
+      Row(children: [
+        const Avatar(56),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text((u['name'] ?? '').toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: K.page.copyWith(fontSize: 24)),
+            Text('${api.serverName}, ${api.serverUrl}', maxLines: 1, overflow: TextOverflow.ellipsis, style: K.small(tv)),
           ]),
         ),
-      ),
-    );
+      ]),
+      const KGroup('Kijken'),
+      item(Icons.group_outlined, 'Samen kijken', 'Doe mee met een code van iemand anders', () => joinRoomDialog(context), autofocus: tv),
+      item(Icons.casino_outlined, 'Watch Night', 'Dobbel voor drie films die bij het seizoen passen', () => openWatchNight(context)),
+      item(Icons.calendar_today_outlined, 'Jouw jaar', 'Je uren, meest gekeken titels en genres', () => open(const WrappedScreen())),
+      if (u['kids'] != true) item(Icons.add_circle_outline_rounded, 'Iets aanvragen', 'Vraag een film of serie aan bij de beheerder', () => open(const RequestsScreen())),
+      const KGroup('Instellingen'),
+      item(Icons.play_circle_outline_rounded, 'Afspelen', 'Kwaliteit, ondertitels en de volgende aflevering', () => open(const _PlayingSettings())),
+      item(Icons.tune_rounded, 'Uiterlijk', 'Hoeveel er beweegt', () => open(const _LookSettings())),
+      item(Icons.devices_rounded, 'Apparaten', 'Waar je account is ingelogd; log een apparaat uit', () => open(const _Devices())),
+      item(Icons.shield_outlined, 'Tweestapsverificatie', u['twoFactor'] == true ? 'Staat aan' : 'Extra code bij het inloggen', () => open(const _TwoFactor())),
+      if (u['role'] == 'admin') item(Icons.settings_outlined, 'Beheer', tv ? 'Gaat het makkelijkst op een telefoon of computer' : 'Bibliotheken, gebruikers, live tv en instellingen van de server', () => open(const AdminScreen())),
+      item(Icons.info_outline_rounded, 'Over Kinoko', 'Versie van de server en bronnen', () => open(const _About())),
+      const KGroup('Verbinding'),
+      item(Icons.dns_outlined, 'Andere server', 'Uitloggen en een ander serveradres invullen', () => api.logout(forgetServer: true)),
+      item(Icons.logout_rounded, 'Uitloggen', 'Je blijft verbonden met deze server', () => api.logout()),
+    ]);
+    final body = Align(alignment: Alignment.topLeft, child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 720), child: list));
+    return tv ? body : KPage('Profiel', child: body);
   }
 }
 
-class _MyList extends StatefulWidget {
-  const _MyList();
+/// A narrow page of settings.
+class _Settings extends StatelessWidget {
+  final String title;
+  final List<Widget> children;
+  const _Settings(this.title, this.children);
   @override
-  State<_MyList> createState() => _MyListState();
+  Widget build(BuildContext context) => KPage(title, child: Align(alignment: Alignment.topLeft, child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 720), child: ListView(padding: EdgeInsets.fromLTRB(K.pad(Device.isTv), 0, K.pad(Device.isTv), 40), children: children))));
 }
 
-class _MyListState extends State<_MyList> {
-  late Future<List<Json>> _future = _fetch();
+/// One of a few, all of them in sight.
+class _Choice extends StatelessWidget {
+  final String label;
+  final Map<String, String> options;
+  final String now;
+  final ValueChanged<String> onChanged;
+  final bool autofocus;
+  const _Choice(this.label, this.options, this.now, this.onChanged, {this.autofocus = false});
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: K.label),
+          Wrap(spacing: 8, children: [for (final o in options.entries) Pill(o.value, selected: o.key == now, autofocus: autofocus && o.key == now, onTap: () => onChanged(o.key))]),
+        ]),
+      );
+}
 
-  /// Older servers have no list of its own; there it is a row on Home.
-  static Future<List<Json>> _fetch() async {
-    try {
-      final r = await api.get('/api/mylist');
-      if (r['items'] is List) return listOf(r['items']);
-    } on ApiException catch (e) {
-      if (e.status != 404 && e.status != 405) rethrow;
-    }
-    final home = await api.get('/api/home');
-    return listOf(listOf(home['rows']).where((r) => r['id'] == 'mylist').firstOrNull?['items']);
-  }
+/// How films start, before there is a player to ask it in.
+class _PlayingSettings extends StatefulWidget {
+  const _PlayingSettings();
+  @override
+  State<_PlayingSettings> createState() => _PlayingSettingsState();
+}
 
-  void _reload() {
-    if (!mounted) return;
-    setState(() {
-      _future = _fetch();
-    });
+class _PlayingSettingsState extends State<_PlayingSettings> {
+  final _prefs = PlayerPrefs.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _prefs.load();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Mijn lijst', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
-      body: Loader<List<Json>>(future: _future, onRetry: _reload, builder: (context, items) => TitleGrid(items, onChanged: _reload)),
-    );
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: _prefs,
+        builder: (context, _) => _Settings('Afspelen', [
+          const KGroup('Kwaliteit'),
+          _Choice(Device.isTv ? 'Films starten in' : 'Op wifi', qualityLabels, QualityPrefs.wifi, (q) => QualityPrefs.setWifi(q).then((_) => setState(() {})), autofocus: Device.isTv),
+          if (!Device.isTv) _Choice('Op mobiele data', qualityLabels, QualityPrefs.mobile, (q) => QualityPrefs.setMobile(q).then((_) => setState(() {}))),
+          const SizedBox(height: 8),
+          Text('Origineel is het mooist; een lagere kwaliteit zet de server om en scheelt data. Tijdens het kijken kun je altijd een andere kiezen; die geldt dan ook voor de volgende afleveringen.', style: K.small(Device.isTv)),
+          const KGroup('Series'),
+          KSwitchRow('Volgende aflevering vanzelf starten', sub: 'Uit: je kiest zelf als een aflevering klaar is.', value: _prefs.autoNext, onChanged: (v) => _prefs.set('autoNext', v)),
+          const KGroup('Ondertitels'),
+          for (final look in PlayerPrefs.looks.entries) _Choice(look.value.$1, look.value.$2, _prefs[look.key], (v) => _prefs.set(look.key, v)),
+          const SizedBox(height: 8),
+          KSwitchRow('Anderstalige stukken vertalen', sub: 'Ook als ondertitels uit staan.', value: _prefs.forcedSubs, onChanged: (v) => _prefs.set('forcedSubs', v)),
+          const SizedBox(height: 12),
+          Text('Ondertitels en de volgende aflevering gelden voor je account, op al je apparaten.', style: K.small(Device.isTv)),
+        ]),
+      );
+}
+
+class _LookSettings extends StatelessWidget {
+  const _LookSettings();
+  static const _names = {
+    MotionChoice.auto: ('Automatisch', 'Eenvoudiger op een toestel dat het niet bijhoudt. Dat meet Kinoko zelf.'),
+    MotionChoice.full: ('Volledig', 'Alles beweegt.'),
+    MotionChoice.simple: ('Eenvoudig', 'Korte, lichte bewegingen.'),
+    MotionChoice.off: ('Uit', 'Niets schuift of vervaagt.'),
+  };
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Motion.instance,
+        builder: (context, _) {
+          final m = Motion.instance;
+          return _Settings('Uiterlijk', [
+            const KGroup('Beweging'),
+            for (final c in MotionChoice.values)
+              Semantics(
+                inMutuallyExclusiveGroup: true,
+                checked: m.choice == c,
+                child: KRow(_names[c]!.$1, sub: c == MotionChoice.auto && m.choice == c ? '${_names[c]!.$2} Nu: ${m.level == MotionLevel.simple ? 'eenvoudig' : 'volledig'}.' : _names[c]!.$2, autofocus: Device.isTv && m.choice == c, trailing: Icon(m.choice == c ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, color: m.choice == c ? K.orchid : K.line), onTap: () => m.choose(c)),
+              ),
+            const SizedBox(height: 12),
+            Text('Staat bij Toegankelijkheid op je toestel dat animaties uit zijn, dan zijn ze hier ook uit. De grootte van letters volgt de instelling van je toestel.', style: K.small(Device.isTv)),
+          ]);
+        },
+      );
 }
 
 /// Which server this is, and where its texts and pictures come from.
 class _About extends StatelessWidget {
   const _About();
   @override
-  Widget build(BuildContext context) {
-    final pad = Device.isTv ? 48.0 : 16.0;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Over Kinoko', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: ListView(padding: EdgeInsets.fromLTRB(pad, 12, pad, 40), children: const [AboutKinoko()]),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const _Settings('Over Kinoko', [Align(alignment: Alignment.centerLeft, child: Padding(padding: EdgeInsets.only(bottom: 16), child: Logo(size: 20))), AboutKinoko()]);
 }
 
 /// Every place this account is signed in, with a way to sign each one out.
@@ -231,62 +203,41 @@ class _DevicesState extends State<_Devices> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final pad = Device.isTv ? 48.0 : 16.0;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Apparaten', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
-      body: Loader<Json>(
-        future: _future,
-        onRetry: () => setState(() {
-          _future = api.get('/api/auth/sessions');
-        }),
-        builder: (context, d) {
-          final sessions = listOf(d['sessions']);
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: ListView(padding: EdgeInsets.fromLTRB(pad, 12, pad, 40), children: [
-                const Text('Hier is je account ingelogd. Herken je er een niet? Log het uit en wijzig je wachtwoord.', style: TextStyle(color: K.muted)),
-                const SizedBox(height: 16),
-                for (final s in sessions)
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: K.line)),
-                    child: Row(children: [
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Row(children: [
-                            Flexible(child: Text((s['device'] ?? '').toString().isEmpty ? 'Onbekend apparaat' : s['device'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))),
-                            if (s['current'] == true) ...[const SizedBox(width: 8), const Badge2('Dit apparaat')],
-                          ]),
-                          const SizedBox(height: 2),
-                          Text('Laatst gebruikt ${_when(s['last_seen'])}', style: const TextStyle(color: K.muted, fontSize: 13)),
-                        ]),
-                      ),
-                      if (s['current'] != true) ...[
-                        const SizedBox(width: 10),
-                        KButton('Uitloggen', onTap: _busy ? null : () => _run(() => api.delete('/api/auth/sessions/${s['id']}'), 'Apparaat uitgelogd')),
-                      ],
-                    ]),
+  Widget build(BuildContext context) => KPage(
+        'Apparaten',
+        child: Loader<Json>(
+          future: _future,
+          onRetry: () => setState(() {
+            _future = api.get('/api/auth/sessions');
+          }),
+          builder: (context, d) {
+            final sessions = listOf(d['sessions']), tv = Device.isTv;
+            return Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: ListView(padding: EdgeInsets.fromLTRB(K.pad(tv), 4, K.pad(tv), 40), children: [
+                  const Text('Hier is je account ingelogd. Herken je er een niet? Log het uit en wijzig je wachtwoord.', style: TextStyle(color: K.muted)),
+                  const SizedBox(height: 8),
+                  for (final s in sessions)
+                    KRow(
+                      (s['device'] ?? '').toString().isEmpty ? 'Onbekend apparaat' : s['device'].toString(),
+                      sub: 'Laatst gebruikt ${_when(s['last_seen'])}',
+                      trailing: s['current'] == true ? const Badge2('Dit apparaat', best: true) : KButton('Uitloggen', onTap: _busy ? null : () => _run(() => api.delete('/api/auth/sessions/${s['id']}'), 'Apparaat uitgelogd')),
+                    ),
+                  const SizedBox(height: 24),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: KButton('Overal anders uitloggen', icon: Icons.logout_rounded, autofocus: tv, onTap: _busy || sessions.length < 2 ? null : () => _run(() => api.post('/api/auth/sessions/revoke-others', const {}), 'Alle andere apparaten zijn uitgelogd')),
                   ),
-                const SizedBox(height: 8),
-                KButton(
-                  'Overal anders uitloggen',
-                  icon: Icons.logout_rounded,
-                  expand: true,
-                  autofocus: Device.isTv,
-                  onTap: _busy || sessions.length < 2 ? null : () => _run(() => api.post('/api/auth/sessions/revoke-others', const {}), 'Alle andere apparaten zijn uitgelogd'),
-                ),
-                const SizedBox(height: 14),
-                Text('Een apparaat dat ${d['idleDays'] ?? 90} dagen niet is gebruikt, wordt vanzelf uitgelogd.', style: const TextStyle(color: K.faint, fontSize: 13)),
-              ]),
-            ),
-          );
-        },
-      ),
-    );
-  }
+                  const SizedBox(height: 12),
+                  Text('Een apparaat dat ${d['idleDays'] ?? 90} dagen niet is gebruikt, wordt vanzelf uitgelogd.', style: K.small(tv)),
+                ]),
+              ),
+            );
+          },
+        ),
+      );
 }
 
 /// Two-factor sign-in: copy the key into an authenticator app, confirm with a
@@ -322,19 +273,25 @@ class _TwoFactorState extends State<_TwoFactor> {
   }
 
   @override
+  void dispose() {
+    _code.dispose();
+    _pass.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final pad = Device.isTv ? 48.0 : 16.0;
-    const gap = SizedBox(height: 14);
+    const gap = SizedBox(height: 16);
     final List<Widget> children;
     if (_recovery != null) {
       children = [
-        const Text('Tweestapsverificatie staat aan', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+        const Text('Tweestapsverificatie staat aan', style: K.heading),
         gap,
         const Text('Bewaar deze herstelcodes op een veilige plek. Elke code werkt één keer als je je telefoon kwijt bent. Ze worden niet opnieuw getoond.', style: TextStyle(color: K.muted)),
         gap,
         Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: K.line)),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: K.surface2, borderRadius: BorderRadius.circular(K.rControl)),
           child: SelectableText(_recovery!.join('\n'), style: const TextStyle(fontFamily: 'monospace', height: 1.7)),
         ),
         gap,
@@ -346,9 +303,9 @@ class _TwoFactorState extends State<_TwoFactor> {
       children = [
         const Text('Staat aan: bij het inloggen vraagt Kinoko om een code uit je authenticator-app.', style: TextStyle(color: K.muted)),
         gap,
-        TextField(controller: _pass, obscureText: true, decoration: const InputDecoration(labelText: 'Wachtwoord')),
+        KField('Wachtwoord', controller: _pass, obscure: true),
         gap,
-        TextField(controller: _code, autocorrect: false, decoration: const InputDecoration(labelText: 'Code uit de app (of een herstelcode)')),
+        KField('Code uit de app', controller: _code, help: 'Of een herstelcode'),
         gap,
         KButton('Uitzetten', expand: true, busy: _busy, onTap: () => _run(() async {
               await api.post('/api/auth/2fa/disable', {'password': _pass.text, 'code': _code.text.trim()});
@@ -373,14 +330,14 @@ class _TwoFactorState extends State<_TwoFactor> {
         const Text('Voeg in je authenticator-app een account toe met deze sleutel (type: tijdgebaseerd):', style: TextStyle(color: K.muted)),
         gap,
         Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: K.line)),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: K.surface2, borderRadius: BorderRadius.circular(K.rControl)),
           child: SelectableText(_secret!, style: const TextStyle(fontFamily: 'monospace', fontSize: 16, letterSpacing: 1.2)),
         ),
         gap,
         KButton('Sleutel kopiëren', icon: Icons.copy_rounded, onTap: () => _copy(_secret!, 'Sleutel gekopieerd')),
         gap,
-        TextField(controller: _code, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Vul de code in die de app nu toont')),
+        KField('Code die de app nu toont', controller: _code, keyboardType: TextInputType.number),
         gap,
         KButton('Aanzetten', primary: true, expand: true, busy: _busy, onTap: () => _run(() async {
               final r = await api.post('/api/auth/2fa/enable', {'code': _code.text.trim()});
@@ -389,10 +346,6 @@ class _TwoFactorState extends State<_TwoFactor> {
             })),
       ];
     }
-    return Scaffold(
-      appBar: AppBar(title: const Text('Tweestapsverificatie', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
-      body: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560), child: ListView(padding: EdgeInsets.fromLTRB(pad, 12, pad, 40), children: children))),
-    );
+    return _Settings('Tweestapsverificatie', [const SizedBox(height: 4), ...children]);
   }
 }
-
