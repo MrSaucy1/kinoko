@@ -1,4 +1,4 @@
-import { api, h, parseData, state, route, render, go, setView, setToken, act, toast, icon, logo, applyHabits, copyText, emptyState, pageTitle, nav } from './core.js';
+import { api, h, parseData, state, route, render, go, setView, setToken, act, toast, icon, logo, applyHabits, copyText, emptyState, pageTitle, nav, deviceName } from './core.js';
 import { homeView, gridView, browseView, searchView, collectionsView, myListView, listsView, listView, wrappedView, sharedWrappedView, requestsView } from './views.js';
 import { titleView } from './title.js';
 import { liveView } from './live.js';
@@ -24,7 +24,7 @@ function loginView(_, query) {
   const codeField = h('label.field.hide', h('span', 'Code uit je authenticator-app'), code, h('small', 'Geen toegang tot de app? Vul een herstelcode in.'));
   pageTitle('Inloggen');
   auth('form', { onsubmit: (e) => { e.preventDefault(); problem.set(''); act(e.submitter, async () => {
-    let r; try { r = await api('/api/auth/login', { method: 'POST', body: { name: name.value, password: pass.input.value, device: 'Web', ...(code.value.trim() && { code: code.value.trim() }) } }); }
+    let r; try { r = await api('/api/auth/login', { method: 'POST', body: { name: name.value, password: pass.input.value, device: deviceName(), ...(code.value.trim() && { code: code.value.trim() }) } }); }
     catch (err) { problem.set(err.message); (codeField.classList.contains('hide') ? pass.input : code).focus(); return; }
     if (r.totpRequired) { codeField.classList.remove('hide'); code.required = true; code.focus(); return; }
     setToken(r.token); state.user = r.user; connectEvents();
@@ -40,7 +40,7 @@ async function joinView({ code }) {
   if (!inv.valid) { auth('div', {}, h('h1', 'Uitnodiging verlopen'), h('p', 'Deze link is niet (meer) geldig. Vraag de beheerder om een nieuwe.'), h('a.btn', { href: '/login' }, 'Naar inloggen')); return; }
   const problem = problemLine(), name = h('input.input', { autocomplete: 'username', autocapitalize: 'none', required: true, minLength: 2, autofocus: true }), pass = passwordInput({ autocomplete: 'new-password', required: true, minLength: 6 });
   auth('form', { onsubmit: (e) => { e.preventDefault(); problem.set(''); act(e.submitter, async () => {
-    let r; try { r = await api('/api/auth/register', { method: 'POST', body: { code, name: name.value, password: pass.input.value, device: 'Web' } }); } catch (err) { problem.set(err.message); return; }
+    let r; try { r = await api('/api/auth/register', { method: 'POST', body: { code, name: name.value, password: pass.input.value, device: deviceName() } }); } catch (err) { problem.set(err.message); return; }
     setToken(r.token); state.user = r.user; connectEvents(); toast(`Welkom, ${r.user.name}`); go('/');
   }); } }, h('h1', `Je bent uitgenodigd voor ${inv.server}`), h('p', 'Kies een naam en wachtwoord om te beginnen met kijken.'), h('div.stack', h('label.field', h('span', 'Naam'), name), h('label.field', h('span', 'Wachtwoord'), pass.box, h('small', 'Minstens 6 tekens.')), problem.el, h('button.btn.primary.lg', 'Account aanmaken')));
 }
@@ -52,11 +52,14 @@ const linkInfoView = () => auth('div', {}, h('h1', 'Dit is een koppellink'), h('
 
 // Live messages from the server for this account (e.g. "continue here?").
 let events = null, eventsFor = '';
+// A page the browser keeps for "back" is not a device to play music on; it returns when the page does.
+window.addEventListener('pagehide', () => { if (events) { events.onclose = null; events.close(); events = null; } });
+window.addEventListener('pageshow', (e) => { if (e.persisted) connectEvents(); });
 export function connectEvents() {
   if (!state.token || (events && eventsFor === state.token && events.readyState <= 1)) return;
   if (events) { events.onclose = null; events.close(); }
   eventsFor = state.token;
-  const ws = events = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/events/ws?token=${encodeURIComponent(state.token)}&device=Web&player=1`);
+  const ws = events = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/events/ws?token=${encodeURIComponent(state.token)}&device=${encodeURIComponent(deviceName())}&player=1`);
   const beat = setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 40_000);
   ws.onmessage = (ev) => {
     let m; try { m = parseData(ev.data); } catch { return; }

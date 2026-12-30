@@ -63,11 +63,11 @@ await app.register(fastifyWebsocket, { options: { maxPayload: 64 * 1024 } });
 // ---- first-run setup ------------------------------------------------------
 app.post('/api/setup', async (req) => {
   if (!needsSetup()) throw new HttpError(403, 'Deze server is al ingesteld.');
-  const { name, password, serverName } = req.body || {};
+  const { name, password, serverName, device } = req.body || {};
   const id = createUser({ name, password, role: 'admin' });
   if (String(serverName || '').trim()) settings.set('server_name', String(serverName).trim().slice(0, 40));
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
-  return { token: createSession(id, 'Web'), user: publicUser(u) };
+  return { token: createSession(id, typeof device === 'string' && device ? device : 'Web'), user: publicUser(u) };
 });
 
 app.get('/api/admin/settings', { preHandler: requireAdmin }, async (req) => ({

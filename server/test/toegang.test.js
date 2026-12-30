@@ -517,3 +517,10 @@ test('a relayed link opens the one thing it was made for, and the original stays
   const g = (await app.inject({ method: 'POST', url: `/api/watch/${room}/play`, headers: { 'x-guest': guest }, payload: {} })).json();
   assert.equal(g.download, undefined); assert.equal(await code(g.url), 200); assert.equal(await code(`${g.url}?download=1`), 403); for (const q of ['download=1&download=0', 'download=0&download=1', 'q=1&download=1&download=1']) assert.equal(await code(`${g.url}?${q}`), 403, q); assert.equal(await code(swap(g.subtitles[0].url, `stream/${T}?download=1`)), 403);
 });
+
+test('links for others carry the public address, unless this server is only used at home', async () => {
+  const boss = mkUser('admin'), me = async () => (await call(app, boss, 'GET', '/api/auth/me')).json().user.shareUrl, was = [settings.get('remote_mode', 'lan'), settings.get('public_url', '')];
+  assert.equal((await call(app, boss, 'PUT', '/api/admin/remote', { mode: 'custom', publicUrl: 'https://kinoko.voorbeeld.nl/' })).statusCode, 200); assert.equal(await me(), 'https://kinoko.voorbeeld.nl');
+  await call(app, boss, 'PUT', '/api/admin/remote', { mode: 'lan' }); assert.equal(await me(), '');
+  settings.set('remote_mode', was[0]); settings.set('public_url', was[1]);
+});

@@ -198,7 +198,7 @@ async function waitForRestart(box) {
 /** `source`: { name } of a stored backup, or { file } picked by the admin. */
 export async function restoreBackup(source, onDone) {
   const what = source.file ? `${source.file.name} (${fmtSize(source.file.size)})` : source.name;
-  if (!(await confirmDialog('Deze back-up terugzetten?', `Alles gaat terug naar ${what}: accounts, voortgang, lijsten en instellingen. Kinoko maakt eerst een kopie van nu. Iedereen moet daarna opnieuw inloggen.`, 'Terugzetten'))) return;
+  if (!(await confirmDialog('Deze back-up terugzetten?', `Alles gaat terug naar ${source.at ? `hoe het was op ${fmtDate(source.at)}` : `wat er in ${what} staat`}: accounts, voortgang, lijsten en instellingen. Kinoko maakt eerst een kopie van nu. Iedereen moet daarna opnieuw inloggen.`, 'Terugzetten'))) return;
   const box = h('div.stack', h('h2', 'Back-up controleren…'), h('p.muted', 'Even geduld.')), m = openModal(box, { small: true });
   try {
     const res = await fetch('/api/admin/backups/restore', { method: 'POST', headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': source.file ? 'application/octet-stream' : 'application/json' }, body: source.file || JSON.stringify({ name: source.name }) });

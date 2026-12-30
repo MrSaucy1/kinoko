@@ -3,6 +3,7 @@
 // recovering from failures is in playback.js; looks are in css/player.css.
 import { api, h, svg, parseData, icon, state, go, toast, act, mountLayer, openModal, fmtTime, fmtBitrate, move, calm, habit, logo, refresh } from './core.js';
 import { inviteDialog } from './views.js';
+import { subtitleLayer } from './subtitles.js';
 import { browserCaps, openMedia, afterFailure, reallyEnded, episodeAfter, untilBack, isAway } from './playback.js';
 
 const Q_LABEL = { original: 'Origineel', 1080: '1080p', 720: '720p', 480: '480p', 360: '360p' };
@@ -72,7 +73,8 @@ export async function startPlayback(opts) {
   const drawVol = () => muteBtn.replaceChildren(icon(video.muted || video.volume === 0 ? 'mute' : 'vol'));
   const overlay = h('div'); // skip / upnext / panels / toasts live here
   const statsBox = h('pre.p-stats.hide');
-  const stage = h('div.stage', video, h('div.p-shade'),
+  const subs = subtitleLayer(video);
+  const stage = h('div.stage', video, h('div.p-shade'), subs.el,
     h('div.p-ui',
       h('div.p-top', h('button.icon-btn', { 'aria-label': 'Terug', onclick: () => close() }, icon('back')), h('div.grow', title, sub),
         !isGuest && h('button', { 'aria-label': room ? 'Uitnodigen' : 'Samen kijken', onclick: () => startRoom() }, icon('users'), word(room ? 'Uitnodigen' : 'Samen kijken')),
@@ -86,6 +88,7 @@ export async function startPlayback(opts) {
     center, statsBox, overlay);
   const el = h('div.player', { role: 'dialog', 'aria-label': 'Videospeler', tabIndex: -1 }, stage);
   const unmount = mountLayer(el);
+  subs.start(el);
   el.focus({ preventScroll: true }); video.volume = Number(vol.value);
 
   // ---- helpers -------------------------------------------------------------
@@ -116,7 +119,11 @@ export async function startPlayback(opts) {
       if (el.classList.contains('idle')) wake(); else if (!video.paused) { clearTimeout(idleTimer); el.classList.add('idle'); }
     });
   }
-  const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen()).catch(() => {});
+  const fullscreen = () => {
+    // iPhones only know a full screen of the film itself, with the controls of the phone.
+    if (!el.requestFullscreen) { if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); return; }
+    (document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen()).catch(() => {});
+  };
 
   function toggle() { if (video.paused) video.play().catch(() => {}); else video.pause(); }
   function jump(d) { video.currentTime = Math.max(0, Math.min(duration() - 1, video.currentTime + d)); wake(); }
@@ -211,10 +218,11 @@ export async function startPlayback(opts) {
   const nextEpisode = () => (episode ? episodeAfter(episodes, episode.id, fileId) : null);
   function goNext() { const next = nextEpisode(); if (next) { report(true); playEpisode(next); } }
   async function playEpisode(next, position = 0) {
+    if (ws && ws.readyState !== 1) { note('De verbinding met de anderen is even weg.'); return; }
     hideUpNext(); upnextDismissed = false;
     episode = next; versions = next.versions; fileId = versions[0].fileId; audio = 0; audioChosen = false; burnSub = undefined; avoid = [];
     if (quality !== 'original' && !versions[0].qualities.includes(quality)) quality = 'original';
-    if (ws) ws.send(JSON.stringify({ t: 'load', fileId })); // room follows through the 'load' broadcast
+    if (ws) { goOn = video.ended || !video.paused; ws.send(JSON.stringify({ t: 'load', fileId })); } // room follows through the 'load' broadcast
     else await load(position);
   }
 
@@ -292,7 +300,7 @@ export async function startPlayback(opts) {
     if (room && play.state && play.state.position > 1 && !position) goal = position = play.state.position;
     for (const t of [...video.querySelectorAll('track')]) t.remove();
     subOffset = Number(play.subOffsetMs) || 0;
-    for (const s of play.subtitles) addTrack(s, false);
+    for (const s of play.subtitles) addTrack(s);
     pickTrack();
     drawMarks();
     media = openMedia(video, play, { position, autoplay, onFail: failed, onBlocked: () => { spinner(false); showPlaying(false); } });
@@ -310,10 +318,7 @@ export async function startPlayback(opts) {
   // ---- subtitles ---------------------------------------------------------------
   const tracks = () => [...video.querySelectorAll('track')];
   const infoOf = (t) => (play.subtitles.find((s) => String(s.id) === t.dataset.id) || {});
-  let shown = null, shownAt = 0;
-  const show = (t) => { shown = t; shownAt = Date.now(); for (const x of tracks()) x.track.mode = x === t ? 'showing' : 'disabled'; setTimeout(syncCues, 300); };
-  // Just after loading, Chrome turns on a track of its own choice as well; two at once is never what was asked.
-  video.textTracks.addEventListener('change', () => { if (Date.now() - shownAt < 4000) for (const x of tracks()) if (x !== shown && x.track.mode === 'showing') x.track.mode = 'disabled'; });
+  const show = (t) => { subs.show(t); setTimeout(syncCues, 300); };
   /** The language that is wanted, whole subtitles first. Off, or not there: only the lines for foreign parts. */
   function pickTrack() {
     const pref = detail && detail.prefs, want = pref && pref.subLang ? (pref.subLang === 'off' ? '' : pref.subLang) : (localStorage.getItem('kinoko_sub') || '');
@@ -327,26 +332,24 @@ export async function startPlayback(opts) {
   }
   function chooseBurn(s) { burnSub = s.index; burnLang = s.lang; localStorage.setItem('kinoko_sub', ''); load(video.currentTime, !video.paused); }
   function toggleSubs() {
-    const on = tracks().find((t) => t.track.mode === 'showing' && !infoOf(t).forced);
+    const on = tracks().find((t) => t === subs.shown && !infoOf(t).forced);
     if (on || (play.burnSub != null && burnLang)) { chooseSub(null, ''); note('Ondertitels uit'); return; }
     const last = tracks().find((t) => !infoOf(t).forced && t.srclang === (lastSub || (navigator.language || 'nl').slice(0, 2))) || tracks().find((t) => !infoOf(t).forced);
     if (last) { chooseSub(last, last.srclang); note(last.label); } else note('Deze versie heeft geen ondertitels.');
   }
-  function addTrack(s, on) {
+  function addTrack(s) {
     const t = h('track', { kind: 'subtitles', label: s.label, srclang: s.lang, src: s.url });
     t.dataset.id = s.id;
     video.append(t);
-    t.track.mode = on ? 'showing' : 'disabled';
+    t.track.mode = 'disabled';
     t.addEventListener('load', syncCues);
     return t;
   }
-  // Timing and height: cues are changed in place; each track remembers how far it was already moved.
+  // Timing: cues are changed in place; each track remembers how far it was already moved.
   function syncCues() {
     for (const el of tracks()) {
       const tr = el.track, diff = (subOffset - (el._moved || 0)) / 1000;
       if (!tr.cues || !tr.cues.length) continue;
-      const lift = prefs.subPosition === 'high' ? -4 : 'auto';
-      if ((el._lift || 'auto') !== lift) { for (const c of [...tr.cues]) if (c.line === 'auto' || c.line === -4) c.line = lift; el._lift = lift; }
       if (!diff) continue;
       for (const c of [...tr.cues]) { c.startTime = Math.max(0, c.startTime + diff); c.endTime = Math.max(0.01, c.endTime + diff); }
       el._moved = subOffset;
@@ -360,7 +363,7 @@ export async function startPlayback(opts) {
   }
   const savePref = (body) => { if (!isGuest && detail && detail.kind === 'show') { detail.prefs = { ...(detail.prefs || {}), ...body }; api(`/api/titles/${detail.id}/prefs`, { method: 'PUT', body }).catch(() => {}); } };
   /** Habits are visible as data-attributes; css/player.css does the rest. */
-  function drawPrefs() { for (const [k] of LOOKS) el.dataset[k] = prefs[k]; syncCues(); drawStats(); }
+  function drawPrefs() { for (const [k] of LOOKS) el.dataset[k] = prefs[k]; subs.place(); drawStats(); }
   function setPref(k, v) {
     prefs[k] = v; drawPrefs();
     if (isGuest) localStorage.setItem('kinoko_player', JSON.stringify(prefs)); else api('/api/player/prefs', { method: 'PUT', body: { [k]: v } }).catch((e) => toast(e.message, 'bad'));
@@ -426,7 +429,7 @@ export async function startPlayback(opts) {
   }
 
   function drawSubs(p, opt, chips, check, cur) {
-    const list = tracks(), active = list.find((t) => t.track.mode === 'showing' && !(infoOf(t).forced && t.dataset.id === String(play.forcedSub))), pictures = play.burnSubs || [];
+    const list = tracks(), active = list.find((t) => t === subs.shown && !(infoOf(t).forced && t.dataset.id === String(play.forcedSub))), pictures = play.burnSubs || [];
     const burning = burnLang ? (burnSub !== undefined ? burnSub : play.burnSub) : null, sound = audioChosen ? audio : play.audioIndex ?? audio;
     const left = h('div', h('h3', 'Ondertiteling'), opt('Uit', !active && burning == null, () => chooseSub(null, '')),
       list.map((t) => opt(t.label, t === active && burning == null, () => chooseSub(t, t.srclang))),
@@ -450,7 +453,7 @@ export async function startPlayback(opts) {
       try {
         const r = await api(`/api/files/${fileId}/subtitles/search?langs=nl,en`);
         results.replaceChildren(r.results.length ? r.results.map((s) => h('button.opt', { onclick: async () => {
-          try { const d = await api(`/api/files/${fileId}/subtitles/download`, { method: 'POST', body: { url: s.url, lang: s.lang } }); play.subtitles.push(d.subtitle); const t = addTrack(d.subtitle, false); chooseSub(t, s.lang); note('Ondertiteling toegevoegd'); panel('subs', true); }
+          try { const d = await api(`/api/files/${fileId}/subtitles/download`, { method: 'POST', body: { url: s.url, lang: s.lang } }); play.subtitles.push(d.subtitle); const t = addTrack(d.subtitle); chooseSub(t, s.lang); note('Ondertiteling toegevoegd'); panel('subs', true); }
           catch (err) { toast(err.message, 'bad'); }
         } }, icon('download'), s.label)) : h('p.p-hint', 'Niets gevonden voor deze titel.'));
       } catch (err) { results.replaceChildren(h('p.p-hint', err.message)); }
@@ -500,7 +503,7 @@ export async function startPlayback(opts) {
   progressTimer = setInterval(() => { if (!video.paused) report(); }, 10_000);
 
   // ---- Watch Together ----------------------------------------------------------
-  let log = null, memberBox = null, guestRow = null;
+  let log = null, memberBox = null, guestRow = null, goOn = false;   // goOn: we asked for the next episode while this one was playing
   // The host decides whether people without an account may join.
   function drawGuests(info) {
     if (!guestRow || !state.user || isGuest || (info.host !== state.user.name && state.user.role !== 'admin')) return;
@@ -529,11 +532,11 @@ export async function startPlayback(opts) {
       h('form.wt-form', { onsubmit: (e) => { e.preventDefault(); if (input.value.trim() && ws) { ws.send(JSON.stringify({ t: 'chat', text: input.value })); input.value = ''; } } }, input, h('button.btn.square', { 'aria-label': 'Versturen' }, icon('chat'))));
     el.append(side);
     const q = room.guest ? `guest=${encodeURIComponent(room.guest)}` : `token=${encodeURIComponent(state.token)}`;
-    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/watch/${room.code}/ws?${q}`);
-    let me = null;
-    ws.onmessage = async (ev) => {
+    let me = null, lost = 0;
+    const open = () => { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/watch/${room.code}/ws?${q}`); ws.onmessage = heard; ws.onclose = dropped; };
+    async function heard(ev) {
       const m = parseData(ev.data);
-      if (m.t === 'hello') { me = m.you; drawMembers(m.room.members); drawGuests(m.room); if (!voting) applyState(m.state); for (const c of m.chat || []) log.append(h('div.msg', h('b', c.from), c.text)); sys(voting ? 'Stem op een film; chatten kan alvast.' : 'Je kijkt nu samen. Iedereen kan pauzeren en spoelen.'); }
+      if (m.t === 'hello') { lost = 0; log.replaceChildren(); me = m.you; if (!voting && m.room.fileId && m.room.fileId !== fileId) { fileId = m.room.fileId; if (m.room.title) detail = { ...(detail || {}), ...(detail && detail.id === m.room.title.id ? {} : m.room.title) }; episode = m.room.episode && (episodes.find((e) => e.id === m.room.episode.id) || m.room.episode); await load(0, false); } drawMembers(m.room.members); drawGuests(m.room); if (!voting) applyState(m.state); for (const c of m.chat || []) log.append(h('div.msg', h('b', c.from), c.text)); sys(voting ? 'Stem op een film; chatten kan alvast.' : 'Je kijkt nu samen. Iedereen kan pauzeren en spoelen.'); }
       else if (m.t === 'vote') { if (voting) drawVote(m.vote); }
       else if (m.t === 'slow') note('Rustig aan, je stuurt te snel achter elkaar.');
       else if (m.t === 'members') { drawMembers(m.members); if (m.joined) sys(`${m.joined} kijkt mee`); if (m.left) sys(`${m.left} is weg`); }
@@ -548,12 +551,23 @@ export async function startPlayback(opts) {
         sys(`${m.by} start ${m.room.episode ? `S${m.room.episode.season} A${m.room.episode.episode}` : 'een andere versie'}`);
         const at = Date.now();
         await load(0, false);
+        // An episode that ran into this one: whoever asked for it starts it, and the others follow.
+        const mine = goOn && m.byId === me; goOn = false;
+        if (mine && play && play.fileId === m.room.fileId && !m.state.playing) video.play().catch(() => {});
         // The others were already watching this: fall in with them.
         if (m.state.playing && play) applyState({ playing: true, position: m.state.position + (Date.now() - at) / 1000 });
       } else if (m.t === 'chat') { log.append(h('div.msg', h('b', m.from), m.text)); log.scrollTop = log.scrollHeight; }
       else if (m.t === 'react') { const f = h('div.float-emoji', { style: { left: `${20 + Math.random() * 60}%` } }, m.emoji); stage.append(f); setTimeout(() => f.remove(), 2700); }
-    };
-    ws.onclose = () => { if (!closed) sys('Verbinding verbroken.'); };
+    }
+    // Sent away, or the room is gone: say so. A connection that merely fell away comes back by itself.
+    function dropped(e) {
+      if (closed) return;
+      const why = e.code === 4003 ? (isGuest ? 'Er mogen geen gasten meer meekijken bij deze kijksessie.' : 'Je account heeft geen toegang tot wat hier nu wordt gekeken.') : e.code === 4001 || e.code === 4004 ? 'Deze kijksessie is afgelopen.' : lost >= 20 ? 'De verbinding met de anderen is weg.' : null;
+      if (why) { sys(why); if (media) { media.close(); media = null; } video.pause(); clearTrouble(); spinner(false); el.classList.remove('idle'); overlay.append(h('div.p-trouble', { role: 'alert' }, h('p', why), h('div.row', h('button.btn', { onclick: () => close() }, 'Terug')))); return; }
+      if (!lost++) sys('De verbinding met de anderen viel weg. Kinoko probeert het opnieuw.');
+      setTimeout(() => { if (!closed) open(); }, Math.min(5000, 500 * 2 ** lost));
+    }
+    open();
     function drawMembers(list) { memberBox.replaceChildren(list.map((u) => h(`div.avatar.${u.avatar}`, { title: u.name + (u.guest ? ' (gast)' : '') }, u.name[0]))); }
   }
 
@@ -580,7 +594,9 @@ export async function startPlayback(opts) {
     let d; try { d = await api('/api/cast/devices'); } catch (e) { list.replaceChildren(h('p.muted', e.message)); return; }
     list.replaceChildren(...(d.devices.length ? d.devices.map((dev) => h('button.pick', { onclick: (e) => act(e.currentTarget, async () => {
       const r = await api(`/api/cast/${dev.id}/play`, { method: 'POST', body: { fileId, quality, position: video.currentTime } });
-      video.pause(); m.close();
+      // The remote is a bar at the bottom of the page, so the player makes way for it.
+      video.pause(); m.close(); close();
+      for (const old of document.querySelectorAll('.offer')) old.remove();
       const ctl = (cmd) => api(`/api/cast/${dev.id}/control`, { method: 'POST', body: { cmd } }).catch((err) => toast(err.message, 'bad'));
       let paused = false;
       const bar = h('div.offer', h('div.grow', h('small', `Speelt op ${r.device}`), h('b', r.title)),
@@ -632,6 +648,7 @@ export async function startPlayback(opts) {
     document.removeEventListener('keydown', onKey);
     if (ws) { ws.onclose = null; ws.close(); }
     if (media) { media.close(); media = null; }
+    subs.stop();
     video.removeAttribute('src'); video.load();
     endSession();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});

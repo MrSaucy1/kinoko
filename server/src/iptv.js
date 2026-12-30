@@ -225,7 +225,7 @@ export async function syncSource(src, { force = false } = {}) {
   try {
     const { channels, guides } = await fetchChannels(src);
     // A provider in trouble answers with an error page or an empty list, and calls it a success.
-    if (!channels.length) throw new Error(src.kind === 'm3u' ? 'Op dit adres staat geen zenderlijst.' : 'De provider gaf een lege zenderlijst.');
+    if (!channels.length) throw new Error(src.kind === 'm3u' ? 'Op dit adres staat geen zenderlijst.' : 'De aanbieder gaf een lege zenderlijst.');
     const had = db.prepare('SELECT COUNT(*) c FROM iptv_channels WHERE source_id = ? AND gone_at IS NULL').get(src.id).c;
     if (!force && had >= 20 && channels.length < had / 2) throw new HttpError(409, `De nieuwe lijst heeft maar ${channels.length} van de ${had} zenders. Er is niets gewijzigd.`);
     applyChannels(src, channels);
@@ -341,7 +341,7 @@ export default async function routes(app) {
       const why = s.error.trim().split('\n').pop() || '';
       stopLive(c.id);
       console.warn('[iptv] zender start niet:', why);
-      throw new HttpError(502, /40[134]|Forbidden|Unauthorized/i.test(why) ? 'De provider weigert deze zender (abonnement verlopen of te veel gelijktijdige kijkers?).' : 'Deze zender geeft op dit moment geen beeld.');
+      throw new HttpError(502, /404|Not Found/i.test(why) ? 'Deze zender bestaat niet meer bij de aanbieder. Werk de zenders bij in het beheer.' : /40[13]|Forbidden|Unauthorized/i.test(why) ? 'De aanbieder weigert deze zender. Is het abonnement verlopen, of kijken er te veel mensen tegelijk?' : 'Deze zender geeft op dit moment geen beeld.');
     }
     return { url: `/api/iptv/live/${c.id}/${sign(req.user, c.id)}/index.m3u8` };
   });
@@ -398,7 +398,7 @@ export default async function routes(app) {
     let r;
     try { r = await fetch(c.url, { headers: { 'User-Agent': 'Kinoko/0.1' }, signal: ctl.signal }); }
     catch { throw new HttpError(502, 'De zender is niet bereikbaar.'); }
-    if (!r.ok || !r.body) throw new HttpError(502, `De provider gaf een fout (${r.status}).`);
+    if (!r.ok || !r.body) throw new HttpError(502, `De aanbieder gaf een fout (${r.status}).`);
     reply.header('Content-Type', liveType(r.headers.get('content-type'))).header('Cache-Control', 'no-store');
     return reply.send(Readable.fromWeb(r.body));
   });

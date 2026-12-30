@@ -27,6 +27,18 @@ export async function api(path, { method = 'GET', body, headers = {} } = {}) {
   return data;
 }
 
+/** A link to send to somebody else: at the public address of this server when it has one. */
+export const linkTo = (path) => `${(state.user && state.user.shareUrl) || location.origin}${path}`;
+/** Where a phone at home finds this server, also when the admin sits at the server itself. `d`: /api/admin/settings. */
+export const homeAddress = (d) => (state.user && state.user.shareUrl) || (/^https?:\/\/(localhost|127\.|\[::1\])/.test(d.currentUrl) && d.lan[0]) || d.currentUrl;
+/** What this browser is called in lists of devices: "Chrome op Windows". */
+export function deviceName(ua = navigator.userAgent, touch = navigator.maxTouchPoints || 0) {
+  const pick = (list) => (list.find(([, re]) => re.test(ua)) || [''])[0];
+  const app = pick([['Edge', /Edg/], ['Opera', /OPR\//], ['Samsung Internet', /SamsungBrowser/], ['Firefox', /Firefox|FxiOS/], ['Chrome', /Chrome|CriOS/], ['Safari', /Safari/]]) || 'Browser';
+  const on = pick([['iPhone', /iPhone/], ['iPad', /iPad/], ['Android', /Android/], ['Windows', /Windows/], ['ChromeOS', /CrOS/], ['Mac', /Mac OS X/], ['Linux', /Linux/]]);
+  return on ? `${app} op ${on === 'Mac' && touch > 1 ? 'iPad' : on}` : app;
+}
+
 export function setToken(t) { state.token = t; if (t) localStorage.setItem('kinoko_token', t); else localStorage.removeItem('kinoko_token'); }
 
 // The views build DOM with nested arrays and `cond && node`. Native append /
@@ -196,9 +208,15 @@ export async function act(btn, fn) {
   finally { if (btn) { btn.disabled = false; if (focused && btn.isConnected && document.activeElement === document.body) btn.focus({ preventScroll: true }); } }
 }
 export async function copyText(text, label = 'Gekopieerd') {
+  let done = true;
   try { await navigator.clipboard.writeText(text); }
-  catch { const t = h('textarea', { value: text }); document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
-  toast(label);
+  catch {
+    // Without https there is no clipboard, only this old way. An open dialog makes the rest of the page unreachable, so it goes in there.
+    const back = document.activeElement, t = h('textarea', { value: text, style: { position: 'fixed', opacity: 0 } });
+    ([...document.querySelectorAll('dialog[open]')].pop() || document.body).append(t); t.select(); done = document.execCommand('copy'); t.remove();
+    if (back && back.focus) back.focus({ preventScroll: true });
+  }
+  if (done) toast(label); else toast('Kopiëren lukt niet in deze browser. Selecteer de tekst en kopieer hem zelf.', 'bad');
 }
 
 export const fmtTime = (s) => {

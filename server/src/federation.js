@@ -315,7 +315,7 @@ export default async function routes(app) {
     if (!cleanUrl) throw new HttpError(400, 'De andere server gaf geen geldig adres door.');
     const wantBack = !!inv.mutual && validKey(key);
     // An address on the home network is fine (two servers in one house); one that leads back to this machine is not.
-    if (wantBack && await isLoopbackUrl(cleanUrl)) throw new HttpError(400, 'Het adres van de server die wil koppelen werkt alleen op die computer zelf. Stel op die server eerst een adres in bij Externe toegang, of open het beheer daar via het netwerkadres.');
+    if (wantBack && await isLoopbackUrl(cleanUrl)) throw new HttpError(400, 'Het adres van de server die wil koppelen werkt alleen op die computer zelf. Stel op die server eerst een adres in bij Toegang van buiten, of open het beheer daar via het netwerkadres.');
     const keyForThem = randomToken(32);
     db.prepare('UPDATE peer_invites SET used = 1 WHERE token = ?').run(inv.token);
     for (const old of db.prepare('SELECT id FROM peers WHERE url = ?').all(cleanUrl)) dropPeer(old.id);

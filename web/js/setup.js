@@ -1,5 +1,5 @@
 // Setting up a new server in four steps: account, folders, access, done. Posters and conversion take care of themselves.
-import { api, h, icon, state, go, setView, act, copyText, qrSvg, setToken, logo, pageTitle } from './core.js';
+import { api, h, icon, state, go, setView, act, copyText, qrSvg, setToken, deviceName, homeAddress, logo, pageTitle } from './core.js';
 import { pageTools } from './admin.js';
 import { libraryList } from './library.js';
 import { remote } from './adminpages.js';
@@ -18,7 +18,7 @@ export function setupView() {
     if (step === 0) {
       const server = h('input.input', { value: 'Kinoko', maxLength: 40 }), name = h('input.input', { autocomplete: 'username', autocapitalize: 'none', required: true, minLength: 2 }), pass = passwordInput({ autocomplete: 'new-password', required: true, minLength: 6 }), problem = h('p.err.hide', { role: 'alert' });
       put('Welkom bij Kinoko', 'Maak eerst je beheerdersaccount. Daarmee beheer je de server en log je in op je apparaten.', h('form.stack', { style: { maxWidth: '400px' }, onsubmit: (e) => { e.preventDefault(); problem.classList.add('hide'); act(e.submitter, async () => {
-        let r; try { r = await api('/api/setup', { method: 'POST', body: { name: name.value, password: pass.input.value, serverName: server.value } }); } catch (err) { problem.textContent = err.message; problem.classList.remove('hide'); return; }
+        let r; try { r = await api('/api/setup', { method: 'POST', body: { name: name.value, password: pass.input.value, serverName: server.value, device: deviceName() } }); } catch (err) { problem.textContent = err.message; problem.classList.remove('hide'); return; }
         setToken(r.token); state.user = r.user; state.info.needsSetup = false; state.info.name = server.value || 'Kinoko'; show(1);
       }); } }, h('label.field', h('span', 'Jouw naam'), name), h('label.field', h('span', 'Wachtwoord'), pass.box, h('small', 'Minstens 6 tekens.')), h('label.field', h('span', 'Naam van je server'), server, h('small', 'Dit zien anderen als je bibliotheken deelt, bijvoorbeeld “Kinoko van Sam”.')), problem, h('button.btn.primary.lg', 'Account maken')));
       name.focus();
@@ -28,7 +28,7 @@ export function setupView() {
       const url = h('span.grow', location.origin), qr = h('div'), hw = h('p.muted');
       put('Je Kinoko staat klaar', 'Installeer de app op je telefoon of tv en vul dit adres in, of kijk meteen hier in de browser.', h('div.row.wrap', { style: { gap: '24px', alignItems: 'flex-start' } }, qr, h('div.grow.stack', { style: { flexBasis: '260px' } }, h('div.codebox', url, h('button.icon-btn', { 'aria-label': 'Adres kopiëren', onclick: () => copyText(url.textContent, 'Adres gekopieerd') }, icon('copy'))), h('p.muted', 'Vrienden of huisgenoten nodig je uit bij Beheer, Gebruikers.'), hw)),
         h('div.wizard-foot', h('button.btn', { type: 'button', onclick: () => show(2) }, 'Terug'), h('button.btn.primary', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/settings', { method: 'PUT', body: { onboarded: true } }); state.onboarded = true; go('/'); }) }, 'Kinoko openen')));
-      api('/api/admin/settings').then((d) => { url.textContent = d.publicUrl || d.currentUrl; qr.replaceChildren(qrSvg(url.textContent)); }).catch(() => {});
+      api('/api/admin/settings').then((d) => { url.textContent = homeAddress(d); qr.replaceChildren(qrSvg(url.textContent)); }).catch(() => {});
       api('/api/admin/transcoding').then((d) => hw.replaceChildren(...(!d.hardware.ffmpeg ? ['ffmpeg ontbreekt op de server. Installeer het, anders kan Kinoko niet scannen of omzetten.'] : d.active === 'none' ? ['Geen videokaart gevonden; Kinoko gebruikt de processor om films om te zetten.'] : [`Films omzetten gebeurt op de videokaart (${d.hardware.backends[d.active].label}).`]))).catch(() => {});
     }
   }
