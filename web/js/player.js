@@ -3,7 +3,7 @@
 // recovering from failures is in playback.js; looks are in css/player.css and app.css.
 import { api, h, svg, parseData, icon, state, go, toast, act, mountLayer, openModal, fmtTime, fmtBitrate } from './core.js';
 import { inviteDialog } from './views.js';
-import { browserCaps, openMedia, afterFailure, reallyEnded, episodeAfter } from './playback.js';
+import { browserCaps, openMedia, afterFailure, reallyEnded, episodeAfter, untilBack, isAway } from './playback.js';
 
 const Q_LABEL = { original: 'Origineel', 1080: '1080p', 720: '720p', 480: '480p', 360: '360p' };
 const METHOD = { direct: 'Origineel bestand', remux: 'Origineel beeld, andere verpakking', transcode: 'Omgezet door de server' };
@@ -26,7 +26,7 @@ export async function startPlayback(opts) {
   let detail = null, episodes = [], episode = null, versions = [];
   let fileId = opts.fileId || null, quality = opts.quality || 'original', audio = 0;
   let play = null, media = null, ws = null, closed = false, loads = 0;
-  let avoid = [], tries = 0, retryTimer = null, goal = 0, wanted = true;   // recovering from failures: where, and whether it should play
+  let avoid = [], tries = 0, away = 0, retryTimer = null, goal = 0, wanted = true;   // recovering from failures: where, and whether it should play
   let burnSub, burnLang = null, lastSub = '';                                 // picture subtitles; undefined = the server decides
   let speed = 1, sleepAt = 0, sleepAtEnd = false, sleepTimer = null, statsTimer = null, chapterTicks = [];
   let subOffset = 0, offsetTimer = null, audioChosen = false, voting = null, voteEl = null, voteTick = null, myVote = null;
@@ -217,9 +217,22 @@ export async function startPlayback(opts) {
     if (next.action === 'again') { spinner(true); retryTimer = setTimeout(() => load(goal, wanted), next.wait); return; }
     trouble(next.busy ? 'De server is nu te druk met andere films om deze om te zetten. Je plek in de film is bewaard; probeer het over een paar minuten opnieuw.' : 'Deze film kan hier nu niet worden afgespeeld.');
   }
+  /** The server is gone for a moment. The place in the film is kept, and it goes on by itself as soon as there is an answer. */
+  function waitForServer() {
+    const wait = untilBack(away++);
+    if (wait === null) { away = 0; trouble('De server is niet bereikbaar. Je plek in de film is bewaard.'); return; }
+    if (!overlay.querySelector('.p-away')) {
+      clearTrouble(); spinner(false); el.classList.remove('idle');
+      overlay.append(h('div.p-trouble.p-away', { role: 'status' }, h('div.spin'), h('p', 'De server is even niet bereikbaar. Zodra hij terug is, gaat de film vanzelf verder op dezelfde plek.'),
+        h('div.row', h('button.btn', { onclick: tryNow }, icon('refresh'), 'Nu proberen'), h('button.btn', { onclick: () => close() }, 'Terug'))));
+    }
+    clearTimeout(retryTimer); retryTimer = setTimeout(() => load(goal, wanted), wait);
+  }
+  const clearTrouble = (all = true) => { for (const x of overlay.querySelectorAll(all ? '.p-trouble' : '.p-trouble:not(.p-away)')) x.remove(); };
+  const tryNow = () => { if (away && !closed) load(goal, wanted); };
+  window.addEventListener('online', tryNow);
   function trouble(text) {
-    spinner(false);
-    for (const x of overlay.querySelectorAll('.p-trouble')) x.remove();
+    spinner(false); clearTrouble();
     const box = h('div.p-trouble', { role: 'alert' }, h('p', text), h('div.row', h('button.btn.primary', { onclick: () => { box.remove(); tries = 0; avoid = []; load(goal); } }, icon('refresh'), 'Opnieuw proberen'), h('button.btn', { onclick: () => close() }, 'Terug')));
     overlay.append(box); el.classList.remove('idle');
   }
@@ -228,8 +241,8 @@ export async function startPlayback(opts) {
   async function load(position = 0, autoplay = true) {
     const mine = ++loads;   // a newer choice overtakes this one
     clearTimeout(retryTimer); goal = position; wanted = autoplay;
-    spinner(true); hideUpNext(); if (skipEl) { skipEl.remove(); skipEl = null; }
-    for (const x of overlay.querySelectorAll('.p-trouble')) x.remove();
+    if (!away) spinner(true); hideUpNext(); if (skipEl) { skipEl.remove(); skipEl = null; }
+    clearTrouble(false);
     if (media) { media.close(); media = null; }
     endSession();
     // A series remembers the audio language somebody picked.
@@ -251,7 +264,8 @@ export async function startPlayback(opts) {
       const again = burnLang && burnSub === undefined && (got.burnSubs || []).find((s) => s.lang === burnLang);
       if (again && got.burnSub !== again.index) { burnSub = again.index; got = await ask(); }
       await prefsReady;
-    } catch (e) { if (mine === loads && !closed) { play = null; trouble(e.message); } return; }
+    } catch (e) { if (mine === loads && !closed) { play = null; if (isAway(e)) waitForServer(); else { away = 0; trouble(e.message); } } return; }
+    away = 0; clearTrouble();
     if (mine !== loads || closed) { if (got.sessionId) fetch(`/api/hls/${got.sessionId}`, { method: 'DELETE' }).catch(() => {}); return; }
     play = got; fileId = play.fileId;
     // In a room the others may be further on already.
@@ -573,10 +587,10 @@ export async function startPlayback(opts) {
   window.addEventListener('pagehide', onLeave);
   document.addEventListener('keydown', onKey);
   // The admin ended this stream: say so and leave the player.
-  const onServer = (e) => { if (e.detail && e.detail.t === 'stopped' && !room) { toast(e.detail.message || 'De beheerder heeft deze stream gestopt.', 'bad'); closed = true; cleanup(); } };
+  const onServer = (e) => { if (e.detail && e.detail.t === 'stopped') { toast(e.detail.message || 'De beheerder heeft deze stream gestopt.', 'bad'); closed = true; cleanup(); if (room) go('/'); } };
   window.addEventListener('kinoko:event', onServer);
   function cleanup() {
-    window.removeEventListener('kinoko:event', onServer); window.removeEventListener('pagehide', onLeave);
+    window.removeEventListener('kinoko:event', onServer); window.removeEventListener('pagehide', onLeave); window.removeEventListener('online', tryNow);
     clearInterval(progressTimer); clearInterval(countdown); clearInterval(voteTick); clearTimeout(idleTimer); clearTimeout(offsetTimer);
     clearTimeout(retryTimer); clearTimeout(waitTimer); clearTimeout(slowTimer); clearTimeout(sleepTimer); clearInterval(statsTimer);
     document.removeEventListener('keydown', onKey);
@@ -666,7 +680,7 @@ export async function joinRoomView({ code }) {
 // ---------------------------------------------------------------------------
 export function playExtra(x) {
   const video = h('video', { autoplay: true, controls: true, playsInline: true });
-  let media = null, session = null, closed = false, tries = 0; const avoid = [];
+  let media = null, session = null, closed = false, tries = 0, away = 0; const avoid = [];
   const el = h('div.player', h('div.stage', video, h('div.p-top', { style: { position: 'absolute', top: 0, left: 0, right: 0, background: 'linear-gradient(#000b, transparent)' } },
     h('button.icon-btn', { 'aria-label': 'Terug', onclick: () => close() }, icon('back')), h('div.grow', h('h2', x.name), h('small', x.label)))));
   const unmount = mountLayer(el);
@@ -678,13 +692,18 @@ export function playExtra(x) {
   function load(position) {
     drop();
     api(`/api/extras/${x.id}/play`, { method: 'POST', body: { caps: browserCaps(), avoid, position } }).then((r) => {
-      session = r.sessionId || null; if (closed) { drop(); return; }
+      away = 0; session = r.sessionId || null; if (closed) { drop(); return; }
       media = openMedia(video, r, { position, onFail: (kind) => {
         const next = afterFailure(r, kind, tries++, avoid), at = video.currentTime || position;
         if (next.action === 'avoid') avoid.push(next.step); else if (next.action === 'stop') { toast(next.busy ? 'De server is nu te druk om deze video om te zetten. Probeer het over een paar minuten opnieuw.' : 'Deze video kan hier niet worden afgespeeld.', 'bad'); close(); return; }
         setTimeout(() => { if (!closed) load(at); }, next.wait || 0);
       } });
-    }).catch((e) => { toast(e.message, 'bad'); close(); });
+    }).catch((e) => {
+      const wait = isAway(e) ? untilBack(away++) : null;
+      if (wait === null || closed) { toast(isAway(e) ? 'De server is niet bereikbaar.' : e.message, 'bad'); close(); return; }
+      if (away === 1) toast('De server is even niet bereikbaar. De video gaat vanzelf verder.', 'bad');
+      setTimeout(() => { if (!closed) load(position); }, wait);
+    });
   }
   load(0);
 }

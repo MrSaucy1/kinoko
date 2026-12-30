@@ -9,7 +9,7 @@ const { db } = await import('../src/db.js');
 const { run, probe, pixelFormat, ffmpegAvailable } = await import('../src/ffmpeg.js');
 const { decide, rangeOf } = await import('../src/decide.js');
 const { readKeyframes, pieces } = await import('../src/keyframes.js');
-const { default: streamRoutes, tidySessions, transcodeSessions, IDLE, pipelines, videoFilter } = await import('../src/stream.js');
+const { default: streamRoutes, tidySessions, transcodeSessions, IDLE, SPACE, pipelines, videoFilter } = await import('../src/stream.js');
 const { default: activityRoutes } = await import('../src/activity.js');
 const { cleanPlay, cleanPlaylist, mediaKind } = await import('../src/peerdata.js');
 
@@ -191,6 +191,25 @@ function pgs(w = 320, h = 180, bw = 200, bh = 24) {
   return Buffer.concat([seg(2, 0x16, [...u16(w), ...u16(h), 0x10, 0, 1, 0x80, 0, 0, 1, 0, 0, 0, 0, ...u16(x), ...u16(y)]), seg(2, 0x17, win), seg(2, 0x14, [0, 0, 1, 81, 240, 90, 255]), seg(2, 0x15, [0, 0, 0, 0xc0, 0, ...u16(len), ...u16(bw), ...u16(bh), ...rle]), seg(2, 0x80, []),
     seg(6, 0x16, [...u16(w), ...u16(h), 0x10, 0, 2, 0, 0, 0, 0]), seg(6, 0x17, win), seg(6, 0x80, [])]);
 }
+test('pieces made ahead and kept behind are bounded in bytes and by the room on the disk, and going back still works', { skip }, async () => {
+  await ff('-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24:d=160,noise=alls=40:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '1500k', '-maxrate', '1500k', '-bufsize', '1500k', '-g', '96', at('groot.mkv'));
+  const f = await add('groot.mkv', 'Groot'), was = { ...SPACE }, made = (box) => fs.readdirSync(box).filter((n) => /m4s$/.test(n)).sort(), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const bytes = (box, test = () => true) => made(box).filter((n) => test(parseInt(n))).reduce((x, n) => x + fs.statSync(path.join(box, n)).size, 0);
+  try {
+    for (const [ahead, behind, low, room] of [[3e6, 2e6, false, 3e6 + 2.5e6], [1e9, 1e9, true, 2.5e6]]) {
+      Object.assign(SPACE, { ahead, behind, low: () => low });
+      const p = (await call(app, ann, 'POST', '/api/play', { fileId: f.fileId, caps: web })).json(), box = newest(), piece = (n) => get(p.url.replace('index.m3u8', `${String(n).padStart(5, '0')}.m4s`)); assert.equal(p.method, 'remux');
+      assert.equal((await piece(0)).statusCode, 200); await wait(1500);
+      assert.ok(bytes(box) < room, `ahead ${bytes(box)}`); assert.ok(made(box).length >= 2);
+      for (let n = 1; n < 30; n++) { const r = await piece(n); assert.equal(r.statusCode, 200, `${n}`); }
+      tidySessions(); await wait(300);
+      assert.ok(bytes(box, (n) => n < 27) < (low ? 1 : behind + 1e6), 'behind'); assert.ok(made(box).includes('00028.m4s'), 'the last seconds stay');
+      for (const n of [28, 3, 4, 30]) { const r = await piece(n); assert.equal(r.statusCode, 200, `back to ${n}`); assert.equal(r.rawPayload.toString('latin1', 4, 8), 'moof'); }
+      await call(app, ann, 'DELETE', `/api/hls/${p.sessionId}`);
+    }
+  } finally { Object.assign(SPACE, was); }
+});
+
 test('picture subtitles are drawn into the picture when asked for, and by themselves for foreign parts', { skip }, async () => {
   fs.writeFileSync(at('p.sup'), pgs());
   await ff('-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=24:d=12', '-f', 'lavfi', '-i', 'sine=d=12', '-copyts', '-i', at('p.sup'), '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-c:s', 'copy', '-metadata:s:a:0', 'language=eng', '-metadata:s:s:0', 'language=eng', '-disposition:s:0', 'forced', at('p.mkv'));

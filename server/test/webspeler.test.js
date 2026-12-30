@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-const { afterFailure, reallyEnded, episodeAfter } = await import(`data:text/javascript;base64,${fs.readFileSync(new URL('../../web/js/playback.js', import.meta.url)).toString('base64')}`);
+const { afterFailure, reallyEnded, episodeAfter, untilBack, isAway } = await import(`data:text/javascript;base64,${fs.readFileSync(new URL('../../web/js/playback.js', import.meta.url)).toString('base64')}`);
 
 test('what the browser cannot show goes one step down each time', () => {
   assert.deepEqual(afterFailure({ method: 'direct', mode: 'direct' }, 'media', 0, []), { action: 'avoid', step: 'direct' });
@@ -26,4 +26,12 @@ test('a stream that breaks off halfway is not a film that was watched', () => {
 test('the next episode is one that was not in the same file, and that is there', () => {
   const ep = (id, ...files) => ({ id, versions: files.map((fileId) => ({ fileId })) }), list = [ep(1, 10), ep(2, 10, 20), ep(3), ep(4, 40)];
   assert.equal(episodeAfter(list, 1, 10).id, 4); assert.equal(episodeAfter(list, 1, 11).id, 2); assert.equal(episodeAfter(list, 4, 40), null); assert.equal(episodeAfter(list, 9, 1), null);
+});
+
+test('a server that is away is asked again for minutes, ever less often; an answer about the film is final', () => {
+  const waits = []; for (let n = 0; untilBack(n) !== null; n++) waits.push(untilBack(n));
+  assert.deepEqual(waits.slice(0, 6), [1000, 2000, 4000, 8000, 10000, 10000]);
+  const total = waits.reduce((x, y) => x + y, 0); assert.ok(total >= 240_000 && total <= 360_000, `${total}`);
+  assert.equal(isAway(new TypeError('Failed to fetch')), true); assert.equal(isAway({ status: 502 }), true);
+  for (const status of [400, 401, 403, 404, 500, 503]) assert.equal(isAway({ status }), false, `${status}`);
 });
