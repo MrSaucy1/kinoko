@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
 /// Where texts, pictures and subtitles come from. Shown when the server does not say it itself
 /// (older ones don't); TMDB asks for its sentence literally.
@@ -33,9 +34,9 @@ class _AboutKinokoState extends State<AboutKinoko> {
   @override
   Widget build(BuildContext context) {
     final about = _about;
-    if (about == null) return const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator(color: K.orchid)));
+    if (about == null) return const KSkeleton(child: KSkeletonList(rows: 3));
     final told = listOf(about['sources']), sources = [for (final s in told.isEmpty ? _sources : told) if (s['used'] != false) s];
-    const small = TextStyle(color: K.muted, fontSize: 13);
+    final small = K.small(Device.isTv);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text([api.serverName, if (about['version'] != null) 'versie ${about['version']}'].join(' · '), style: small),
       for (final s in sources)
@@ -47,6 +48,10 @@ class _AboutKinokoState extends State<AboutKinoko> {
             if ((s['url'] ?? '') != '') Text(s['url'].toString(), style: small),
           ]),
         ),
+      Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Archivo', style: TextStyle(fontWeight: FontWeight.w700)), Text('Lettertype van Omnibus-Type, onder de SIL Open Font License 1.1.', style: small)]),
+      ),
     ]);
   }
 }

@@ -39,7 +39,6 @@ class Session extends ChangeNotifier {
 
   bool get hasServer => serverUrl.isNotEmpty;
   bool get signedIn => token.isNotEmpty && user != null;
-  bool get introSeen => _prefs.getBool('intro_seen') ?? false;
   SharedPreferences get prefs => _prefs;
 
   Future<void> load() async {
@@ -56,8 +55,6 @@ class Session extends ChangeNotifier {
       }
     }
   }
-
-  Future<void> markIntroSeen() => _prefs.setBool('intro_seen', true);
 
   /// The most likely full address for what somebody typed; empty when it is no address.
   static String cleanUrl(String input) => serverAddresses(input).firstOrNull ?? '';

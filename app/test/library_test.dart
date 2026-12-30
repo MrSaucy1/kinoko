@@ -7,6 +7,7 @@ import 'package:kinoko/player/tracks.dart';
 import 'package:kinoko/screens/browse.dart';
 import 'package:kinoko/screens/detail.dart';
 import 'package:kinoko/screens/home.dart';
+import 'package:kinoko/screens/library.dart';
 import 'package:kinoko/screens/player.dart';
 import 'package:kinoko/screens/profile.dart';
 import 'package:kinoko/services/device.dart';
@@ -87,6 +88,16 @@ void main() {
     });
   });
 
+  screenTest('a tv page shows two lines of the story, and all of it under Meer', tv: true, (tester, server) async {
+    server.on('GET /api/titles/5', (_) => movie(5, 'Film', extra: {'versions': [version(1)], 'overview': 'Het hele verhaal.', 'tagline': 'Een zin.'}));
+    await tester.pumpWidget(app(const DetailScreen(5), tv: true));
+    await tester.settle();
+    await tester.tap(find.text('Meer'));
+    await tester.settle();
+    expect(find.text('Een zin.\nHet hele verhaal.'), findsOneWidget);
+    expect(focused(), 'Aan een lijst toevoegen');
+  });
+
   group('seasons', () {
     screenTest('one season at a time; season 0 is called Specials', (tester, server) async {
       server.on('GET /api/titles/7', series);
@@ -105,7 +116,7 @@ void main() {
       await tester.tap(find.text('Seizoen 2'));
       await tester.settle();
       expect(asked(), ['next', '0']);
-      expect(find.text('Afspelen · S2 A1'), findsOneWidget);
+      expect(find.text('Afspelen, S2 A1'), findsOneWidget);
     });
 
     screenTest('a season that fails says so and can be tried again', (tester, server) async {
@@ -148,7 +159,9 @@ void main() {
     });
 
     Future<void> myList(WidgetTester tester) async {
-      await tester.pumpWidget(app(const ProfileScreen()));
+      await tester.pumpWidget(app(const LibraryScreen()));
+      await tester.settle();
+      await tester.tap(find.text('Lijsten'));
       await tester.settle();
       await tester.tap(find.text('Mijn lijst'));
       await tester.settle(1000);
@@ -208,15 +221,13 @@ void main() {
 
         await tester.tap(find.byIcon(Icons.subtitles_rounded));
         await tester.settle();
-        await tester.ensureVisible(find.text('Grootte, kleur en plaats'));
-        await tester.tap(find.text('Grootte, kleur en plaats'));
-        await tester.settle();
-        if (tv) expect(focused(), 'Normaal');
+        if (tv) expect(focused(), 'Uit');
+        await tester.ensureVisible(find.text('Groot'));
         await tester.tap(find.text('Groot'));
         await tester.settle();
         expect(engine.log.last, 'look large');
         expect(server.to('PUT /api/player/prefs').single.body, {'subSize': 'large'});
-        expect(find.text('Weergave van ondertitels'), findsOneWidget); // still open
+        expect(find.text('Zo zien ze eruit'), findsOneWidget); // still open
         expect(tester.takeException(), isNull);
       });
     }

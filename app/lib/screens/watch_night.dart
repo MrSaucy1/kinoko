@@ -8,7 +8,7 @@ import '../widgets/common.dart';
 import 'detail.dart';
 import 'player.dart';
 
-Future<void> openWatchNight(BuildContext context) => Navigator.push(context, PageRouteBuilder(pageBuilder: (_, __, ___) => const WatchNightScreen(), transitionsBuilder: (_, a, __, c) => FadeTransition(opacity: a, child: c), transitionDuration: const Duration(milliseconds: 400)));
+Future<void> openWatchNight(BuildContext context) => Navigator.push(context, PageRouteBuilder(pageBuilder: (_, __, ___) => const WatchNightScreen(), transitionsBuilder: (_, a, __, c) => FadeTransition(opacity: a, child: c), transitionDuration: K.dur(context, KMotion.wide)));
 
 Color _hex(String s) => Color(int.parse(s.replaceFirst('#', 'FF'), radix: 16));
 
@@ -20,7 +20,7 @@ class WatchNightScreen extends StatefulWidget {
 }
 
 class _WatchNightScreenState extends State<WatchNightScreen> with TickerProviderStateMixin {
-  late final AnimationController _sky = AnimationController(vsync: this, duration: const Duration(seconds: 20))..repeat();
+  late final AnimationController _sky = AnimationController(vsync: this, duration: const Duration(seconds: 20));
   late final AnimationController _roll = AnimationController(vsync: this, duration: const Duration(milliseconds: 2800));
   Json? _data;
   String? _error;
@@ -33,6 +33,17 @@ class _WatchNightScreenState extends State<WatchNightScreen> with TickerProvider
   void initState() {
     super.initState();
     _fetch();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Here surprise is the point; but not for who asked for rest.
+    if (Motion.of(context) == MotionLevel.off) {
+      _sky.stop();
+    } else if (!_sky.isAnimating) {
+      _sky.repeat();
+    }
   }
 
   @override
@@ -69,7 +80,11 @@ class _WatchNightScreenState extends State<WatchNightScreen> with TickerProvider
         _loading = false;
         _error = null;
       });
-      _roll.forward(from: 0);
+      if (mounted && Motion.of(context) != MotionLevel.off) {
+        _roll.forward(from: 0);
+      } else {
+        _roll.value = 1;
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -84,18 +99,18 @@ class _WatchNightScreenState extends State<WatchNightScreen> with TickerProvider
   Widget build(BuildContext context) {
     final theme = _data?['theme'] as Json?;
     final colors = strings(theme?['colors']);
-    final a = colors.isNotEmpty ? _hex(colors[0]) : K.orchid, b = colors.length > 1 ? _hex(colors[1]) : K.gold;
+    final a = colors.isNotEmpty ? _hex(colors[0]) : K.orchid, b = colors.length > 1 ? _hex(colors[1]) : K.warn;
     final picks = listOf(_data?['picks']);
     final reel = strings(_data?['reel']);
     return Scaffold(
       body: Stack(fit: StackFit.expand, children: [
-        DecoratedBox(decoration: BoxDecoration(gradient: RadialGradient(center: const Alignment(0, -1.2), radius: 1.5, colors: [a.withValues(alpha: 0.4), const Color(0xFF0B0713)]))),
+        DecoratedBox(decoration: BoxDecoration(gradient: RadialGradient(center: const Alignment(0, -1.2), radius: 1.5, colors: [a.withValues(alpha: 0.4), K.bg]))),
         AnimatedBuilder(animation: _sky, builder: (_, __) => CustomPaint(painter: _ParticlePainter(_particles, _sky.value, (theme?['particle'] ?? 'snow').toString(), a, b))),
         SafeArea(
           child: _error != null
-              ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Text(_error!, style: const TextStyle(color: K.muted)), const SizedBox(height: 16), KButton('Terug', autofocus: true, onTap: () => Navigator.pop(context))]))
+              ? KEmpty('Watch Night lukt nu niet', _error!, actions: [KButton('Opnieuw proberen', icon: Icons.refresh_rounded, autofocus: true, onTap: _fetch), KButton('Terug', onTap: () => Navigator.pop(context))])
               : _data == null
-                  ? const Center(child: CircularProgressIndicator(color: K.orchid))
+                  ? const KSkeleton(child: SizedBox.shrink())
                   : LayoutBuilder(builder: (context, box) {
                       final wide = box.maxWidth > 700;
                       final cardW = math.min((box.maxWidth - 32 - 24) / 3, wide ? box.maxHeight * 0.34 : 170.0);
@@ -104,15 +119,12 @@ class _WatchNightScreenState extends State<WatchNightScreen> with TickerProvider
                         child: ConstrainedBox(
                           constraints: BoxConstraints(minHeight: box.maxHeight - 32),
                           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                            if (!Device.isTv) Align(alignment: Alignment.centerRight, child: RoundIcon(Icons.close_rounded, tooltip: 'Sluiten', onTap: () => Navigator.pop(context))),
-                            const Text('WATCH NIGHT', style: TextStyle(letterSpacing: 5, fontSize: 12, color: K.lilac)),
+                            if (!Device.isTv) Align(alignment: Alignment.centerRight, child: RoundIcon(Icons.close_rounded, tooltip: 'Sluiten', filled: true, onTap: () => Navigator.pop(context))),
+                            const Text('Watch Night', style: TextStyle(fontWeight: FontWeight.w600, color: K.onImage)),
+                            const SizedBox(height: 4),
+                            Text(theme!['name'].toString(), textAlign: TextAlign.center, style: K.film.copyWith(fontSize: wide ? 56 : 46)),
                             const SizedBox(height: 8),
-                            ShaderMask(
-                              shaderCallback: (r) => LinearGradient(colors: [Colors.white, a, b]).createShader(r),
-                              child: Text(theme!['name'].toString(), textAlign: TextAlign.center, style: TextStyle(fontSize: wide ? 56 : 40, fontWeight: FontWeight.w900, letterSpacing: -1.5, color: Colors.white, height: 1)),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(theme['tagline'].toString(), textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFD9CFEE), fontSize: 16)),
+                            Text(theme['tagline'].toString(), textAlign: TextAlign.center, style: K.story.copyWith(color: K.onImage)),
                             SizedBox(height: wide ? 26 : 30),
                             Row(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
                               for (var i = 0; i < picks.length; i++)
@@ -122,11 +134,11 @@ class _WatchNightScreenState extends State<WatchNightScreen> with TickerProvider
                                 ),
                             ]),
                             SizedBox(height: wide ? 22 : 30),
-                            KButton(_loading ? 'Dobbelen…' : 'Opnieuw dobbelen', icon: Icons.casino_rounded, primary: true, busy: _loading, autofocus: Device.isTv, onTap: _fetch),
+                            KButton(_loading ? 'Dobbelen…' : 'Opnieuw dobbelen', icon: Icons.casino_outlined, primary: true, busy: _loading, autofocus: Device.isTv, onTap: _fetch),
                             const SizedBox(height: 10),
-                            KButton('Samen stemmen', icon: Icons.how_to_vote_rounded, onTap: _loading ? null : _voteTogether),
+                            KButton('Samen stemmen', icon: Icons.how_to_vote_outlined, onTap: _loading ? null : _voteTogether),
                             const SizedBox(height: 12),
-                            Text('Gekozen uit ${_data!['poolSize']} films die bij dit moment passen.', style: const TextStyle(color: K.faint, fontSize: 12.5)),
+                            Text('Gekozen uit ${_data!['poolSize']} films die bij dit moment passen.', textAlign: TextAlign.center, style: K.small(Device.isTv)),
                           ]),
                         ),
                       );
@@ -162,7 +174,7 @@ class _Slot extends StatelessWidget {
           final sinceLand = landed ? ((roll.value - end) / 0.12).clamp(0.0, 1.0) : 0.0;
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Tappable(
-              radius: 16,
+              radius: K.rImage,
               onTap: landed ? () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => DetailScreen((pick['id'] as num).toInt()))) : null,
               child: Transform.scale(
                 scale: landed ? 1 + 0.08 * (1 - Curves.easeOut.transform(sinceLand)) : 1,
@@ -170,8 +182,8 @@ class _Slot extends StatelessWidget {
                   height: h,
                   clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: landed && sinceLand < 1 ? Colors.white : K.line, width: landed && sinceLand < 1 ? 2 : 1),
+                    borderRadius: BorderRadius.circular(K.rImage),
+                    border: Border.all(color: landed && sinceLand < 1 ? Colors.white : K.surface3, width: landed && sinceLand < 1 ? 2 : 1),
                     boxShadow: [BoxShadow(color: glow.withValues(alpha: landed ? 0.55 * (1 - sinceLand) + 0.15 : 0.1), blurRadius: 40)],
                   ),
                   child: OverflowBox(
@@ -194,7 +206,7 @@ class _Slot extends StatelessWidget {
               duration: const Duration(milliseconds: 400),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(pick['title'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, height: 1.2)),
-                Text([pick['year'], pick['fit']].where((x) => x != null).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 12)),
+                Text([pick['year'], pick['fit']].where((x) => x != null).join(', '), maxLines: 2, overflow: TextOverflow.ellipsis, style: K.small(Device.isTv).copyWith(color: K.onImage)),
               ]),
             ),
           ]);

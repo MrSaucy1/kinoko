@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
+import '../widgets/page_head.dart';
+import '../widgets/tv.dart';
 import 'player.dart';
 
 class LiveScreen extends StatefulWidget {
@@ -124,75 +127,36 @@ class _LiveScreenState extends State<LiveScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final pad = Device.isTv ? 48.0 : 16.0;
-    if (_error != null) return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Text(_error!, style: const TextStyle(color: K.muted)), const SizedBox(height: 14), KButton('Opnieuw', onTap: _init)]));
-    if (_base == null) return const Center(child: CircularProgressIndicator(color: K.orchid));
-    if (_base!['enabled'] != true) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.live_tv_rounded, size: 56, color: K.faint),
-            const SizedBox(height: 14),
-            const Text('Live tv staat nog uit', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 6),
-            Text('De beheerder kan een IPTV-abonnement of M3U-playlist toevoegen in het beheer van ${api.serverName}.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)),
-          ]),
-        ),
-      );
-    }
-    final groups = _groups;
-    final country = _country;
-    final catList = [
-      Pill('★ Favorieten', selected: _key == 'fav', onTap: () => _open('fav', 'fav=1')),
+    final tv = Device.isTv, left = tv ? tvLeft : 16.0, pad = EdgeInsets.fromLTRB(left, 24, 16, 24);
+    Widget page(Widget child) => SafeArea(bottom: false, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const PageHead('Live tv'), Expanded(child: child)]));
+    if (_error != null) return page(KEmpty('Live tv laadt niet', _error!, padding: pad, actions: [KButton('Opnieuw', icon: Icons.refresh_rounded, autofocus: tv, onTap: _init)]));
+    if (_base == null) return page(const KSkeleton(child: KSkeletonList()));
+    if (_base!['enabled'] != true) return page(KEmpty('Live tv staat nog uit', 'De beheerder kan een IPTV-abonnement of M3U-playlist toevoegen in het beheer van ${api.serverName}.', padding: pad));
+    final groups = _groups, country = _country;
+    final picks = <(String, IconData?, bool, VoidCallback)>[
+      ('Favorieten', Icons.star_outline_rounded, _key == 'fav', () => _open('fav', 'fav=1')),
       if (country == null)
-        for (final g in groups) Pill('${g['name']}  ›', onTap: () => _pickCountry(g))
+        for (final g in groups) ('${g['name']}', Icons.chevron_right_rounded, false, () => _pickCountry(g))
       else ...[
-        if (groups.length > 1) Pill('‹  ${country['name']}', onTap: () => setState(() => _country = null)),
-        for (final c in listOf(country['categories'])) Pill('${c['label'] ?? c['name']}', selected: _key == 'c:${c['name']}', onTap: () => _openCategory(c)),
+        if (groups.length > 1) ('${country['name']}', Icons.arrow_back_rounded, false, () => setState(() => _country = null)),
+        for (final c in listOf(country['categories'])) ('${c['label'] ?? c['name']}', null, _key == 'c:${c['name']}', () => _openCategory(c)),
       ],
     ];
-    final grid = _loading
-        ? const Center(child: CircularProgressIndicator(color: K.orchid))
+    final favourites = _key == 'fav';
+    final list = _loading
+        ? const KSkeleton(child: KSkeletonList())
         : _failed != null
-            ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Text(_failed!, textAlign: TextAlign.center, style: const TextStyle(color: K.muted)), const SizedBox(height: 14), KButton('Opnieuw', icon: Icons.refresh_rounded, onTap: () => _open(_key, _query))]))
-        : _channels.isEmpty
-            ? Center(child: Text(_key == 'fav' ? Device.isTv ? 'Nog geen favorieten. Houd OK ingedrukt op een zender om hem toe te voegen.' : 'Nog geen favorieten. Houd een zender ingedrukt om hem toe te voegen.' : 'Geen zenders gevonden.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)))
-            : GridView.builder(
-                padding: EdgeInsets.fromLTRB(Device.isTv ? 8 : pad, 8, pad, 40),
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 300, mainAxisExtent: 70, crossAxisSpacing: 10, mainAxisSpacing: 10),
-                itemCount: _channels.length,
-                itemBuilder: (context, i) {
-                  final c = _channels[i];
-                  return Tappable(
-                    radius: 12,
-                    focusScale: 1.04,
-                    onTap: () => openPlayer(context, PlayRequest(channel: c)),
-                    onLongPress: () => _toggleFav(c),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: K.line)),
-                      child: Row(children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: SizedBox(
-                            width: 44,
-                            height: 44,
-                            child: c['logo'] == null
-                                ? ColoredBox(color: K.bg, child: Center(child: Text(c['name'].toString().characters.first, style: const TextStyle(color: K.orchid, fontWeight: FontWeight.w800))))
-                                : Image.network(c['logo'].toString(), fit: BoxFit.contain, cacheWidth: 132, errorBuilder: (_, __, ___) => ColoredBox(color: K.bg, child: Center(child: Text(c['name'].toString().characters.first, style: const TextStyle(color: K.orchid, fontWeight: FontWeight.w800))))),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(child: Text(c['name'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
-                        if (c['favorite'] == true) const Icon(Icons.star_rounded, color: K.gold, size: 20),
-                      ]),
-                    ),
+            ? KEmpty('Deze zenders laden niet', _failed!, padding: tv ? const EdgeInsets.all(8) : pad, actions: [KButton('Opnieuw', icon: Icons.refresh_rounded, onTap: () => _open(_key, _query))])
+            : _channels.isEmpty
+                ? KEmpty(favourites ? 'Nog geen favorieten' : 'Geen zenders gevonden', !favourites ? 'Probeer een andere naam of categorie.' : tv ? 'Houd OK ingedrukt op een zender om hem hier te zetten.' : 'Houd een zender ingedrukt, of tik op de ster, om hem hier te zetten.', padding: tv ? const EdgeInsets.all(8) : pad)
+                : GridView.builder(
+                    padding: tv ? const EdgeInsets.fromLTRB(8, 8, tvEdge, 40) : const EdgeInsets.fromLTRB(16, 0, 8, 24),
+                    gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: tv ? 320 : 420, mainAxisExtent: math.max(64, MediaQuery.textScalerOf(context).scale(15) * 1.4 * 2 + 16), crossAxisSpacing: 16),
+                    itemCount: _channels.length,
+                    itemBuilder: (context, i) => _channel(_channels[i]),
                   );
-                },
-              );
     final search = TextField(
-      decoration: const InputDecoration(hintText: 'Zender zoeken', prefixIcon: Icon(Icons.search_rounded, color: K.muted), isDense: true),
+      decoration: const InputDecoration(hintText: 'Zender zoeken', prefixIcon: Icon(Icons.search_rounded)),
       onChanged: (v) {
         _debounce?.cancel();
         _debounce = Timer(const Duration(milliseconds: 400), () {
@@ -200,30 +164,56 @@ class _LiveScreenState extends State<LiveScreen> {
         });
       },
     );
-    if (Device.isTv) {
-      return SafeArea(
-        child: Row(children: [
-          SizedBox(
-            width: 250,
-            child: ListView(padding: const EdgeInsets.fromLTRB(40, 28, 12, 28), children: [
-              Padding(padding: const EdgeInsets.only(bottom: 12), child: search),
-              for (final p in catList) Padding(padding: const EdgeInsets.only(bottom: 8), child: Align(alignment: Alignment.centerLeft, child: p)),
+    if (tv) {
+      return page(Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(
+          width: 312,
+          child: ListView(padding: const EdgeInsets.fromLTRB(tvLeft, 4, 16, 40), children: [
+            Padding(padding: const EdgeInsets.only(bottom: 8), child: search),
+            for (final (label, icon, chosen, onTap) in picks) KRow(label, icon: icon, selected: chosen, divider: false, onTap: onTap),
+          ]),
+        ),
+        Expanded(child: list),
+      ]));
+    }
+    return page(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 4), child: search),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        child: Row(children: [for (final (label, icon, chosen, onTap) in picks) Padding(padding: const EdgeInsets.only(right: 8), child: Pill(label, icon: icon, selected: chosen, onTap: onTap))]),
+      ),
+      Expanded(child: list),
+    ]));
+  }
+
+  Widget _channel(Json c) {
+    final name = c['name'].toString(), favourite = c['favorite'] == true;
+    final letter = Center(child: Text(name.isEmpty ? '?' : name.characters.first, textScaler: TextScaler.noScaling, style: const TextStyle(fontSize: 18, color: K.orchid, fontWeight: FontWeight.w700)));
+    return Row(children: [
+      Expanded(
+        child: Semantics(
+          button: true,
+          child: Tappable(
+            radius: K.rControl,
+            onTap: () => openPlayer(context, PlayRequest(channel: c)),
+            onLongPress: () => _toggleFav(c),
+            child: Row(children: [
+              Container(
+                width: 48,
+                height: 48,
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(color: K.surface2, borderRadius: BorderRadius.circular(K.rControl)),
+                child: ExcludeSemantics(child: c['logo'] == null ? letter : Image.network(c['logo'].toString(), fit: BoxFit.contain, cacheWidth: 132, errorBuilder: (_, __, ___) => letter)),
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: K.label)),
+              if (Device.isTv && favourite) const Padding(padding: EdgeInsets.only(right: 8), child: Icon(Icons.star_rounded, color: K.orchid, size: 20, semanticLabel: 'Favoriet')),
             ]),
           ),
-          Expanded(child: Padding(padding: const EdgeInsets.only(top: 20), child: grid)),
-        ]),
-      );
-    }
-    return SafeArea(
-      child: Column(children: [
-        Padding(padding: EdgeInsets.fromLTRB(pad, 14, pad, 8), child: search),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.symmetric(horizontal: pad, vertical: 6),
-          child: Row(children: [for (final p in catList) Padding(padding: const EdgeInsets.only(right: 8), child: p)]),
         ),
-        Expanded(child: grid),
-      ]),
-    );
+      ),
+      if (!Device.isTv) RoundIcon(favourite ? Icons.star_rounded : Icons.star_outline_rounded, iconSize: 22, active: favourite, tooltip: favourite ? 'Uit favorieten halen' : 'Bij favorieten zetten', onTap: () => _toggleFav(c)),
+    ]);
   }
 }

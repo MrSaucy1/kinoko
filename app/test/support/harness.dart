@@ -88,19 +88,16 @@ Future<void> signIn({Map<String, Object> prefs = const {}}) async {
 }
 
 bool _fonts = false;
-Future<void> _loadFonts() async {
+Future<void> loadFonts() async {
   if (_fonts) return;
   _fonts = true;
-  // The real font, so widths mean something. Part of every Flutter SDK.
+  // The real letters, so widths mean something.
+  Future<ByteData> read(String path) async => ByteData.sublistView(File(path).readAsBytesSync());
+  await (FontLoader(K.font)..addFont(read('../packages/kinoko_core/fonts/archivo.ttf'))).load();
+  // Part of every Flutter SDK.
   final root = Platform.environment['FLUTTER_ROOT'];
-  final dir = Directory('${root ?? File(Platform.resolvedExecutable).parent.parent.parent.parent.path}/bin/cache/artifacts/material_fonts');
-  if (!dir.existsSync()) return;
-  final l = FontLoader('Roboto');
-  for (final f in ['Regular', 'Medium', 'Bold', 'Black']) {
-    final file = File('${dir.path}/Roboto-$f.ttf');
-    if (file.existsSync()) l.addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
-  }
-  await l.load();
+  final icons = '${root ?? File(Platform.resolvedExecutable).parent.parent.parent.parent.path}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf';
+  if (File(icons).existsSync()) await (FontLoader('MaterialIcons')..addFont(read(icons))).load();
 }
 
 /// A widget test signed in to [FakeServer], on a screen of [size].
@@ -113,7 +110,7 @@ void screenTest(String name, Future<void> Function(WidgetTester, FakeServer) bod
     addTearDown(tester.view.reset);
     tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.runAsync(_loadFonts);
+    await tester.runAsync(loadFonts);
     await signIn();
     final server = FakeServer();
     server.on('GET /api/home', (_) => homeRows());
@@ -142,7 +139,7 @@ extension Settle on WidgetTester {
   }
 }
 
-/// The texts inside whatever has focus; 'NONE' when only a scope has it.
+/// The texts inside whatever has focus, or what it is called; 'NONE' when only a scope has it.
 String focused() {
   final n = FocusManager.instance.primaryFocus;
   final c = n?.context;
@@ -155,5 +152,13 @@ String focused() {
   }
 
   (c as Element).visitChildren(visit);
+  // A card on a tv has its name below it, outside of what has the focus.
+  if (out.isEmpty) {
+    c.visitAncestorElements((e) {
+      final label = e.widget is Semantics ? (e.widget as Semantics).properties.label : null;
+      if (label != null) out.add(label);
+      return label == null;
+    });
+  }
   return out.join('|');
 }

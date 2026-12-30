@@ -50,9 +50,19 @@ class _SignInScreenState extends State<SignInScreen> {
         if (!done && mounted) setState(() => _needCode = true);
       });
 
+  bool _showPass = false;
+
+  @override
+  void dispose() {
+    for (final c in [_url, _name, _pass, _code]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    const gap = SizedBox(height: 12);
+    const gap = SizedBox(height: 16);
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -61,42 +71,38 @@ class _SignInScreenState extends State<SignInScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                const Center(child: Mushroom(size: 64)),
-                const SizedBox(height: 14),
-                const Center(child: Logo(size: 20)),
-                if (widget.subtitle.isNotEmpty) Center(child: Padding(padding: const EdgeInsets.only(top: 4), child: Text(widget.subtitle.toUpperCase(), style: const TextStyle(color: K.lilac, letterSpacing: 6, fontSize: 12, fontWeight: FontWeight.w700)))),
-                const SizedBox(height: 30),
+                Row(children: [const Logo(size: 20), if (widget.subtitle.isNotEmpty) Text(' ${widget.subtitle}', style: const TextStyle(fontSize: 20, color: K.muted))]),
+                const SizedBox(height: 32),
                 if (_askServer) ...[
-                  const Text('Waar staat je server?', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 6),
+                  const Text('Waar staat je server?', style: K.page),
+                  const SizedBox(height: 8),
                   const Text('Vul het adres in dat je ook in de browser gebruikt.', style: TextStyle(color: K.muted)),
-                  const SizedBox(height: 18),
-                  TextField(controller: _url, autofocus: true, autocorrect: false, keyboardType: TextInputType.url, textInputAction: TextInputAction.go, onSubmitted: (_) => _connect(), decoration: const InputDecoration(labelText: 'Serveradres', hintText: 'http://192.168.1.10:8096')),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 24),
+                  KField('Serveradres', controller: _url, autofocus: true, keyboardType: TextInputType.url, action: TextInputAction.go, onSubmitted: (_) => _connect(), hint: 'http://192.168.1.10:8096', error: _error),
+                  gap,
                   KButton('Verbinden', primary: true, expand: true, busy: _busy, onTap: _connect),
                 ] else ...[
-                  const Text('Welkom terug', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 6),
-                  Text('Log in op ${api.serverName}.', style: const TextStyle(color: K.muted)),
-                  const SizedBox(height: 18),
-                  TextField(controller: _name, autofocus: true, autocorrect: false, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'Naam')),
+                  const Text('Inloggen', style: K.page),
+                  const SizedBox(height: 8),
+                  Text('Je account op ${api.serverName}.', style: const TextStyle(color: K.muted)),
+                  const SizedBox(height: 24),
+                  KField('Naam', controller: _name, autofocus: true, action: TextInputAction.next),
                   gap,
-                  TextField(controller: _pass, obscureText: true, textInputAction: TextInputAction.go, onSubmitted: (_) => _signIn(), decoration: const InputDecoration(labelText: 'Wachtwoord')),
+                  KField('Wachtwoord', controller: _pass, obscure: !_showPass, action: TextInputAction.go, onSubmitted: (_) => _signIn(), error: _needCode ? null : _error, suffix: IconButton(tooltip: _showPass ? 'Wachtwoord verbergen' : 'Wachtwoord tonen', icon: Icon(_showPass ? Icons.visibility_off_outlined : Icons.visibility_outlined), onPressed: () => setState(() => _showPass = !_showPass))),
                   if (_needCode) ...[
                     gap,
-                    TextField(controller: _code, autofocus: true, autocorrect: false, textInputAction: TextInputAction.go, onSubmitted: (_) => _signIn(), decoration: const InputDecoration(labelText: 'Code uit je authenticator-app', helperText: 'Of een herstelcode')),
+                    KField('Code uit je authenticator-app', controller: _code, autofocus: true, action: TextInputAction.go, onSubmitted: (_) => _signIn(), help: 'Of een herstelcode', error: _error),
                   ],
-                  const SizedBox(height: 18),
+                  gap,
                   KButton('Inloggen', primary: true, expand: true, busy: _busy, onTap: _signIn),
-                  TextButton(
-                    onPressed: () => setState(() {
-                      _askServer = true;
-                      _error = null;
-                    }),
-                    child: const Text('Andere server', style: TextStyle(color: K.muted)),
+                  const SizedBox(height: 8),
+                  Center(
+                    child: KButton('Andere server', quiet: true, onTap: () => setState(() {
+                          _askServer = true;
+                          _error = null;
+                        })),
                   ),
                 ],
-                if (_error != null) Padding(padding: const EdgeInsets.only(top: 14), child: Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: K.bad))),
               ]),
             ),
           ),

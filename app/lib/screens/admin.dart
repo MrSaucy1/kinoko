@@ -5,6 +5,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../core/api.dart';
 import '../core/theme.dart';
+import '../widgets/common.dart';
 
 /// Server management for admins: the server's own admin pages, shown inside
 /// the app and signed in with the app's session.
@@ -81,24 +82,15 @@ class _AdminScreenState extends State<AdminScreen> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Beheer', style: TextStyle(fontWeight: FontWeight.w800)),
+          title: const Text('Beheer'),
           leading: IconButton(icon: const Icon(Icons.close_rounded), tooltip: 'Sluiten', onPressed: () => Navigator.of(context).pop()),
           actions: [IconButton(icon: const Icon(Icons.refresh_rounded), tooltip: 'Opnieuw laden', onPressed: _load)],
         ),
         body: _error != null
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: K.muted)),
-                    const SizedBox(height: 14),
-                    TextButton(onPressed: _load, child: const Text('Opnieuw proberen')),
-                  ]),
-                ),
-              )
+            ? KEmpty('Het beheer laadt niet', _error!, actions: [KButton('Opnieuw proberen', icon: Icons.refresh_rounded, autofocus: Device.isTv, onTap: _load)])
             : Stack(children: [
                 WebViewWidget(controller: _web),
-                if (_loading) const ColoredBox(color: K.bg, child: Center(child: CircularProgressIndicator(color: K.orchid))),
+                if (_loading) const ColoredBox(color: K.bg, child: SizedBox.expand(child: KSkeleton(child: KSkeletonList()))),
               ]),
       ),
     );

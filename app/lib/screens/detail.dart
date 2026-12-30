@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
@@ -9,15 +11,31 @@ import '../services/seasons.dart';
 import 'social.dart';
 import '../widgets/cards.dart';
 import '../widgets/common.dart';
+import '../widgets/page_head.dart';
 import '../widgets/trailer.dart';
+import '../widgets/tv.dart';
 import 'browse.dart';
 import 'player.dart';
 
-Future<void> openDetail(BuildContext context, int id) => Navigator.push(context, MaterialPageRoute(builder: (_) => DetailScreen(id)));
+/// [card]: what is known of the title already; the page shows that while the rest is on its way.
+/// [hero]: the poster grows from the card with that name.
+Future<void> openDetail(BuildContext context, int id, {Json? card, String? hero}) => Navigator.push(context, detailRoute(context, id, card: card, hero: hero));
+
+Route<void> detailRoute(BuildContext context, int id, {Json? card, String? hero}) {
+  final level = Motion.of(context), grows = hero != null && !Device.isTv && level != MotionLevel.off;
+  return PageRouteBuilder<void>(
+    pageBuilder: (_, __, ___) => DetailScreen(id, card: card, hero: grows ? hero : null),
+    transitionDuration: level == MotionLevel.off || Device.isTv && level == MotionLevel.simple ? Duration.zero : grows ? KMotion.hero : KMotion.base,
+    reverseTransitionDuration: level == MotionLevel.off || Device.isTv && level == MotionLevel.simple ? Duration.zero : grows ? KMotion.hero : const Duration(milliseconds: 160),
+    transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: grows ? a.drive(CurveTween(curve: const Interval(0, .72))) : a, child: child),
+  );
+}
 
 class DetailScreen extends StatefulWidget {
   final int id;
-  const DetailScreen(this.id, {super.key});
+  final Json? card;
+  final String? hero;
+  const DetailScreen(this.id, {super.key, this.card, this.hero});
   @override
   State<DetailScreen> createState() => _DetailScreenState();
 }
@@ -29,6 +47,9 @@ class _DetailScreenState extends State<DetailScreen> {
   String _shownQuality = 'original';
   int? _season;
   String? _seasonError;
+  int _turn = 1; // which way the episodes come in
+  bool _trailer = false;
+  final _scroll = ScrollController();
 
   /// With only the season to continue in, and the one that is on screen.
   Future<Json> _fetch() async {
@@ -42,6 +63,7 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Future<void> _pickSeason(Json d, int season) async {
     setState(() {
+      _turn = season < (_season ?? season) ? -1 : 1;
       _season = season;
       _seasonError = null;
     });
@@ -61,6 +83,12 @@ class _DetailScreenState extends State<DetailScreen> {
     QualityPrefs.current().then((q) {
       if (mounted) setState(() => _shownQuality = q);
     });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
   }
 
   void _reload() {
@@ -92,14 +120,14 @@ class _DetailScreenState extends State<DetailScreen> {
         'episodeId': episode?['id'] ?? 0,
         'fileId': version['fileId'],
         'title': d['title'],
-        'subtitle': episode != null ? 'S${episode['season']} · A${episode['episode']} — ${episode['name']}' : (d['year']?.toString() ?? ''),
+        'subtitle': episode != null ? 'S${episode['season']} A${episode['episode']}, ${episode['name']}' : (d['year']?.toString() ?? ''),
         'poster': d['poster'],
         'resolution': version['resolution'],
         'size': version['size'],
         'server': (version['server'] as Json)['name'],
         'ext': version['container'] == 'mp4' ? 'mp4' : 'mkv',
       });
-      if (mounted) showMessage(context, 'Download gestart — te vinden onder Downloads');
+      if (mounted) showMessage(context, 'Download gestart. Je vindt hem bij Downloads.');
     } catch (e) {
       if (mounted) showMessage(context, e);
     }
@@ -115,282 +143,531 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: Loader<Json>(future: _future, onRetry: _reload, builder: (context, d) => _body(d)),
+  Widget build(BuildContext context) => Scaffold(
+        body: FutureBuilder<Json>(
+          future: _future,
+          builder: (context, snap) {
+            if (snap.hasError && snap.connectionState == ConnectionState.done) {
+              return Stack(children: [
+                KFailed(snap.error!, onRetry: _reload, padding: EdgeInsets.fromLTRB(K.pad(Device.isTv), Device.isTv ? 120 : 72, 16, 24)),
+                if (!Device.isTv) SafeArea(child: _backButton()),
+              ]);
+            }
+            final d = snap.data ?? widget.card;
+            if (d == null) return Stack(children: [const SafeArea(child: Padding(padding: EdgeInsets.only(top: 64), child: KSkeleton(child: KSkeletonList()))), if (!Device.isTv) SafeArea(child: _backButton())]);
+            // A failed try stays on screen until the next one is done.
+            final t = _Title(d, ready: snap.data != null);
+            if (t.ready) {
+              _fileId ??= (t.versions.firstOrNull?['fileId'] as num?)?.toInt();
+              _season ??= (t.nextUp?['season'] as num?)?.toInt() ?? (t.seasons.firstOrNull?['season'] as num?)?.toInt();
+            }
+            return Device.isTv ? FocusRingArea(child: _tv(t)) : _phone(t);
+          },
+        ),
+      );
+
+  Widget _backButton() => Padding(padding: const EdgeInsets.all(4), child: RoundIcon(Icons.arrow_back_rounded, tooltip: 'Terug', filled: _trailer, onTap: () => Navigator.maybePop(context)));
+
+  Json? _version(_Title t) => t.versions.where((v) => v['fileId'] == _fileId).firstOrNull ?? t.versions.firstOrNull;
+
+  /// The quality this will start in.
+  String _startQuality(Json version) => _quality ?? carryQuality(_shownQuality, strings(version['qualities']));
+
+  // ---------------------------------------------------------------- what can be done
+  Widget _playButton(_Title t, {bool expand = false}) {
+    final next = t.nextUp;
+    final label = t.movie ? (t.resume > 0 ? 'Verder kijken' : 'Afspelen') : '${numOf((next?['progress'] as Json?)?['position']) > 0 ? 'Verder met' : 'Afspelen,'} S${next?['season']} A${next?['episode']}';
+    return KButton(label, icon: Icons.play_arrow_rounded, primary: true, expand: expand, autofocus: Device.isTv, onTap: () => t.movie ? _play(t.d, resume: t.resume) : _play(t.d, episode: next));
+  }
+
+  Widget _listButton(_Title t, {bool expand = false}) {
+    final on = t.d['inList'] == true;
+    return Semantics(
+      toggled: on,
+      child: KButton('Mijn lijst', icon: on ? Icons.check_rounded : Icons.add_rounded, expand: expand, autofocus: Device.isTv && t.missing != null, onTap: () => _toggleList(t.d)),
     );
   }
 
-  Widget _body(Json d) {
-    final size = MediaQuery.sizeOf(context);
-    final pad = Device.isTv ? 48.0 : 16.0;
-    final isMovie = d['kind'] == 'movie';
-    final versions = listOf(d['versions']);
-    _fileId ??= versions.isNotEmpty ? (versions.first['fileId'] as num).toInt() : null;
-    final seasons = listOf(d['seasons']);
-    final allEps = [for (final s in seasons) ...listOf(s['episodes'])];
-    final nextId = (d['nextUp'] as Json?)?['episodeId'];
-    final nextUp = allEps.where((e) => e['id'] == nextId).firstOrNull ?? allEps.firstOrNull;
-    _season ??= (nextUp?['season'] as num?)?.toInt() ?? (seasons.isNotEmpty ? (seasons.first['season'] as num).toInt() : null);
-    final progress = d['progress'] as Json?;
-    final resume = resumePosition(progress) > 30 ? resumePosition(progress) : 0.0;
-    final rating = d['rating'] as num?;
-    final cast = listOf(d['cast']);
-    final similar = listOf(d['similar']);
-    final extras = listOf(d['extras']);
-    final collections = listOf(d['collections']);
-    final missing = unavailableMessage(d), away = unavailableEpisodes(d);
-    final nextVersion = listOf(nextUp?['versions']).firstOrNull;
-    final shownSeason = _seasonOf(d, _season);
-    final curVersion = versions.where((v) => v['fileId'] == _fileId).firstOrNull ?? versions.firstOrNull;
+  int? _togetherFile(_Title t) => ((t.movie ? _version(t) : listOf(t.nextUp?['versions']).firstOrNull)?['fileId'] as num?)?.toInt();
+  bool _hasTrailer(_Title t) => (t.d['trailer'] ?? '') != '';
 
-    Widget section(String title, Widget child, {Widget? trailing}) => Padding(
-          padding: EdgeInsets.fromLTRB(pad, 0, pad, 26),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [Flexible(child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))), const SizedBox(width: 10), if (trailing != null) trailing]),
-            const SizedBox(height: 12),
-            child,
-          ]),
-        );
-
-    return ListView(padding: EdgeInsets.zero, children: [
-      SizedBox(
-        height: Device.isTv ? size.height * 0.6 : (size.width * 0.72).clamp(260.0, 420.0),
-        child: Stack(fit: StackFit.expand, children: [
-          TrailerBackdrop(
-            trailer: d['trailer'] as String?,
-            delay: const Duration(milliseconds: 1500),
-            soundButton: Device.isTv ? null : Alignment.topRight,
-            child: NetImage(d['backdrop'] ?? d['poster'], alignment: Alignment.topCenter),
-          ),
-          DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [K.bg.withValues(alpha: 0.4), Colors.transparent, K.bg], stops: const [0, 0.35, 1]))),
-          if (!Device.isTv) Positioned(top: MediaQuery.paddingOf(context).top + 8, left: 10, child: RoundIcon(Icons.arrow_back_rounded, tooltip: 'Terug', onTap: () => Navigator.pop(context))),
-          Positioned(
-            left: pad,
-            right: pad,
-            bottom: 6,
-            child: Text(d['title'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: Device.isTv ? 44 : 30, fontWeight: FontWeight.w900, letterSpacing: -0.8, height: 1.05, shadows: const [Shadow(blurRadius: 24)])),
-          ),
-        ]),
-      ),
-      Padding(
-        padding: EdgeInsets.fromLTRB(pad, 10, pad, 18),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Wrap(spacing: 10, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            if (rating != null) Row(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.star_rounded, color: K.gold, size: 18), Text(' ${rating.toStringAsFixed(1)}', style: const TextStyle(fontWeight: FontWeight.w700))]),
-            if (d['year'] != null) Text('${d['year']}', style: const TextStyle(color: K.lilac, fontWeight: FontWeight.w600)),
-            if (d['age'] != null)
-              Semantics(
-                label: 'Minimumleeftijd ${d['age']}',
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(border: Border.all(color: K.lilac, width: 1.5), borderRadius: BorderRadius.circular(6)),
-                  child: Text('${d['age']}', style: const TextStyle(color: K.lilac, fontWeight: FontWeight.w800, fontSize: 12)),
-                ),
-              ),
-            if (isMovie && d['runtime'] != null) Text(fmtRuntime(d['runtime'] as num?), style: const TextStyle(color: K.lilac, fontWeight: FontWeight.w600)),
-            if (!isMovie) Text('${seasons.length} seizoen${seasons.length == 1 ? '' : 'en'}', style: const TextStyle(color: K.lilac, fontWeight: FontWeight.w600)),
-            if (curVersion != null && isMovie) Badge2(curVersion['resolution'].toString()),
-            for (final g in strings(d['genres']).take(3)) Badge2(g, color: K.muted),
-          ]),
-          const SizedBox(height: 16),
-          if (resume > 0 && numOf(progress!['duration']) > 0) ...[
-            ClipRRect(borderRadius: BorderRadius.circular(3), child: SizedBox(width: 220, child: LinearProgressIndicator(value: (resume / numOf(progress['duration'])).clamp(0, 1).toDouble(), minHeight: 4, color: K.orchid, backgroundColor: Colors.white24))),
-            const SizedBox(height: 12),
-          ],
-          if (missing != null) ...[
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: K.line)),
-              child: Row(children: [const Icon(Icons.info_outline_rounded, color: K.gold), const SizedBox(width: 12), Expanded(child: Text(missing))]),
-            ),
-            const SizedBox(height: 14),
-          ],
-          Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            if (isMovie && versions.isNotEmpty) KButton(resume > 0 ? 'Verder · ${fmtTime(resume)}' : 'Afspelen', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => _play(d, resume: resume)),
-            if (isMovie && resume > 0) KButton('Vanaf begin', onTap: () => _play(d, resume: 0)),
-            if (!isMovie && nextUp != null) KButton('${numOf((nextUp['progress'] as Json?)?['position']) > 0 ? 'Verder' : 'Afspelen'} · S${nextUp['season']} A${nextUp['episode']}', icon: Icons.play_arrow_rounded, light: true, autofocus: Device.isTv, onTap: () => _play(d, episode: nextUp)),
-            RoundIcon(d['inList'] == true ? Icons.check_rounded : Icons.add_rounded, tooltip: 'Mijn lijst', active: d['inList'] == true, autofocus: Device.isTv && missing != null, onTap: () => _toggleList(d)),
-            if (isMovie ? curVersion != null : nextVersion != null)
-              RoundIcon(Icons.groups_rounded, tooltip: 'Samen kijken', onTap: () => _together(((isMovie ? curVersion! : nextVersion!)['fileId'] as num).toInt())),
-            RoundIcon(Icons.playlist_add_rounded, tooltip: 'Aan een lijst toevoegen', onTap: () => addToListSheet(context, d)),
-            if (isMovie && curVersion != null && !Device.isTv) RoundIcon(Icons.download_rounded, tooltip: 'Downloaden', onTap: () => _download(d, curVersion)),
-          ]),
-          const SizedBox(height: 16),
-          if ((d['tagline'] ?? '') != '') Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(d['tagline'].toString(), style: const TextStyle(color: K.lilac, fontStyle: FontStyle.italic))),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: Text((d['overview'] ?? '') == '' ? 'Geen beschrijving beschikbaar.' : d['overview'].toString(), style: const TextStyle(color: Color(0xFFD9CFEE), fontSize: 15, height: 1.5)),
-          ),
-          if (strings(d['directors']).isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text('${isMovie ? 'Regie' : 'Bedenkers'}: ${strings(d['directors']).join(', ')}', style: const TextStyle(color: K.muted, fontSize: 13.5))),
-          if (collections.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Wrap(spacing: 8, runSpacing: 8, children: [
-                for (final c in collections) Pill('◆ ${c['name']}', onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BrowseScreen.collection((c['id'] as num).toInt(), c['name'].toString())))),
-              ]),
-            ),
-        ]),
-      ),
-      if (isMovie && versions.isNotEmpty)
-        section(
-          'Versies',
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            for (final v in versions)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Tappable(
-                  radius: 12,
-                  focusScale: 1.02,
-                  onTap: () => setState(() {
-                    _fileId = (v['fileId'] as num).toInt();
-                    _quality = null;
-                  }),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: v['fileId'] == _fileId ? K.orchid : K.line, width: v['fileId'] == _fileId ? 2 : 1)),
-                    child: Row(children: [
-                      Text(v['resolution'].toString(), style: const TextStyle(fontWeight: FontWeight.w800)),
-                      if (v['hdr'] == true) const Padding(padding: EdgeInsets.only(left: 8), child: Badge2('HDR')),
-                      const SizedBox(width: 10),
-                      Expanded(flex: 3, child: Text([fmtBitrate(v['bitrate'] as num?), v['vcodec'].toString().toUpperCase(), fmtSize(v['size'] as num?)].where((s) => s.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13))),
-                      if (v['best'] == true) const Padding(padding: EdgeInsets.only(right: 8), child: Badge2('Beste', best: true)),
-                      Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: (v['server'] as Json)['local'] == true ? K.ok : K.orchid)),
-                      const SizedBox(width: 6),
-                      Flexible(flex: 2, child: Text((v['server'] as Json)['name'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 13))),
-                    ]),
-                  ),
-                ),
-              ),
-            if (curVersion != null)
-              Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                const Text('Kwaliteit', style: TextStyle(color: K.muted, fontSize: 13)),
-                for (final q in strings(curVersion['qualities'])) Pill(qualityLabels[q] ?? q, selected: (_quality ?? carryQuality(_shownQuality, strings(curVersion['qualities']))) == q, onTap: () => setState(() => _quality = q)),
-              ]),
-          ]),
-          trailing: versions.length > 1 ? Badge2('${versions.length} beschikbaar') : null,
-        ),
-      if (!isMovie && seasons.isNotEmpty)
-        section(
-          'Afleveringen',
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (seasons.length > 1)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Wrap(spacing: 8, runSpacing: 8, children: [
-                  for (final s in seasons) Pill(seasonName(s['season']), selected: s['season'] == _season, onTap: () => _pickSeason(d, (s['season'] as num).toInt())),
-                ]),
-              ),
-            if (shownSeason != null && seasonMissing(shownSeason))
-              _seasonError == null
-                  ? const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator(color: K.orchid)))
-                  : Wrap(spacing: 12, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [Text(_seasonError!, style: const TextStyle(color: K.muted)), KButton('Opnieuw proberen', icon: Icons.refresh_rounded, onTap: () => _pickSeason(d, _season!))]),
-            for (final e in listOf(shownSeason?['episodes'])) _episodeRow(d, e, e['id'] == nextUp?['id']),
-            if (away.isNotEmpty) Text(away, style: const TextStyle(color: K.muted, fontSize: 13)),
-          ]),
-        ),
-      if (!isMovie && seasons.isEmpty && away.isNotEmpty) section('Afleveringen', Text(away, style: const TextStyle(color: K.muted, fontSize: 13))),
-      if (cast.isNotEmpty)
-        section(
-          'Cast',
-          SizedBox(
-            height: 132,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: cast.length.clamp(0, 16),
-              separatorBuilder: (_, __) => const SizedBox(width: 14),
-              itemBuilder: (_, i) => SizedBox(
-                width: 84,
-                child: Column(children: [
-                  ClipOval(child: SizedBox(width: 72, height: 72, child: NetImage(cast[i]['photo'], fallbackText: cast[i]['name'].toString().characters.first))),
-                  const SizedBox(height: 6),
-                  Text(cast[i]['name'].toString(), maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                ]),
-              ),
-            ),
-          ),
-        ),
-      if (extras.isNotEmpty) ...[
-        Padding(padding: EdgeInsets.fromLTRB(pad, 22, pad, 8), child: const Text("Extra's", style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
-        for (final x in extras)
+  void _more(_Title t) {
+    final version = _version(t), together = _togetherFile(t);
+    showKSheet<void>(context, title: t.d['title'].toString(), children: (ctx) {
+      Widget item(IconData icon, String text, VoidCallback onTap, {String sub = '', bool first = false}) => KRow(text, icon: icon, sub: sub, autofocus: first && Device.isTv, onTap: () {
+            Navigator.pop(ctx);
+            onTap();
+          });
+      return [
+        // The page of a tv has room for two lines of it.
+        if (Device.isTv && (t.d['overview'] ?? '') != '')
           Padding(
-            padding: EdgeInsets.fromLTRB(pad, 0, pad, 8),
-            child: Tappable(
-              radius: 12,
-              focusScale: 1.02,
-              onTap: () => openPlayer(context, PlayRequest(extra: x)),
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: K.line)),
-                child: Row(children: [
-                  const Icon(Icons.play_circle_fill_rounded, color: K.lilac),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text((x['name'] ?? '').toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-                      Text((x['label'] ?? '').toString(), style: const TextStyle(color: K.muted, fontSize: 13)),
-                    ]),
-                  ),
-                  if (numOf(x['duration']) > 0) Text('${(numOf(x['duration']) / 60).ceil()} min', style: const TextStyle(color: K.faint, fontSize: 13)),
-                ]),
-              ),
-            ),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text([if ((t.d['tagline'] ?? '') != '') t.d['tagline'], t.d['overview']].join('\n'), style: const TextStyle(color: K.onImage)),
           ),
-      ],
-      if (similar.isNotEmpty)
-        Shelf(
-          title: 'Meer zoals dit',
-          height: posterWidth(context) * 1.5,
-          items: similar,
-          builder: (c) => PosterCard(c, onTap: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => DetailScreen((c['id'] as num).toInt())))),
+        item(Icons.playlist_add_rounded, 'Aan een lijst toevoegen', () => addToListSheet(context, t.d), first: true),
+        if (t.movie && t.resume > 0) item(Icons.replay_rounded, 'Vanaf het begin', () => _play(t.d, resume: 0)),
+        if (Device.isTv && together != null) item(Icons.group_outlined, 'Samen kijken', () => _together(together)),
+        if (!Device.isTv && t.movie && version != null) item(Icons.download_rounded, 'Downloaden', () => _download(t.d, version), sub: [version['resolution'], fmtSize(version['size'] as num?)].where((x) => '$x' != '').join(', ')),
+        if (!Device.isTv && _hasTrailer(t)) item(Icons.smart_display_outlined, _trailer ? 'Trailer stoppen' : 'Trailer', _toggleTrailer),
+        if (t.versions.isNotEmpty) item(Icons.tune_rounded, 'Andere versie of kwaliteit', () => _pickVersion(t)),
+      ];
+    });
+  }
+
+  void _toggleTrailer() {
+    setState(() => _trailer = !_trailer);
+    if (_trailer && _scroll.hasClients) _scroll.animateTo(0, duration: K.dur(context, KMotion.wide), curve: K.ease);
+  }
+
+  Widget _trailerView(_Title t) => TrailerBackdrop(
+        trailer: t.d['trailer'] as String?,
+        soundButton: Device.isTv ? null : Alignment.bottomRight,
+        onActive: (on) {
+          if (!on && mounted) setState(() => _trailer = false);
+        },
+        child: Device.isTv ? const SizedBox.shrink() : NetImage(t.d['backdrop'] ?? t.d['poster']),
+      );
+
+  void _pickVersion(_Title t) => showKSheet<void>(context, title: 'Versie en kwaliteit', children: (_) => [
+        StatefulBuilder(
+          builder: (ctx, set) {
+            final now = _version(t);
+            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              for (final v in t.versions)
+                KRow(
+                  [v['resolution'], if (v['hdr'] == true) 'HDR', if ((v['edition'] ?? '') != '') v['edition']].join(' '),
+                  sub: [fmtBitrate(v['bitrate'] as num?), (v['vcodec'] ?? '').toString().toUpperCase(), fmtSize(v['size'] as num?), 'op ${(v['server'] as Json)['name']}'].where((s) => s.isNotEmpty).join(', '),
+                  autofocus: Device.isTv && v == now,
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [if (v['best'] == true && t.versions.length > 1) const Badge2('Beste', best: true), if (v['fileId'] == now?['fileId']) const Padding(padding: EdgeInsets.only(left: 8), child: Icon(Icons.check_rounded, color: K.orchid))]),
+                  onTap: () {
+                    setState(() {
+                      _fileId = (v['fileId'] as num).toInt();
+                      _quality = null;
+                    });
+                    set(() {});
+                  },
+                ),
+              if (now != null) ...[
+                const KGroup('Kwaliteit'),
+                Wrap(spacing: 8, children: [
+                  for (final q in strings(now['qualities']))
+                    Pill(qualityLabels[q] ?? q, selected: _startQuality(now) == q, onTap: () {
+                      setState(() => _quality = q);
+                      set(() {});
+                    }),
+                ]),
+                const SizedBox(height: 4),
+                Text('Origineel is het mooist. Een lagere kwaliteit zet de server om; dat scheelt data.', style: K.small(Device.isTv)),
+              ],
+            ]);
+          },
         ),
-      const SizedBox(height: 30),
+      ]);
+
+  /// Which file this plays, from where, and whether the server has to work for it.
+  Widget _versionLine(_Title t) {
+    final v = _version(t)!, q = _startQuality(v), rate = fmtBitrate(v['bitrate'] as num?);
+    final text = 'Speelt in ${q == 'original' ? '${v['resolution']}${v['hdr'] == true ? ' HDR' : ''}' : qualityLabels[q] ?? q} vanaf ${(v['server'] as Json)['name']}. ${q == 'original' ? 'Het origineel${rate.isEmpty ? '' : ', $rate'}.' : 'De server zet de film daarvoor om.'}';
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(text, style: K.small(Device.isTv).copyWith(color: K.onImage)),
+      if (!Device.isTv) Transform.translate(offset: const Offset(-8, 0), child: KButton('Andere versie of kwaliteit', quiet: true, onTap: () => _pickVersion(t))),
     ]);
   }
 
-  Widget _episodeRow(Json d, Json e, bool isNext) {
-    final p = e['progress'] as Json?;
-    final versions = listOf(e['versions']);
-    // Watching it again: the bar shows how far, not that it was finished once.
-    final at = resumePosition(p);
-    final frac = at > 0 && numOf(p!['duration']) > 0 ? at / numOf(p['duration']) : (p?['watched'] == true ? 1.0 : 0.0);
-    final servers = versions.map((v) => (v['server'] as Json)['name'].toString()).toSet().join(' + ');
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+  /// Director and cast like at the bottom of a poster; opens the list with everybody.
+  Widget _credits(_Title t) {
+    final makers = strings(t.d['directors']), cast = [for (final c in listOf(t.d['cast'])) c['name'].toString()];
+    if (makers.isEmpty && cast.isEmpty) return const SizedBox.shrink();
+    final small = K.credits.copyWith(fontSize: 16, fontWeight: FontWeight.w400, fontVariations: const [FontVariation('wdth', 70)], color: K.onImage), size = Device.isTv ? 22.0 : 21.0;
+    final spans = <InlineSpan>[];
+    void group(String label, List<String> names) {
+      if (names.isEmpty) return;
+      spans.add(TextSpan(text: '$label\u00a0\u00a0', style: small));
+      for (final n in names) {
+        spans.add(TextSpan(text: '${n.replaceAll(' ', '\u00a0')}     '));
+      }
+    }
+
+    group(t.movie ? 'Regie' : 'Bedacht door', makers.take(2).toList());
+    group('Met', cast.take(Device.isTv ? 5 : 6).toList());
+    return Semantics(
+      button: true,
+      label: '${makers.isEmpty ? '' : '${t.movie ? 'Regie' : 'Bedacht door'}: ${makers.join(', ')}. '}${cast.isEmpty ? '' : 'Met ${cast.take(6).join(', ')}. '}Alle namen bekijken',
+      excludeSemantics: true,
       child: Tappable(
-        radius: 12,
-        focusScale: 1.02,
-        onTap: () => _play(d, episode: e, resume: at),
-        child: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(color: isNext ? K.violet.withValues(alpha: 0.12) : K.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: K.line)),
-          child: Row(children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: SizedBox(
-                width: Device.isTv ? 190 : 124,
-                child: AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: Stack(fit: StackFit.expand, children: [
-                    NetImage(e['still']),
-                    if (frac > 0) Align(alignment: Alignment.bottomCenter, child: LinearProgressIndicator(value: frac.clamp(0, 1).toDouble(), minHeight: 3, color: K.orchid, backgroundColor: Colors.white24)),
-                  ]),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('${e['episode']}. ${e['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-                if ((e['overview'] ?? '') != '') Text(e['overview'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: K.muted, fontSize: 12.5)),
-                const SizedBox(height: 4),
-                Text([if (versions.isNotEmpty) versions.first['resolution'], if (numOf(e['duration']) > 0) '${(numOf(e['duration']) / 60).round()} min', servers].join(' · '), style: const TextStyle(color: K.faint, fontSize: 12)),
-              ]),
-            ),
-            if (!Device.isTv && versions.isNotEmpty) IconButton(tooltip: 'Downloaden', icon: const Icon(Icons.download_rounded, color: K.muted), onPressed: () => _download(d, versions.first, episode: e)),
-          ]),
+        pressScale: .98,
+        onTap: () => _people(t),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: K.touch),
+          child: Align(alignment: Alignment.centerLeft, heightFactor: 1, child: Text.rich(TextSpan(children: spans), maxLines: Device.isTv ? 1 : 4, overflow: TextOverflow.ellipsis, style: K.credits.copyWith(fontSize: size))),
         ),
       ),
     );
   }
+
+  /// Everybody, with a way to what else they made that is here.
+  void _people(_Title t) {
+    final makers = strings(t.d['directors']), cast = listOf(t.d['cast']).take(24).toList();
+    showKSheet<void>(context, title: 'Makers en acteurs', children: (ctx) {
+      Widget person(String name, String sub, Object? photo, bool first) => KRow(
+            name,
+            sub: sub,
+            autofocus: first && Device.isTv,
+            leading: ClipOval(child: SizedBox(width: 44, height: 44, child: photo == null ? Avatar(44, name: name) : NetImage(photo.toString()))),
+            trailing: const Icon(Icons.chevron_right_rounded, color: K.muted),
+            onTap: () {
+              Navigator.pop(ctx);
+              Navigator.push(context, MaterialPageRoute<void>(builder: (_) => BrowseScreen.person(name)));
+            },
+          );
+      return [
+        for (final (i, m) in makers.indexed) person(m, t.movie ? 'Regie' : 'Bedenker', null, i == 0),
+        for (final (i, c) in cast.indexed) person(c['name'].toString(), (c['character'] ?? c['role'] ?? '').toString(), c['photo'], makers.isEmpty && i == 0),
+      ];
+    });
+  }
+
+  Widget _why(String text) => Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(color: K.surface2, borderRadius: BorderRadius.circular(K.rControl)),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Icon(Icons.info_outline_rounded, color: K.warn), const SizedBox(width: 12), Expanded(child: Text(text))]),
+      );
+
+  // ---------------------------------------------------------------- phone and tablet
+  Widget _phone(_Title t) {
+    final size = MediaQuery.sizeOf(context), top = MediaQuery.paddingOf(context).top, wide = size.width >= 700;
+    final d = t.d, posterPath = (widget.card ?? d)['poster'] ?? d['poster'] ?? d['backdrop'];
+    Widget poster = ClipRRect(borderRadius: BorderRadius.circular(K.rImage), child: NetImage(posterPath, fallbackText: d['title'].toString()));
+    if (widget.hero != null) poster = Hero(tag: widget.hero!, createRectTween: (a, b) => RectTween(begin: a, end: b), child: poster);
+    final posterWidth = wide ? 200.0 : (size.width * .52).clamp(150.0, 200.0);
+    final head = _trailer
+        ? AspectRatio(aspectRatio: 16 / 9, child: ClipRRect(borderRadius: BorderRadius.circular(K.rImage), child: _trailerView(t)))
+        : Center(
+            child: Container(
+              width: posterWidth,
+              height: posterWidth * 1.5,
+              decoration: const BoxDecoration(boxShadow: [BoxShadow(color: Color(0xA6000000), offset: Offset(0, 16), blurRadius: 48)]),
+              child: poster,
+            ),
+          );
+    var line = 0;
+    Widget enter(Widget child, {double gap = 16}) => KEnter(line++, child: Padding(padding: EdgeInsets.only(bottom: gap), child: child));
+    final text = [
+      enter(Semantics(header: true, child: Text(d['title'].toString(), textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.4), style: K.film.copyWith(fontSize: size.width < 360 ? 38 : 42))), gap: 12),
+      enter(Wrap(spacing: 20, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: facts(d))),
+      if (t.resume > 0 && t.duration > 0) enter(Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_capital(fmtLeft(t.resume, t.duration)), style: K.label), const SizedBox(height: 8), KProgress(t.resume / t.duration)])),
+      if (!t.ready)
+        enter(KSkeleton(child: KSkeleton.block(height: K.touch, radius: K.rControl)))
+      else ...[
+        if (t.missing != null) enter(_why(t.missing!)),
+        enter(_phoneButtons(t), gap: 12),
+        enter(_credits(t), gap: 8),
+      ],
+      if ((d['tagline'] ?? '') != '') enter(Text(d['tagline'].toString(), style: K.story.copyWith(fontWeight: FontWeight.w600)), gap: 8),
+      enter(ConstrainedBox(constraints: const BoxConstraints(maxWidth: 640), child: Text((d['overview'] ?? '') == '' ? 'Geen beschrijving beschikbaar.' : d['overview'].toString(), style: K.story.copyWith(color: K.onImage)))),
+      if (t.ready && t.movie && t.versions.isNotEmpty) enter(_versionLine(t), gap: 8),
+    ];
+    return Stack(children: [
+      // The colour of the poster behind the top of the page; it scrolls away with it.
+      Positioned.fill(
+        child: AnimatedBuilder(
+          animation: _scroll,
+          builder: (_, child) => Transform.translate(offset: Offset(0, _scroll.hasClients ? -math.max(0.0, _scroll.offset) : 0), child: child),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: TintOf(
+              posterPath?.toString(),
+              told: d['tint'],
+              builder: (_, tint) => TweenAnimationBuilder<Color?>(
+                tween: ColorTween(begin: K.bg, end: tint),
+                duration: K.dur(context, KMotion.tint),
+                builder: (_, c, __) => Container(height: math.max(640, size.height * .8), decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [c!, c, K.bg], stops: const [0, .25, 1]))),
+              ),
+            ),
+          ),
+        ),
+      ),
+      KEntrance.page(
+        child: ListView(controller: _scroll, padding: EdgeInsets.only(top: top + 56, bottom: 24), children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: wide
+                ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [SizedBox(width: _trailer ? 320 : posterWidth, child: head), const SizedBox(width: 32), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: text))])
+                : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [head, const SizedBox(height: 24), ...text]),
+          ),
+          if (t.ready) ..._rest(t),
+        ]),
+      ),
+      // Once the name has gone up out of sight it is in the bar.
+      Positioned(
+        top: 0,
+        left: 0,
+        right: 0,
+        child: AnimatedBuilder(
+          animation: _scroll,
+          builder: (_, __) {
+            final from = wide ? 24.0 : (_trailer ? 160.0 : posterWidth * 1.5);
+            final shown = _scroll.hasClients ? ((_scroll.offset - from) / 64).clamp(0.0, 1.0) : 0.0;
+            return Container(
+              padding: EdgeInsets.only(top: top),
+              color: K.bg.withValues(alpha: shown),
+              child: Row(children: [_backButton(), Expanded(child: IgnorePointer(child: ExcludeSemantics(child: Opacity(opacity: shown, child: Padding(padding: const EdgeInsets.only(right: 16), child: Text(d['title'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: K.heading))))))]),
+            );
+          },
+        ),
+      ),
+    ]);
+  }
+
+  static String _capital(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+  Widget _phoneButtons(_Title t) {
+    final together = _togetherFile(t);
+    final more = DecoratedBox(decoration: BoxDecoration(color: K.surface2, borderRadius: BorderRadius.circular(K.rControl)), child: RoundIcon(Icons.more_horiz_rounded, tooltip: 'Meer', onTap: () => _more(t)));
+    return LayoutBuilder(builder: (context, box) {
+      // With large letters two buttons next to each other cannot be read.
+      final narrow = box.maxWidth / MediaQuery.textScalerOf(context).scale(1) < 280;
+      final play = t.playable ? _playButton(t, expand: true) : null, list = _listButton(t, expand: true);
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Column(children: [
+          if (play == null && together == null)
+            Row(children: [Expanded(child: list), const SizedBox(width: 8), more])
+          else if (play != null && narrow) ...[
+            play,
+            const SizedBox(height: 8),
+            list,
+          ] else
+            Row(children: [if (play != null) ...[Expanded(flex: 3, child: play), const SizedBox(width: 8)], Expanded(flex: 2, child: list)]),
+          if (play != null || together != null) const SizedBox(height: 8),
+          if (play != null || together != null) Row(children: [
+            if (together != null) ...[Expanded(child: KButton('Samen kijken', icon: Icons.group_outlined, expand: true, onTap: () => _together(together))), const SizedBox(width: 8)],
+            more,
+          ]),
+        ]),
+      );
+    });
+  }
+
+  // ---------------------------------------------------------------- tv
+  Widget _tv(_Title t) {
+    final size = MediaQuery.sizeOf(context), d = t.d, full = Motion.of(context) == MotionLevel.full;
+    final buttons = [
+      if (t.playable) _playButton(t),
+      _listButton(t),
+      if (_hasTrailer(t)) KButton(_trailer ? 'Trailer stoppen' : 'Trailer', onTap: _toggleTrailer),
+      if (t.versions.isNotEmpty) KButton('Andere versie', onTap: () => _pickVersion(t)),
+      KButton('Meer', icon: Icons.more_horiz_rounded, onTap: () => _more(t)),
+    ];
+    return ListView(controller: _scroll, padding: const EdgeInsets.only(bottom: tvTop), children: [
+      FocusPart(
+        child: Stack(children: [
+          TvBackdrop(d, over: _trailer ? _trailerView(t) : null),
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(tvLeft, tvTop, 0, 0),
+              child: SizedBox(width: size.width * .6, height: size.height * .49 - tvTop - 20, child: Align(alignment: Alignment.bottomLeft, child: TvAbout(d))),
+            ),
+            // The buttons take the place of the rows.
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: full ? const Duration(milliseconds: 360) : Duration.zero,
+              curve: const Interval(.22, 1, curve: KMotion.soft),
+              builder: (_, v, child) => Transform.translate(offset: Offset(0, 16 * (1 - v)), child: child),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(tvLeft, 20, tvEdge, 12),
+                child: !t.ready
+                    ? Row(children: [KSkeleton(child: KSkeleton.block(width: 150, height: K.touch, radius: K.rControl))])
+                    : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        if (t.missing != null) Padding(padding: const EdgeInsets.only(bottom: 16), child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560), child: _why(t.missing!))),
+                        if (t.resume > 0 && t.duration > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 16),
+                            child: Row(children: [SizedBox(width: 200, child: KProgress(t.resume / t.duration)), const SizedBox(width: 12), Text(_capital(fmtLeft(t.resume, t.duration)), style: K.small(true).copyWith(color: K.onImage))]),
+                          ),
+                        FocusTraversalGroup(child: Wrap(spacing: 10, runSpacing: 10, children: buttons)),
+                        const SizedBox(height: 12),
+                        _credits(t),
+                        if (t.movie && t.versions.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: _versionLine(t)),
+                      ]),
+              ),
+            ),
+          ]),
+        ]),
+      ),
+      if (t.ready) ..._rest(t),
+    ]);
+  }
+
+  // ---------------------------------------------------------------- episodes and what is near it
+  List<Widget> _rest(_Title t) {
+    final tv = Device.isTv, pad = tv ? tvLeft : 16.0, right = tv ? tvEdge : 16.0, d = t.d;
+    final collections = listOf(d['collections']), extras = listOf(d['extras']), similar = listOf(d['similar']), away = unavailableEpisodes(d);
+    Widget heading(String text) => Padding(padding: EdgeInsets.fromLTRB(pad, 16, right, 8), child: Semantics(header: true, child: Text(text, style: K.heading)));
+    Widget inset(Widget child) => Padding(padding: EdgeInsets.fromLTRB(pad, 0, right, 0), child: child);
+    final season = _seasonOf(d, _season), awayText = away.isEmpty ? null : inset(Padding(padding: const EdgeInsets.only(top: 12), child: Text(away, style: K.small(tv))));
+    final alike = [
+      if (similar.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: Shelf(
+            id: 'similar-${widget.id}',
+            title: 'Lijkt hierop',
+            left: pad,
+            width: posterWidth(context),
+            height: posterWidth(context) * 1.5 + captionHeight(context),
+            items: similar,
+            builder: (c, node, onFocus) {
+              final hero = 'poster-similar-${widget.id}-${c['id']}';
+              return PosterCard(c, hero: hero, focusNode: node, onFocus: onFocus, onTap: () => Navigator.pushReplacement(context, detailRoute(context, (c['id'] as num).toInt(), card: c, hero: hero)));
+            },
+          ),
+        ),
+    ];
+    return [
+      if (t.seasons.isNotEmpty) ...[
+        if (t.seasons.length == 1) heading('Afleveringen') else _seasonTabs(t, pad, right),
+        if (season != null && seasonMissing(season))
+          _seasonError == null
+              ? const KSkeleton(child: KSkeletonList(rows: 3))
+              : inset(Padding(padding: const EdgeInsets.symmetric(vertical: 16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(_seasonError!, style: const TextStyle(color: K.muted)), const SizedBox(height: 12), KButton('Opnieuw proberen', icon: Icons.refresh_rounded, onTap: () => _pickSeason(d, _season!))])))
+        else
+          KEntrance(
+            key: ValueKey('season-$_season'),
+            id: null,
+            from: 0,
+            each: const Duration(milliseconds: 220),
+            step: const Duration(milliseconds: 22),
+            child: Column(children: [for (final (i, e) in listOf(season?['episodes']).indexed) KEnter(i, child: _SlideIn(_turn, child: inset(_episode(t, e, season!))))]),
+          ),
+      ] else if (!t.movie && away.isNotEmpty)
+        heading('Afleveringen'),
+      if (awayText != null) awayText,
+      if (tv && t.movie) ...alike,
+      if (collections.isNotEmpty) ...[
+        heading(collections.length == 1 ? 'Hoort bij' : 'Hoort bij deze reeksen'),
+        for (final c in collections) inset(KRow(c['name'].toString(), icon: Icons.layers_outlined, trailing: const Icon(Icons.chevron_right_rounded, color: K.muted), onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => BrowseScreen.collection((c['id'] as num).toInt(), c['name'].toString()))))),
+      ],
+      if (extras.isNotEmpty) ...[
+        heading("Extra's"),
+        for (final x in extras)
+          inset(KRow((x['name'] ?? '').toString(), sub: [(x['label'] ?? '').toString(), if (numOf(x['duration']) > 0) '${(numOf(x['duration']) / 60).ceil()} min'].join(', '), icon: Icons.play_circle_outline_rounded, onTap: () => openPlayer(context, PlayRequest(extra: x)))),
+      ],
+      if (!tv || !t.movie) ...alike,
+    ];
+  }
+
+  Widget _seasonTabs(_Title t, double pad, double right) {
+    final numbers = [for (final s in t.seasons) (s['season'] as num).toInt()];
+    if (numbers.length < 8) return Padding(padding: const EdgeInsets.only(bottom: 8), child: KTabs([for (final n in numbers) seasonName(n)], index: math.max(0, numbers.indexOf(_season ?? numbers.first)), padding: EdgeInsets.fromLTRB(pad, 0, right, 0), onChanged: (i) => _pickSeason(t.d, numbers[i])));
+    return Padding(
+      padding: EdgeInsets.fromLTRB(pad, 8, right, 8),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: KButton(seasonName(_season), icon: Icons.expand_more_rounded, onTap: () => showKSheet<void>(context, title: 'Seizoen', children: (ctx) => [
+              for (final n in numbers)
+                KRow(seasonName(n), autofocus: Device.isTv && n == _season, trailing: n == _season ? const Icon(Icons.check_rounded, color: K.orchid) : null, onTap: () {
+                  Navigator.pop(ctx);
+                  _pickSeason(t.d, n);
+                }),
+            ])),
+      ),
+    );
+  }
+
+  Widget _episode(_Title t, Json e, Json season) {
+    final p = e['progress'] as Json?, versions = listOf(e['versions']), tv = Device.isTv;
+    // Watching it again: the bar shows how far, not that it was finished once.
+    final at = resumePosition(p), dur = numOf(p?['duration']), watched = at <= 0 && p?['watched'] == true;
+    String of(Json x, String Function(Json) f) => listOf(x['versions']).map(f).toSet().join(' + ');
+    String resolution(Json v) => '${v['resolution']}';
+    String server(Json v) => '${(v['server'] as Json)['name']}';
+    // Only worth saying when it is not the same for all of them.
+    bool differs(String Function(Json) f) => {for (final x in listOf(season['episodes'])) if (listOf(x['versions']).isNotEmpty) of(x, f)}.length > 1;
+    final sub = [
+      if (at > 0 && dur > 0) _capital(fmtLeft(at, dur)) else if (numOf(e['duration']) > 0) '${(numOf(e['duration']) / 60).round()} min',
+      if (watched) 'gezien',
+      if (versions.isNotEmpty && differs(resolution)) resolution(versions.first),
+      if (versions.isNotEmpty && differs(server)) of(e, server),
+    ].join(', ');
+    final large = MediaQuery.textScalerOf(context).scale(1) > 1.5;
+    return Row(children: [
+      Expanded(
+        child: Semantics(
+          button: true,
+          child: Tappable(
+            radius: K.rControl,
+            onTap: () => _play(t.d, episode: e, resume: at),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SizedBox(
+                  width: tv ? 176 : (large ? 96 : 128),
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(K.rImage),
+                      child: Stack(fit: StackFit.expand, children: [
+                        NetImage(e['still'] ?? t.d['backdrop']),
+                        if (watched) const ColoredBox(color: Color(0x8C000000)),
+                        if (watched) const Align(alignment: Alignment.topRight, child: Padding(padding: EdgeInsets.all(6), child: DecoratedBox(decoration: BoxDecoration(color: Colors.black, shape: BoxShape.circle), child: Padding(padding: EdgeInsets.all(3), child: Icon(Icons.check_rounded, size: 16, color: K.text))))),
+                        if (at > 0 && dur > 0) Align(alignment: Alignment.bottomCenter, child: KProgress(at / dur)),
+                      ]),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${e['episode']}. ${e['name']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: K.label.copyWith(fontSize: tv ? 16 : 15, color: e['id'] == t.nextUp?['id'] ? K.orchid : K.text)),
+                    if (sub.isNotEmpty) Text(sub, style: K.small(tv)),
+                    if ((e['overview'] ?? '') != '') Text(e['overview'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: K.small(tv)),
+                  ]),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      ),
+      if (!tv && versions.isNotEmpty) RoundIcon(Icons.download_rounded, iconSize: 22, tooltip: 'Aflevering ${e['episode']} downloaden', onTap: () => _download(t.d, versions.first, episode: e)),
+    ]);
+  }
+}
+
+/// A title as the server tells it, or only what the card knew ([ready] false).
+class _Title {
+  final Json d;
+  final bool ready;
+  _Title(this.d, {required this.ready});
+
+  bool get movie => d['kind'] == 'movie';
+  late final versions = ready ? listOf(d['versions']) : const <Json>[];
+  late final seasons = listOf(d['seasons']);
+  late final Json? nextUp = () {
+    final all = [for (final s in seasons) ...listOf(s['episodes'])], id = (d['nextUp'] as Json?)?['episodeId'];
+    return all.where((e) => e['id'] == id).firstOrNull ?? all.firstOrNull;
+  }();
+  late final double resume = () {
+    final at = movie ? resumePosition(d['progress'] as Json?) : 0.0;
+    return at > 30 ? at : 0.0;
+  }();
+  double get duration => numOf((d['progress'] as Json?)?['duration']);
+  String? get missing => ready ? unavailableMessage(d) : null;
+  bool get playable => movie ? versions.isNotEmpty : nextUp != null;
+}
+
+/// Comes in from the side of the season that was chosen.
+class _SlideIn extends StatelessWidget {
+  final int turn;
+  final Widget child;
+  const _SlideIn(this.turn, {required this.child});
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+        tween: Tween(begin: 1, end: 0),
+        duration: Motion.simple(context) ? Duration.zero : const Duration(milliseconds: 220),
+        curve: K.ease,
+        builder: (_, v, child) => Transform.translate(offset: Offset(28 * turn * v, 0), child: child),
+        child: child,
+      );
 }

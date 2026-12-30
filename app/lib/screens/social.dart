@@ -3,31 +3,14 @@ import 'package:flutter/services.dart';
 
 import '../core/api.dart';
 import '../core/theme.dart';
-import '../widgets/cards.dart';
 import '../widgets/common.dart';
-import 'detail.dart';
+import '../widgets/page_head.dart';
+import 'browse.dart';
 
-Future<String?> _askName(BuildContext context, String title, {String initial = ''}) {
-  final ctl = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(title),
-      content: TextField(controller: ctl, autofocus: true, maxLength: 60, decoration: const InputDecoration(labelText: 'Naam'), onSubmitted: (v) => Navigator.pop(ctx, v)),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuleren')), TextButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('Opslaan'))],
-    ),
-  );
-}
+Future<String?> _askName(BuildContext context, String title, {String initial = '', required String ok}) => askDialog(context, title: title, label: 'Naam', value: initial, ok: ok);
 
 /// Lets the user tick the lists a title should be on.
-Future<void> addToListSheet(BuildContext context, Json title) async {
-  await showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    constraints: BoxConstraints(maxWidth: 520, maxHeight: MediaQuery.sizeOf(context).height * 0.8),
-    builder: (_) => _AddToList(title),
-  );
-}
+Future<void> addToListSheet(BuildContext context, Json title) => showKSheet<void>(context, title: 'Aan een lijst toevoegen', children: (_) => [_AddToList(title)]);
 
 class _AddToList extends StatefulWidget {
   final Json title;
@@ -58,28 +41,28 @@ class _AddToListState extends State<_AddToList> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Loader<Json>(
+  Widget build(BuildContext context) => FutureBuilder<Json>(
         future: _future,
-        builder: (context, d) {
-          final lists = listOf(d['lists']).where((l) => l['canEdit'] == true).toList();
-          return ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 18, 16, 16), children: [
-            const Text('Aan een lijst toevoegen', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 8),
-            if (lists.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Text('Je hebt nog geen lijsten.', style: TextStyle(color: K.muted))),
-            for (final l in lists)
-              CheckboxListTile(
-                value: l['has'] == true,
-                onChanged: (v) => _toggle(l, v ?? false),
-                activeColor: K.violet,
-                contentPadding: EdgeInsets.zero,
-                title: Text(l['name'].toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(l['mine'] == true ? '${l['count']} titels' : 'van ${l['owner']}', style: const TextStyle(color: K.muted, fontSize: 13)),
+        builder: (context, snap) {
+          if (snap.hasError) return Text('${snap.error}', style: const TextStyle(color: K.muted));
+          if (!snap.hasData) return const KSkeleton(child: KSkeletonList(rows: 3));
+          final lists = listOf(snap.data!['lists']).where((l) => l['canEdit'] == true).toList();
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (lists.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('Je hebt nog geen lijsten.', style: TextStyle(color: K.muted))),
+            for (final (i, l) in lists.indexed)
+              Semantics(
+                checked: l['has'] == true,
+                child: KRow(
+                  l['name'].toString(),
+                  sub: l['mine'] == true ? _titles(l['count']) : 'van ${l['owner']}',
+                  autofocus: Device.isTv && i == 0,
+                  trailing: Icon(l['has'] == true ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded, color: l['has'] == true ? K.orchid : K.line),
+                  onTap: () => _toggle(l, l['has'] != true),
+                ),
               ),
-            const SizedBox(height: 8),
-            KButton('Nieuwe lijst', icon: Icons.add_rounded, expand: true, onTap: () async {
-              final name = await _askName(context, 'Nieuwe lijst');
+            const SizedBox(height: 16),
+            KButton('Nieuwe lijst', icon: Icons.add_rounded, expand: true, autofocus: Device.isTv && lists.isEmpty, onTap: () async {
+              final name = await _askName(context, 'Nieuwe lijst', ok: 'Lijst maken');
               if (name == null || name.trim().isEmpty) return;
               try {
                 final r = await api.post('/api/lists', {'name': name});
@@ -95,21 +78,23 @@ class _AddToListState extends State<_AddToList> {
             }),
           ]);
         },
-      ),
-    );
-  }
+      );
 }
+
+String _titles(Object? n) => '$n ${n == 1 ? 'titel' : 'titels'}';
 
 /// All lists of the user: their own and the ones shared with them.
-class ListsScreen extends StatefulWidget {
-  const ListsScreen({super.key});
+class ListsView extends StatefulWidget {
+  final double left;
+  const ListsView({super.key, required this.left});
   @override
-  State<ListsScreen> createState() => _ListsScreenState();
+  State<ListsView> createState() => _ListsViewState();
 }
 
-class _ListsScreenState extends State<ListsScreen> {
+class _ListsViewState extends State<ListsView> {
   late Future<Json> _future = api.get('/api/lists');
   void _reload() {
+    if (!mounted) return;
     setState(() {
       _future = api.get('/api/lists');
     });
@@ -117,19 +102,32 @@ class _ListsScreenState extends State<ListsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final pad = Device.isTv ? 48.0 : 16.0;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Lijsten', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
-      body: Loader<Json>(
-        future: _future,
-        onRetry: _reload,
-        builder: (context, d) {
-          final lists = listOf(d['lists']);
-          return ListView(padding: EdgeInsets.fromLTRB(pad, 8, pad, 40), children: [
-            const Text('Maak lijsten en deel ze met anderen op deze server.', style: TextStyle(color: K.muted)),
-            const SizedBox(height: 14),
-            KButton('Nieuwe lijst', icon: Icons.add_rounded, primary: true, autofocus: Device.isTv, onTap: () async {
-              final name = await _askName(context, 'Nieuwe lijst');
+    const chevron = Icon(Icons.chevron_right_rounded, color: K.muted);
+    return Loader<Json>(
+      future: _future,
+      onRetry: _reload,
+      builder: (context, d) {
+        final lists = listOf(d['lists']);
+        return ListView(padding: EdgeInsets.fromLTRB(widget.left, 8, K.pad(Device.isTv), 40), children: [
+          KRow('Mijn lijst', sub: 'Alles wat je hebt bewaard', icon: Icons.bookmark_outline_rounded, trailing: chevron, onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const MyListScreen()))),
+          for (final l in lists)
+            KRow(
+              l['name'].toString(),
+              sub: '${_titles(l['count'])}, ${l['mine'] == true ? ((l['shared'] as num) > 0 ? 'gedeeld met ${l['shared']}' : 'alleen jij') : 'van ${l['owner']}'}',
+              icon: Icons.format_list_bulleted_rounded,
+              trailing: chevron,
+              onTap: () async {
+                await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ListScreen((l['id'] as num).toInt())));
+                _reload();
+              },
+            ),
+          const SizedBox(height: 16),
+          Text(lists.isEmpty ? 'Nog geen eigen lijsten. Maak er een en deel hem met anderen op deze server, of kies bij een film Meer en dan Aan een lijst toevoegen.' : 'Lijsten kun je delen met anderen op deze server.', style: const TextStyle(color: K.muted)),
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: KButton('Nieuwe lijst', icon: Icons.add_rounded, onTap: () async {
+              final name = await _askName(context, 'Nieuwe lijst', ok: 'Lijst maken');
               if (name == null || name.trim().isEmpty) return;
               try {
                 await api.post('/api/lists', {'name': name});
@@ -138,40 +136,52 @@ class _ListsScreenState extends State<ListsScreen> {
                 if (context.mounted) showMessage(context, e);
               }
             }),
-            const SizedBox(height: 14),
-            if (lists.isEmpty) const Text('Nog geen lijsten.', style: TextStyle(color: K.muted)),
-            for (final l in lists)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Tappable(
-                  radius: 14,
-                  focusScale: 1.02,
-                  onTap: () async {
-                    await Navigator.push(context, MaterialPageRoute(builder: (_) => ListScreen((l['id'] as num).toInt())));
-                    _reload();
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: K.line)),
-                    child: Row(children: [
-                      const Icon(Icons.playlist_play_rounded, color: K.lilac, size: 30),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(l['name'].toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
-                          Text('${l['count']} titels · ${l['mine'] == true ? ((l['shared'] as num) > 0 ? 'gedeeld met ${l['shared']}' : 'alleen jij') : 'van ${l['owner']}'}', style: const TextStyle(color: K.muted, fontSize: 13)),
-                        ]),
-                      ),
-                      const Icon(Icons.chevron_right_rounded, color: K.faint),
-                    ]),
-                  ),
-                ),
-              ),
-          ]);
-        },
-      ),
+          ),
+        ]);
+      },
     );
   }
+}
+
+/// What the viewer put aside to watch.
+class MyListScreen extends StatefulWidget {
+  const MyListScreen({super.key});
+  @override
+  State<MyListScreen> createState() => _MyListScreenState();
+}
+
+class _MyListScreenState extends State<MyListScreen> {
+  late Future<List<Json>> _future = _fetch();
+
+  /// Older servers have no list of its own; there it is a row on Home.
+  static Future<List<Json>> _fetch() async {
+    try {
+      final r = await api.get('/api/mylist');
+      if (r['items'] is List) return listOf(r['items']);
+    } on ApiException catch (e) {
+      if (e.status != 404 && e.status != 405) rethrow;
+    }
+    final home = await api.get('/api/home');
+    return listOf(listOf(home['rows']).where((r) => r['id'] == 'mylist').firstOrNull?['items']);
+  }
+
+  void _reload() {
+    if (!mounted) return;
+    setState(() {
+      _future = _fetch();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => KPage(
+        'Mijn lijst',
+        child: Loader<List<Json>>(
+          future: _future,
+          onRetry: _reload,
+          skeleton: const GridSkeleton(),
+          builder: (context, items) => TitleGrid(items, onChanged: _reload, none: const KEmpty('Nog niets bewaard', 'Kies bij een film of serie Mijn lijst. Dan vind je hem hier en op Home terug.')),
+        ),
+      );
 }
 
 class ListScreen extends StatefulWidget {
@@ -194,30 +204,31 @@ class _ListScreenState extends State<ListScreen> {
       final dir = listOf((await api.get('/api/users/directory'))['users']);
       final picked = {for (final s in listOf(d['shares'])) (s['id'] as num).toInt(): s['edit'] == true};
       if (!mounted) return;
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, set) => AlertDialog(
-            title: Text('"${d['name']}" delen'),
-            content: SizedBox(
-              width: 420,
-              child: dir.isEmpty
-                  ? const Text('Er zijn nog geen andere gebruikers op deze server.', style: TextStyle(color: K.muted))
-                  : ListView(shrinkWrap: true, children: [
-                      for (final u in dir)
-                        Row(children: [
-                          Checkbox(value: picked.containsKey(u['id']), activeColor: K.violet, onChanged: (v) => set(() => v == true ? picked[(u['id'] as num).toInt()] = false : picked.remove(u['id']))),
-                          Expanded(child: Text(u['name'].toString(), style: const TextStyle(fontWeight: FontWeight.w700))),
-                          if (picked.containsKey(u['id'])) ...[
-                            const Text('mag bewerken', style: TextStyle(color: K.muted, fontSize: 13)),
-                            Switch(value: picked[u['id']] == true, activeThumbColor: K.orchid, onChanged: (v) => set(() => picked[(u['id'] as num).toInt()] = v)),
-                          ],
-                        ]),
-                    ]),
-            ),
-            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuleren')), TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Opslaan'))],
-          ),
-        ),
+      final ok = await showKDialog<bool>(
+        context,
+        title: '"${d['name']}" delen',
+        text: dir.isEmpty ? 'Er zijn nog geen andere gebruikers op deze server.' : '',
+        child: dir.isEmpty
+            ? null
+            : StatefulBuilder(
+                builder: (ctx, set) => Column(children: [
+                  for (final u in dir) ...[
+                    Semantics(
+                      checked: picked.containsKey(u['id']),
+                      child: KRow(
+                        u['name'].toString(),
+                        divider: false,
+                        trailing: Icon(picked.containsKey(u['id']) ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded, color: picked.containsKey(u['id']) ? K.orchid : K.line),
+                        onTap: () => set(() => picked.containsKey(u['id']) ? picked.remove(u['id']) : picked[(u['id'] as num).toInt()] = false),
+                      ),
+                    ),
+                    if (picked.containsKey(u['id'])) Padding(padding: const EdgeInsets.only(left: 16), child: KSwitchRow('Mag bewerken', value: picked[u['id']] == true, onChanged: (v) => set(() => picked[(u['id'] as num).toInt()] = v))),
+                  ],
+                ]),
+              ),
+        actions: (ctx) => dir.isEmpty
+            ? [KButton('Sluiten', autofocus: Device.isTv, onTap: () => Navigator.pop(ctx))]
+            : [KButton('Annuleren', onTap: () => Navigator.pop(ctx)), KButton('Lijst delen', primary: true, onTap: () => Navigator.pop(ctx, true))],
       );
       if (ok != true) return;
       await api.put('/api/lists/${widget.id}/shares', {
@@ -229,106 +240,94 @@ class _ListScreenState extends State<ListScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final plain = AppBar(leading: Device.isTv ? const SizedBox.shrink() : null);
-    return FutureBuilder<Json>(
-      future: _future,
-      builder: (context, snap) {
-        // Loading and errors get a page too, with a way back.
-        if (!snap.hasData || snap.hasError) return Scaffold(appBar: plain, body: Loader<Json>(future: _future, onRetry: _reload, builder: (_, __) => const SizedBox.shrink()));
-        final d = snap.data!;
-        final mine = d['mine'] == true, canEdit = d['canEdit'] == true;
-        final items = listOf(d['items']);
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(d['name'].toString(), style: const TextStyle(fontWeight: FontWeight.w800)),
-            leading: Device.isTv ? const SizedBox.shrink() : null,
-            actions: [
-              if (mine) IconButton(tooltip: 'Delen', icon: const Icon(Icons.group_add_rounded), onPressed: () => _share(d)),
-              if (mine)
-                IconButton(
-                  tooltip: 'Hernoemen',
-                  icon: const Icon(Icons.edit_rounded),
-                  onPressed: () async {
-                    final name = await _askName(context, 'Lijst hernoemen', initial: d['name'].toString());
-                    if (name == null || name.trim().isEmpty) return;
-                    try {
-                      await api.put('/api/lists/${widget.id}', {'name': name});
-                      _reload();
-                    } catch (e) {
-                      if (context.mounted) showMessage(context, e);
-                    }
-                  },
-                ),
-              IconButton(
-                tooltip: mine ? 'Verwijderen' : 'Verlaten',
-                icon: Icon(mine ? Icons.delete_outline_rounded : Icons.logout_rounded),
-                onPressed: () async {
-                  final ok = await showDialog<bool>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: Text(mine ? 'Lijst verwijderen?' : 'Lijst verlaten?'),
-                      content: Text(mine ? '"${d['name']}" verdwijnt voor iedereen.' : 'De lijst verdwijnt uit jouw overzicht.'),
-                      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuleren')), TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(mine ? 'Verwijderen' : 'Verlaten'))],
-                    ),
-                  );
-                  if (ok != true) return;
-                  try {
-                    await api.delete('/api/lists/${widget.id}');
-                    if (context.mounted) Navigator.pop(context);
-                  } catch (e) {
-                    if (context.mounted) showMessage(context, e);
-                  }
-                },
-              ),
-            ],
-          ),
-          body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(Device.isTv ? 48 : 16, 0, 16, 8),
-              child: Text('${d['count']} titels · ${mine ? 'jouw lijst' : 'van ${d['owner']}${canEdit ? ' · je mag bewerken' : ' · alleen bekijken'}'}${canEdit ? ' · houd ${Device.isTv ? 'OK ingedrukt op een titel' : 'een titel ingedrukt'} om hem te verwijderen' : ''}', style: const TextStyle(color: K.muted, fontSize: 13)),
-            ),
-            Expanded(
-              child: items.isEmpty
-                  ? const Center(child: Text('Deze lijst is nog leeg.', style: TextStyle(color: K.muted)))
-                  : GridView.builder(
-                      padding: EdgeInsets.fromLTRB(Device.isTv ? 48 : 16, 8, Device.isTv ? 48 : 16, 40),
-                      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 150, childAspectRatio: 2 / 3.6, crossAxisSpacing: 12, mainAxisSpacing: 14),
-                      itemCount: items.length,
-                      itemBuilder: (_, i) => PosterCard(
-                        items[i],
-                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DetailScreen((items[i]['id'] as num).toInt()))),
-                        onLongPress: !canEdit
-                            ? null
-                            : () async {
-                                try {
-                                  await api.delete('/api/lists/${widget.id}/items/${items[i]['id']}');
-                                  if (mounted) _reload();
-                                } catch (e) {
-                                  if (context.mounted) showMessage(context, e);
-                                }
-                              },
-                      ),
-                    ),
-            ),
-          ]),
-        );
-      },
-    );
+  Future<void> _rename(Json d) async {
+    final name = await _askName(context, 'Lijst hernoemen', initial: d['name'].toString(), ok: 'Hernoemen');
+    if (name == null || name.trim().isEmpty) return;
+    try {
+      await api.put('/api/lists/${widget.id}', {'name': name});
+      _reload();
+    } catch (e) {
+      if (mounted) showMessage(context, e);
+    }
   }
+
+  Future<void> _leave(Json d, bool mine) async {
+    final ok = await confirmDialog(context, title: mine ? 'Lijst verwijderen?' : 'Lijst verlaten?', text: mine ? '"${d['name']}" verdwijnt voor iedereen.' : 'De lijst verdwijnt uit jouw overzicht.', ok: mine ? 'Verwijderen' : 'Verlaten');
+    if (!ok) return;
+    try {
+      await api.delete('/api/lists/${widget.id}');
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) showMessage(context, e);
+    }
+  }
+
+  void _more(Json d, bool mine) => showKSheet<void>(context, title: d['name'].toString(), children: (ctx) {
+        Widget item(IconData icon, String text, VoidCallback onTap, {bool danger = false, bool first = false}) => KRow(text, icon: icon, danger: danger, autofocus: Device.isTv && first, onTap: () {
+              Navigator.pop(ctx);
+              onTap();
+            });
+        return [
+          if (mine) ...[item(Icons.group_add_outlined, 'Delen', () => _share(d), first: true), item(Icons.edit_outlined, 'Hernoemen', () => _rename(d))],
+          item(mine ? Icons.delete_outline_rounded : Icons.logout_rounded, mine ? 'Verwijderen' : 'Verlaten', () => _leave(d, mine), danger: true, first: !mine),
+        ];
+      });
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Json>(
+        future: _future,
+        builder: (context, snap) {
+          // Loading and errors get a page too, with a way back.
+          if (!snap.hasData || snap.hasError) return KPage('', child: Loader<Json>(future: _future, onRetry: _reload, skeleton: const GridSkeleton(), builder: (_, __) => const SizedBox.shrink()));
+          final d = snap.data!, mine = d['mine'] == true, canEdit = d['canEdit'] == true, tv = Device.isTv;
+          return KPage(
+            d['name'].toString(),
+            actions: [RoundIcon(Icons.more_horiz_rounded, tooltip: 'Meer', onTap: () => _more(d, mine))],
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(K.pad(tv), 0, 16, 8),
+                child: Text('${_titles(d['count'])}, ${mine ? 'jouw lijst' : 'van ${d['owner']}${canEdit ? ', je mag bewerken' : ', alleen bekijken'}'}.${canEdit ? ' Houd ${tv ? 'OK ingedrukt op een titel' : 'een titel ingedrukt'} om hem weg te halen.' : ''}', style: K.small(tv)),
+              ),
+              Expanded(
+                child: TitleGrid(
+                  listOf(d['items']),
+                  none: const KEmpty('Deze lijst is nog leeg', 'Kies bij een film of serie Meer en dan Aan een lijst toevoegen.'),
+                  onLongPress: !canEdit
+                      ? null
+                      : (t) async {
+                          try {
+                            await api.delete('/api/lists/${widget.id}/items/${t['id']}');
+                            if (!context.mounted) return;
+                            _reload();
+                            showMessage(context, '${t['title']} is van de lijst gehaald', onUndo: () => api.put('/api/lists/${widget.id}/items/${t['id']}').then((_) {
+                                  if (mounted) _reload();
+                                }, onError: (Object e) {
+                                  if (context.mounted) showMessage(context, e);
+                                }));
+                          } catch (e) {
+                            if (context.mounted) showMessage(context, e);
+                          }
+                        },
+                ),
+              ),
+            ]),
+          );
+        },
+      );
 }
 
 /// Ask for a film or series that is not in the library yet.
 class RequestsScreen extends StatefulWidget {
-  const RequestsScreen({super.key});
+  /// What was looked for in the library, and not found.
+  final String query;
+  const RequestsScreen({super.key, this.query = ''});
   @override
   State<RequestsScreen> createState() => _RequestsScreenState();
 }
 
 class _RequestsScreenState extends State<RequestsScreen> {
-  static const _status = {'pending': 'In behandeling', 'approved': 'Goedgekeurd — komt eraan', 'declined': 'Afgewezen', 'available': 'Staat in de bibliotheek'};
-  final _q = TextEditingController();
+  static const _status = {'pending': 'In behandeling', 'approved': 'Goedgekeurd, komt eraan', 'declined': 'Afgewezen', 'available': 'Staat in de bibliotheek'};
+  late final _q = TextEditingController(text: widget.query);
   String _kind = 'movie';
   List<Json> _results = [];
   List<Json> _mine = [];
@@ -340,6 +339,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
   void initState() {
     super.initState();
     _loadMine();
+    if (widget.query.isNotEmpty) _search();
   }
 
   Future<void> _loadMine() async {
@@ -383,72 +383,74 @@ class _RequestsScreenState extends State<RequestsScreen> {
   }
 
   @override
+  void dispose() {
+    _q.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final pad = Device.isTv ? 48.0 : 16.0;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Iets aanvragen', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
-      body: ListView(padding: EdgeInsets.fromLTRB(pad, 4, pad, 40), children: [
-        const Text('Mis je een film of serie? Vraag hem aan; de beheerder beslist.', style: TextStyle(color: K.muted)),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: TextField(controller: _q, textInputAction: TextInputAction.search, onSubmitted: (_) => _search(), decoration: const InputDecoration(labelText: 'Zoek een titel'))),
-          const SizedBox(width: 10),
-          DropdownButton<String>(
-            value: _kind,
-            dropdownColor: K.surface,
-            underline: const SizedBox.shrink(),
-            items: const [DropdownMenuItem(value: 'movie', child: Text('Films')), DropdownMenuItem(value: 'show', child: Text('Series'))],
-            onChanged: (v) {
-              setState(() => _kind = v ?? 'movie');
-              _search();
-            },
-          ),
-          const SizedBox(width: 6),
-          RoundIcon(Icons.search_rounded, tooltip: 'Zoeken', onTap: _search),
-        ]),
-        const SizedBox(height: 12),
-        if (_searching) const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator(color: K.orchid))),
-        if (_error != null) Text(_error!, style: const TextStyle(color: K.muted)),
-        for (final r in _results)
-          Container(
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(color: K.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: K.line)),
-            child: Row(children: [
-              SizedBox(width: 46, height: 69, child: ClipRRect(borderRadius: BorderRadius.circular(6), child: NetImage(r['poster'], fallbackText: r['title'].toString().characters.first))),
-              const SizedBox(width: 12),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(r['title'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)), Text('${r['year'] ?? ''}', style: const TextStyle(color: K.muted, fontSize: 13))])),
-              if (r['available'] == true) const Badge2('In de bibliotheek') else if (r['requested'] == true) const Badge2('Aangevraagd') else KButton('Aanvragen', primary: true, onTap: () => _ask(r)),
-            ]),
-          ),
-        const SizedBox(height: 18),
-        const Text('Jouw verzoeken', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-        const SizedBox(height: 8),
-        if (_mine.isEmpty) const Text('Je hebt nog niets aangevraagd.', style: TextStyle(color: K.muted)),
-        for (final r in _mine)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Row(children: [
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${r['title']}${r['year'] != null ? ' (${r['year']})' : ''}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                  Text('${_status[r['status']] ?? r['status']}${(r['note'] ?? '').toString().isEmpty ? '' : ' · "${r['note']}"'}', style: const TextStyle(color: K.muted, fontSize: 13)),
-                ]),
+    final tv = Device.isTv, narrow = MediaQuery.sizeOf(context).width / MediaQuery.textScalerOf(context).scale(1) < 360;
+    void kind(String k) {
+      setState(() => _kind = k);
+      _search();
+    }
+
+    return KPage(
+      'Iets aanvragen',
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(padding: EdgeInsets.fromLTRB(K.pad(tv), 4, K.pad(tv), 40), children: [
+            const Text('Mis je een film of serie? Vraag hem aan; de beheerder beslist.', style: TextStyle(color: K.muted)),
+            const SizedBox(height: 16),
+            KField('Titel', controller: _q, action: TextInputAction.search, onSubmitted: (_) => _search(), suffix: IconButton(tooltip: 'Zoeken', icon: const Icon(Icons.search_rounded), onPressed: _search)),
+            const SizedBox(height: 4),
+            Wrap(spacing: 8, children: [Pill('Films', selected: _kind == 'movie', autofocus: tv, onTap: () => kind('movie')), Pill('Series', selected: _kind == 'show', onTap: () => kind('show'))]),
+            const SizedBox(height: 8),
+            if (_searching) const KSkeleton(child: KSkeletonList(rows: 3)),
+            if (_error != null) Text(_error!, style: const TextStyle(color: K.bad)),
+            if (!_searching)
+              for (final r in _results) _result(r, narrow),
+            const KGroup('Jouw verzoeken'),
+            if (_mine.isEmpty) const Text('Je hebt nog niets aangevraagd.', style: TextStyle(color: K.muted)),
+            for (final r in _mine)
+              KRow(
+                '${r['title']}${r['year'] != null ? ' (${r['year']})' : ''}',
+                sub: '${_status[r['status']] ?? r['status']}${(r['note'] ?? '').toString().isEmpty ? '' : ': "${r['note']}"'}',
+                trailing: r['status'] != 'pending'
+                    ? null
+                    : KButton('Intrekken', quiet: true, onTap: () async {
+                        try {
+                          await api.delete('/api/requests/${r['id']}');
+                          _loadMine();
+                        } catch (e) {
+                          if (context.mounted) showMessage(context, e);
+                        }
+                      }),
               ),
-              if (r['status'] == 'pending')
-                TextButton(
-                  onPressed: () async {
-                    try {
-                      await api.delete('/api/requests/${r['id']}');
-                      _loadMine();
-                    } catch (e) {
-                      if (context.mounted) showMessage(context, e);
-                    }
-                  },
-                  child: const Text('Intrekken', style: TextStyle(color: K.orchid)),
-                ),
-            ]),
-          ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _result(Json r, bool narrow) {
+    final Widget what = r['available'] == true ? const Badge2('In de bibliotheek') : r['requested'] == true ? const Badge2('Aangevraagd', best: true) : KButton('Aanvragen', onTap: () => _ask(r));
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: K.surface3))),
+      child: Row(children: [
+        SizedBox(width: 48, height: 72, child: ClipRRect(borderRadius: BorderRadius.circular(K.rImage), child: NetImage(r['poster']))),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(r['title'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: K.label),
+            if (r['year'] != null) Text('${r['year']}', style: K.small(Device.isTv)),
+            if (narrow) Padding(padding: const EdgeInsets.only(top: 8), child: what),
+          ]),
+        ),
+        if (!narrow) ...[const SizedBox(width: 12), what],
       ]),
     );
   }
@@ -473,29 +475,22 @@ class _WrappedScreenState extends State<WrappedScreen> {
 
   static String _time(num sec) => sec >= 3600 ? '${(sec / 3600).toStringAsFixed(1).replaceAll('.', ',')} uur' : '${(sec / 60).round()} min';
 
-  Widget _card(String label, List<Widget> children, {bool big = false}) => Container(
-        margin: const EdgeInsets.only(bottom: 14),
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: K.line),
-          gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [K.violet.withValues(alpha: big ? 0.55 : 0.25), K.surface]),
-        ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label.toUpperCase(), style: const TextStyle(fontSize: 11.5, letterSpacing: 1.4, color: K.lilac, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 8),
-          ...children,
-        ]),
+  /// One part of the year: a line above it, no box around it.
+  Widget _part(String label, List<Widget> children) => Padding(
+        padding: const EdgeInsets.only(bottom: 32),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Semantics(header: true, child: Text(label, style: K.heading)), const SizedBox(height: 8), ...children]),
       );
 
-  Widget _num(String text) => FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(text, style: const TextStyle(fontSize: 46, height: 1.05, fontWeight: FontWeight.w900)));
+  Widget _num(String text, {double size = 46}) => FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(text, maxLines: 1, style: K.film.copyWith(fontSize: size)));
+
+  static const _months = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
 
   @override
   Widget build(BuildContext context) {
-    final pad = Device.isTv ? 48.0 : 16.0;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Jouw jaar', style: TextStyle(fontWeight: FontWeight.w800)), leading: Device.isTv ? const SizedBox.shrink() : null),
-      body: Loader<Json>(
+    final pad = K.pad(Device.isTv);
+    return KPage(
+      'Jouw jaar',
+      child: Loader<Json>(
         future: _future,
         onRetry: _reload,
         builder: (context, w) {
@@ -508,42 +503,47 @@ class _WrappedScreenState extends State<WrappedScreen> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 680),
               child: ListView(padding: EdgeInsets.fromLTRB(pad, 4, pad, 40), children: [
-                Row(children: [
-                  const Expanded(child: Text('Alleen jij ziet dit, tot je het zelf deelt.', style: TextStyle(color: K.muted))),
-                  if (years.length > 1)
-                    DropdownButton<int>(
-                      value: (w['year'] as num).toInt(),
-                      dropdownColor: K.surface,
-                      underline: const SizedBox.shrink(),
-                      items: [for (final y in years) DropdownMenuItem(value: y, child: Text('$y'))],
-                      onChanged: (y) {
+                const Text('Alleen jij ziet dit, tot je het zelf deelt.', style: TextStyle(color: K.muted)),
+                if (years.length > 1)
+                  Wrap(spacing: 8, children: [
+                    for (final y in years)
+                      Pill('$y', selected: y == w['year'], autofocus: Device.isTv && y == w['year'], onTap: () {
                         _year = y;
                         _reload();
-                      },
-                    ),
-                ]),
-                const SizedBox(height: 12),
+                      }),
+                  ]),
+                const SizedBox(height: 16),
                 if (w['empty'] == true)
-                  Padding(padding: const EdgeInsets.only(top: 60), child: Text('Nog niets gekeken in ${w['year']}.\nZodra je kijkt, bouwt je jaaroverzicht zich vanzelf op.', textAlign: TextAlign.center, style: const TextStyle(color: K.muted)))
+                  KEmpty('Nog niets gekeken in ${w['year']}', 'Zodra je kijkt, bouwt je jaaroverzicht zich vanzelf op.', padding: const EdgeInsets.only(top: 16))
                 else ...[
-                  _card('${w['name']} · ${w['year']}', big: true, [
+                  _part('${w['name']} in ${w['year']}', [
                     _num(_time(numOf(w['seconds']))),
-                    Text('gekeken op ${w['days']} ${w['days'] == 1 ? 'dag' : 'dagen'} · ${w['movies']} films · ${w['shows']} series', style: const TextStyle(color: K.muted)),
+                    Text('gekeken op ${w['days']} ${w['days'] == 1 ? 'dag' : 'dagen'}: ${w['movies']} ${w['movies'] == 1 ? 'film' : 'films'} en ${w['shows']} ${w['shows'] == 1 ? 'serie' : 'series'}', style: const TextStyle(color: K.muted)),
                     const SizedBox(height: 12),
-                    SizedBox(
-                      height: 56,
-                      child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                        for (final m in months) Expanded(child: Container(margin: const EdgeInsets.symmetric(horizontal: 2), height: 5 + m / maxMonth * 50, decoration: BoxDecoration(gradient: K.gradient, borderRadius: BorderRadius.circular(3)))),
-                      ]),
-                    ),
+                    const SizedBox(height: 8),
+                    // The best month is purple; each month says how long, also to a screen reader.
+                    Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                      for (final (i, m) in months.indexed)
+                        Expanded(
+                          child: Semantics(
+                            label: '${_months[i % 12]}: ${_time(m)}',
+                            excludeSemantics: true,
+                            child: Column(children: [
+                              Container(margin: const EdgeInsets.symmetric(horizontal: 2), height: 4 + m / maxMonth * 56, decoration: BoxDecoration(color: m == maxMonth ? K.orchid : K.surface3, borderRadius: BorderRadius.circular(2))),
+                              const SizedBox(height: 4),
+                              FittedBox(fit: BoxFit.scaleDown, child: Text(_months[i % 12], style: const TextStyle(fontSize: 12, color: K.muted))),
+                            ]),
+                          ),
+                        ),
+                    ]),
                   ]),
                   if (listOf(w['topTitles']).isNotEmpty)
-                    _card('Meest gekeken', [
+                    _part('Meest gekeken', [
                       for (final (i, t) in listOf(w['topTitles']).indexed)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 5),
                           child: Row(children: [
-                            SizedBox(width: 22, child: Text('${i + 1}', style: const TextStyle(color: K.lilac, fontWeight: FontWeight.w900))),
+                            SizedBox(width: 22, child: Text('${i + 1}', style: const TextStyle(color: K.muted, fontWeight: FontWeight.w700))),
                             SizedBox(width: 36, height: 54, child: ClipRRect(borderRadius: BorderRadius.circular(6), child: NetImage(t['poster'], fallbackText: t['title'].toString().characters.first))),
                             const SizedBox(width: 12),
                             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(t['title'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)), Text(_time(numOf(t['seconds'])), style: const TextStyle(color: K.muted, fontSize: 13))])),
@@ -551,23 +551,23 @@ class _WrappedScreenState extends State<WrappedScreen> {
                         ),
                     ]),
                   if (listOf(w['topGenres']).isNotEmpty)
-                    _card('Jouw genres', [
+                    _part('Jouw genres', [
                       for (final g in listOf(w['topGenres']))
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 5),
                           child: Row(children: [
                             SizedBox(width: 110, child: Text(g['name'].toString(), maxLines: 1, overflow: TextOverflow.ellipsis)),
-                            Expanded(child: ClipRRect(borderRadius: BorderRadius.circular(6), child: LinearProgressIndicator(value: numOf(g['share']) / 100, minHeight: 10, color: K.orchid, backgroundColor: Colors.white10))),
+                            Expanded(child: ClipRRect(borderRadius: BorderRadius.circular(6), child: KProgress(numOf(g['share']) / 100, height: 8))),
                             SizedBox(width: 44, child: Text('${g['share']}%', textAlign: TextAlign.right, style: const TextStyle(color: K.muted, fontSize: 13))),
                           ]),
                         ),
                     ]),
-                  if (w['longestSession'] != null) _card('Langste kijksessie', [_num(_time(numOf((w['longestSession'] as Json)['seconds']))), Text('${(w['longestSession'] as Json)['title']} · ${(w['longestSession'] as Json)['day']}', style: const TextStyle(color: K.muted))]),
-                  if (w['favoriteDay'] != null) _card('Favoriete kijkdag', [_num((w['favoriteDay'] as Json)['name'].toString()), Text('${_time(numOf((w['favoriteDay'] as Json)['seconds']))} in totaal', style: const TextStyle(color: K.muted))]),
+                  if (w['longestSession'] != null) _part('Langste kijksessie', [_num(_time(numOf((w['longestSession'] as Json)['seconds']))), Text('${(w['longestSession'] as Json)['title']}, ${(w['longestSession'] as Json)['day']}', style: const TextStyle(color: K.muted))]),
+                  if (w['favoriteDay'] != null) _part('Favoriete kijkdag', [_num((w['favoriteDay'] as Json)['name'].toString(), size: 36), Text('${_time(numOf((w['favoriteDay'] as Json)['seconds']))} in totaal', style: const TextStyle(color: K.muted))]),
                   if (music != null) ...[
-                    _card('Muziek', big: true, [_num('${(numOf(music['seconds']) / 60).round()} min'), Text('geluisterd · ${music['tracks']} nummers · ${music['artists']} artiesten', style: const TextStyle(color: K.muted))]),
-                    if (listOf(music['topArtists']).isNotEmpty) _card('Meest geluisterde artiesten', [for (final (i, a) in listOf(music['topArtists']).indexed) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text('${i + 1}.  ${a['name']}  ·  ${(numOf(a['seconds']) / 60).round()} min'))]),
-                    if (listOf(music['topTracks']).isNotEmpty) _card('Meest gedraaide nummers', [for (final (i, t) in listOf(music['topTracks']).indexed) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text('${i + 1}.  ${t['title']} — ${t['artist']}  ·  ${t['plays']}×'))]),
+                    _part('Muziek', [_num('${(numOf(music['seconds']) / 60).round()} min'), Text('geluisterd naar ${music['tracks']} nummers van ${music['artists']} artiesten', style: const TextStyle(color: K.muted))]),
+                    if (listOf(music['topArtists']).isNotEmpty) _part('Meest geluisterde artiesten', [for (final (i, a) in listOf(music['topArtists']).indexed) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text('${i + 1}.  ${a['name']}, ${(numOf(a['seconds']) / 60).round()} min'))]),
+                    if (listOf(music['topTracks']).isNotEmpty) _part('Meest gedraaide nummers', [for (final (i, t) in listOf(music['topTracks']).indexed) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text('${i + 1}.  ${t['title']} van ${t['artist']}, ${t['plays']} keer'))]),
                   ],
                   if (share == null)
                     KButton('Deellink maken', icon: Icons.link_rounded, primary: true, expand: true, onTap: () async {
@@ -581,14 +581,13 @@ class _WrappedScreenState extends State<WrappedScreen> {
                   else ...[
                     const Text('Iedereen met deze link kan je overzicht zien, ook zonder account.', style: TextStyle(color: K.muted)),
                     const SizedBox(height: 8),
-                    SelectableText(share, style: const TextStyle(color: K.lilac)),
+                    SelectableText(share, style: const TextStyle(color: K.orchid)),
                     const SizedBox(height: 10),
-                    Row(children: [
+                    Wrap(spacing: 8, runSpacing: 8, children: [
                       KButton('Kopiëren', icon: Icons.copy_rounded, onTap: () {
                         Clipboard.setData(ClipboardData(text: share));
                         showMessage(context, 'Link gekopieerd');
                       }),
-                      const SizedBox(width: 10),
                       KButton('Stoppen met delen', onTap: () async {
                         try {
                           await api.delete('/api/wrapped/share?year=${w['year']}');

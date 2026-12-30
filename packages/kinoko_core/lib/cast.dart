@@ -8,7 +8,7 @@ import 'widgets.dart';
 /// DLNA device in the house, and gives a small remote for it afterwards.
 /// [body] names what to play: {'fileId': ..} or {'trackId': ..}, plus 'position'.
 Future<void> showCastSheet(BuildContext context, Json body, {VoidCallback? onStarted}) {
-  return showModalBottomSheet<void>(context: context, useRootNavigator: true, isScrollControlled: true, builder: (_) => _CastSheet(body, onStarted));
+  return showKSheet<void>(context, children: (_) => [_CastSheet(body, onStarted)]);
 }
 
 class _CastSheet extends StatefulWidget {
@@ -51,42 +51,37 @@ class _CastSheetState extends State<_CastSheet> {
   @override
   Widget build(BuildContext context) {
     final p = _playing;
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
-        child: p != null
-            ? Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Speelt op ${p['device']}', style: const TextStyle(color: K.muted)),
-                Text('${p['title']}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 16),
-                Row(children: [
-                  KButton(_paused ? 'Verder' : 'Pauze', icon: _paused ? Icons.play_arrow_rounded : Icons.pause_rounded, primary: true, onTap: () => _control(_paused ? 'play' : 'pause')),
-                  const SizedBox(width: 10),
-                  KButton('Stoppen', icon: Icons.stop_rounded, onTap: () => _control('stop')),
-                ]),
-              ])
-            : Loader<Json>(
-                future: _devices,
-                builder: (context, d) {
-                  final list = listOf(d['devices']);
-                  return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Text('Afspelen op…', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-                    const Text("Chromecasts en tv's of versterkers (DLNA) in hetzelfde netwerk als de server.", style: TextStyle(color: K.muted, fontSize: 13)),
-                    const SizedBox(height: 8),
-                    if (list.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 16), child: Text('Geen apparaten gevonden. Staat het apparaat aan?', style: TextStyle(color: K.muted))),
-                    for (final dev in list)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        enabled: !_busy,
-                        leading: Icon(dev['kind'] == 'chromecast' ? Icons.cast_rounded : Icons.speaker_rounded, color: K.lilac),
-                        title: Text('${dev['name']}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                        subtitle: Text(dev['kind'] == 'chromecast' ? 'Chromecast' : 'DLNA', style: const TextStyle(color: K.muted, fontSize: 12.5)),
-                        onTap: () => _start(dev),
-                      ),
-                  ]);
-                },
-              ),
+    if (p != null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const SizedBox(height: 12),
+        Text('Speelt op ${p['device']}', style: const TextStyle(color: K.muted)),
+        Text('${p['title']}', style: K.heading.copyWith(fontSize: 20)),
+        const SizedBox(height: 16),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          KButton(_paused ? 'Verder' : 'Pauze', icon: _paused ? Icons.play_arrow_rounded : Icons.pause_rounded, primary: true, onTap: () => _control(_paused ? 'play' : 'pause')),
+          KButton('Stoppen', icon: Icons.stop_rounded, onTap: () => _control('stop')),
+        ]),
+      ]);
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const SizedBox(height: 12),
+      Text('Afspelen op…', style: K.heading.copyWith(fontSize: 20)),
+      const SizedBox(height: 4),
+      Text("Chromecasts en tv's of versterkers (DLNA) in hetzelfde netwerk als de server.", style: K.small(Device.isTv)),
+      const SizedBox(height: 8),
+      FutureBuilder<Json>(
+        future: _devices,
+        builder: (context, snap) {
+          if (snap.hasError) return Padding(padding: const EdgeInsets.symmetric(vertical: 16), child: Text('${snap.error}', style: const TextStyle(color: K.muted)));
+          if (!snap.hasData) return const KSkeleton(child: KSkeletonList(rows: 2));
+          final list = listOf(snap.data!['devices']);
+          if (list.isEmpty) return const Padding(padding: EdgeInsets.symmetric(vertical: 16), child: Text('Geen apparaten gevonden. Staat het apparaat aan?', style: TextStyle(color: K.muted)));
+          return Column(children: [
+            for (final dev in list)
+              KRow('${dev['name']}', sub: dev['kind'] == 'chromecast' ? 'Chromecast' : 'DLNA', icon: dev['kind'] == 'chromecast' ? Icons.cast_rounded : Icons.speaker_outlined, onTap: _busy ? null : () => _start(dev)),
+          ]);
+        },
       ),
-    );
+    ]);
   }
 }

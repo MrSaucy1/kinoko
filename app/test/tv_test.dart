@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kinoko/app.dart';
+import 'package:kinoko/screens/shell.dart';
 import 'package:kinoko/core/api.dart';
 import 'package:kinoko/core/theme.dart';
 import 'package:kinoko/screens/browse.dart';
@@ -25,6 +25,7 @@ Widget tvApp(Widget child) => MaterialApp(
     );
 
 late FakeEngine engine;
+late WidgetTester tester_;
 Future<void> play(WidgetTester tester, FakeServer server, {Json markers = const {}}) async {
   Phone.onWifi = () async => true;
   engine = FakeEngine();
@@ -42,15 +43,49 @@ Future<void> hideControls(WidgetTester tester) async {
 
 void main() {
   group('Home', () {
-    screenTest('the hero moves on without taking the focus away', tv: true, (tester, server) async {
+    String about() => tester_.widget<Text>(find.descendant(of: find.byType(TvAbout), matching: find.byType(Text)).first).data!;
+
+    screenTest('the upper half tells about the card with the focus, after a moment of standing still', tv: true, (tester, server) async {
+      tester_ = tester;
       await tester.pumpWidget(tvApp(const Shell()));
       await tester.settle();
-      expect(focused(), 'Afspelen');
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(seconds: 9));
-        await tester.settle(1000);
-        expect(focused(), 'Afspelen', reason: 'after ${i + 1} changes');
+      expect(focused(), 'T0-0');
+      expect(about(), 'T0-0');
+      for (var i = 0; i < 5; i++) {
+        await tester.sendKeyEvent(right);
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(about(), 'T0-0'); // walking past
       }
+      await tester.settle();
+      expect((focused(), about()), ('T0-5', 'T0-5'));
+      await tester.key(down);
+      await tester.settle();
+      expect((focused(), about()), ('T1-0', 'T1-0'));
+      final top = tester.getTopLeft(find.text('Rij 1')).dy;
+      await tester.key(up);
+      expect(focused(), 'T0-5'); // where it was
+      expect(tester.getTopLeft(find.text('Rij 0')).dy, top); // the chosen row always stands at the same height
+      await tester.pump(const Duration(seconds: 60));
+      expect((focused(), about()), ('T0-5', 'T0-5')); // nothing moves by itself
+    });
+
+    screenTest('the menu only changes the page when asked to', tv: true, (tester, server) async {
+      await tester.pumpWidget(tvApp(const Shell()));
+      await tester.settle();
+      await tester.key(left);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'menu-Home');
+      await tester.key(down);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'menu-Zoeken');
+      expect(find.byType(SearchScreen), findsNothing);
+      await tester.key(ok);
+      expect(find.byType(SearchScreen), findsOneWidget);
+      expect(focused(), 'a');
+      await tester.key(left);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'menu-Zoeken');
+      await tester.key(up);
+      await tester.key(right);
+      expect(focused(), 'T0-0');
+      expect(find.text('Live tv'), findsNothing); // this server has none
     });
 
     screenTest('down through the rows, right along one, and back', tv: true, (tester, server) async {
@@ -100,7 +135,18 @@ void main() {
     await tester.enterText(find.byType(TextField), 'abc');
     await tester.settle();
     await tester.key(down);
+    expect(focused(), 'd'); // right below the middle of the field
+    await tester.key(ok); // the letters write in the field
+    await tester.settle();
+    expect(server.to('GET /api/browse').last.query['q'], 'abcd');
+    for (var i = 0; i < 6; i++) {
+      await tester.key(right);
+    }
     expect(focused(), startsWith('Z'));
+    for (var i = 0; i < 9 && focused().startsWith('Z'); i++) {
+      await tester.key(left);
+    }
+    await tester.key(up);
     await tester.key(up);
     expect(FocusManager.instance.primaryFocus!.context!.findAncestorStateOfType<EditableTextState>(), isNotNull);
   });
@@ -169,7 +215,13 @@ void main() {
       await tester.key(down);
       expect(focused(), isNot('NONE'));
     }
-    expect(focused(), startsWith('Zelfde'));
+    expect(focused(), 'Zelfde 0');
+    await tester.key(right);
+    await tester.key(right);
+    await tester.key(up);
+    expect(focused(), isNot(startsWith('Zelfde')));
+    await tester.key(down);
+    expect(focused(), 'Zelfde 2'); // on where it was
   });
 
   group('the player', () {
@@ -230,20 +282,58 @@ void main() {
       expect(engine.isPlaying, isFalse);
     });
 
-    screenTest('the next-episode card: right goes to "Aftiteling bekijken"', tv: true, (tester, server) async {
+    screenTest('the next-episode card: right goes to "Aftiteling kijken"', tv: true, (tester, server) async {
       await play(tester, server, markers: {'credits': {'start': 1100, 'end': 1200}});
       engine.at(1000);
       await hideControls(tester);
       engine.at(1101);
       await tester.settle(700);
-      expect(find.text('Aftiteling bekijken'), findsOneWidget);
+      expect(find.text('Aftiteling kijken'), findsOneWidget);
       await tester.sendKeyEvent(right);
       await tester.settle(300);
-      expect(focused(), 'Aftiteling bekijken');
+      expect(focused(), 'Aftiteling kijken');
       expect(engine.seeks, isEmpty);
       await tester.sendKeyEvent(ok);
       await tester.settle(300);
-      expect(find.text('Aftiteling bekijken'), findsNothing);
+      expect(find.text('Aftiteling kijken'), findsNothing);
+    });
+
+    screenTest('back and up put the buttons away first; back again leaves', tv: true, (tester, server) async {
+      Phone.onWifi = () async => true;
+      PlayerScreen.engine = () => engine = FakeEngine();
+      server.on('GET /api/titles/7', (_) => show(7));
+      server.on('POST /api/play', (c) => {'fileId': 101, 'mode': 'direct', 'url': '/f', 'duration': 1200});
+      late BuildContext context;
+      await tester.pumpWidget(tvApp(Builder(builder: (c) {
+        context = c;
+        return const SizedBox();
+      })));
+      openPlayer(context, const PlayRequest(titleId: 7, episodeId: 1));
+      await tester.settle();
+      bool shown() => tester.widget<AnimatedOpacity>(find.ancestor(of: find.byIcon(Icons.tune_rounded), matching: find.byType(AnimatedOpacity)).first).opacity == 1;
+      expect(shown(), isTrue);
+      await tester.key(up);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'time-bar');
+      await tester.key(up);
+      expect(shown(), isFalse);
+      await tester.key(down);
+      expect(shown(), isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.settle();
+      expect(shown(), isFalse);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.settle(1000);
+      expect(find.byType(PlayerScreen), findsNothing);
+      // Paused, the buttons stay; then back leaves at once.
+      openPlayer(context, const PlayRequest(titleId: 7, episodeId: 1));
+      await tester.settle();
+      await tester.key(ok);
+      await tester.pump(const Duration(seconds: 6));
+      expect(shown(), isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.settle(1000);
+      expect(find.byType(PlayerScreen), findsNothing);
     });
 
     screenTest('after the intro the arrows and OK work the picture again', tv: true, (tester, server) async {
