@@ -594,7 +594,9 @@ export async function startPlayback(opts) {
     let d; try { d = await api('/api/cast/devices'); } catch (e) { list.replaceChildren(h('p.muted', e.message)); return; }
     list.replaceChildren(...(d.devices.length ? d.devices.map((dev) => h('button.pick', { onclick: (e) => act(e.currentTarget, async () => {
       const r = await api(`/api/cast/${dev.id}/play`, { method: 'POST', body: { fileId, quality, position: video.currentTime } });
-      video.pause(); m.close();
+      // The remote is a bar at the bottom of the page, so the player makes way for it.
+      video.pause(); m.close(); close();
+      for (const old of document.querySelectorAll('.offer')) old.remove();
       const ctl = (cmd) => api(`/api/cast/${dev.id}/control`, { method: 'POST', body: { cmd } }).catch((err) => toast(err.message, 'bad'));
       let paused = false;
       const bar = h('div.offer', h('div.grow', h('small', `Speelt op ${r.device}`), h('b', r.title)),
