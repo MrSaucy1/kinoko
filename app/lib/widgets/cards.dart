@@ -15,6 +15,16 @@ double wideWidth(BuildContext context) {
   return Device.isTv ? (w / 4.2).clamp(220.0, 340.0) : (w * 0.66).clamp(210.0, 320.0);
 }
 
+/// On a card whose files are away for now; the page behind it says why.
+class _Away extends StatelessWidget {
+  const _Away();
+  @override
+  Widget build(BuildContext context) => const ColoredBox(
+        color: Color(0x99000000),
+        child: Align(alignment: Alignment.topLeft, child: Padding(padding: EdgeInsets.all(8), child: Badge2('Niet beschikbaar', color: K.gold))),
+      );
+}
+
 class PosterCard extends StatelessWidget {
   final Json item;
   final VoidCallback onTap;
@@ -38,7 +48,13 @@ class PosterCard extends StatelessWidget {
         focusScale: 1.08,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(12),
-          child: AspectRatio(aspectRatio: 2 / 3, child: NetImage(item['poster'] ?? item['backdrop'], fallbackText: item['title']?.toString())),
+          child: AspectRatio(
+            aspectRatio: 2 / 3,
+            child: Stack(fit: StackFit.expand, children: [
+              NetImage(item['poster'] ?? item['backdrop'], fallbackText: item['title']?.toString()),
+              if (item['available'] == false) const _Away(),
+            ]),
+          ),
         ),
       ),
     );
@@ -73,6 +89,7 @@ class WideCard extends StatelessWidget {
             child: Stack(fit: StackFit.expand, children: [
               NetImage(item['backdrop'] ?? item['poster'], fallbackText: item['title']?.toString()),
               const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.transparent, Color(0xF207050C)], stops: [0.4, 1]))),
+              if (item['available'] == false) const _Away(),
               Positioned(
                 left: 12,
                 right: 12,

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:kinoko_core/about.dart';
 import 'package:kinoko_core/api.dart';
 import 'package:kinoko_core/cast.dart';
 import 'package:kinoko_core/events.dart';
@@ -531,6 +532,8 @@ class _SettingsState extends State<_Settings> {
           ],
         ],
       ],
+      _title('Over Kinoko', 'Waar teksten en plaatjes op je server vandaan komen.'),
+      const AboutKinoko(),
     ]);
   }
 }

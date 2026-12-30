@@ -75,7 +75,7 @@ class Progress {
 
   /// [keep] also stores it when the server did hear it: for downloads, so they
   /// continue at the right place without a connection.
-  void report({required int titleId, int episodeId = 0, required double position, required double duration, bool watched = false, bool paused = false, bool keep = false}) {
+  void report({required int titleId, int episodeId = 0, required double position, required double duration, bool watched = false, bool paused = false, bool keep = false, int? fileId}) {
     if (!api.signedIn) return;
     final known = find(titleId, episodeId);
     LocalProgress remember(bool pending) {
@@ -96,6 +96,8 @@ class Progress {
       'duration': duration,
       if (watched) 'watched': true,
       if (paused) 'paused': true,
+      // Two episodes can be in one file; then both were seen.
+      if (fileId != null) 'fileId': fileId,
     }).then((ok) {
       if (ok) {
         if (entry != null && _all.contains(entry)) {

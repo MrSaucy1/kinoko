@@ -14,6 +14,7 @@ import '../player/media_kit_engine.dart';
 import '../player/request.dart';
 import '../player/tracks.dart';
 import '../services/orientation.dart';
+import '../services/player_prefs.dart';
 import '../services/progress.dart';
 import '../widgets/common.dart';
 
@@ -313,16 +314,25 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
       );
 
   void _openSubtitles() {
-    final embedded = c.engine.subtitleTracks;
+    final embedded = c.embeddedSubs, pictures = c.pictureSubs;
     final current = c.serverSubLabel == null ? c.engine.subtitleId : null;
     final server = _isOffline ? const <Json>[] : listOf(c.source?['subtitles']);
     _sheet('Ondertitels', (ctx) => [
-          _option(ctx, 'Uit', selected: current == null && c.serverSubLabel == null, autofocus: true, onTap: c.subtitlesOff),
+          _option(ctx, 'Uit', selected: current == null && c.serverSubLabel == null && !c.pictureChosen, autofocus: true, onTap: c.subtitlesOff),
           if (embedded.isNotEmpty) _heading('In het bestand'),
           for (final t in embedded) _option(ctx, t.label, selected: current == t.id, onTap: () => c.setEmbeddedSub(t)),
           if (server.isNotEmpty) _heading('Van de server'),
           for (final s in server) _option(ctx, s['label'].toString(), selected: c.serverSubLabel == s['label'], onTap: () => c.setServerSub(s)),
+          if (pictures.isNotEmpty) ...[
+            _heading('Als plaatjes'),
+            for (final s in pictures) _option(ctx, pictureLabel(s), selected: c.burnedSub == s['index'], onTap: () => c.setPictureSub(s)),
+            const Padding(padding: EdgeInsets.fromLTRB(12, 2, 12, 0), child: Text('De server moet de film hiervoor omzetten. Dat kan even duren.', style: TextStyle(color: K.faint, fontSize: 12.5))),
+          ],
           if (!_isLive) ...[
+            _heading('Weergave'),
+            _option(ctx, 'Grootte, kleur en plaats', icon: Icons.text_fields_rounded, onTap: _openLooks),
+            if (!_isOffline)
+              _option(ctx, 'Vertaal anderstalige stukken, ook als ondertitels uit staan', selected: c.prefs.forcedSubs, onTap: () => c.prefs.set('forcedSubs', !c.prefs.forcedSubs)),
             _heading('Timing'),
             StatefulBuilder(
               builder: (ctx, set) => Padding(
@@ -342,6 +352,36 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
             _heading('Meer'),
             _option(ctx, 'Online zoeken (Nederlands & Engels)', icon: Icons.travel_explore_rounded, onTap: _searchSubtitles),
           ],
+        ]);
+  }
+
+  /// Stays open while choosing, so the difference can be seen behind it.
+  void _openLooks() => _sheet('Weergave van ondertitels', (ctx) => [
+        StatefulBuilder(
+          builder: (ctx, set) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (final look in PlayerPrefs.looks.entries) ...[
+              _heading(look.value.$1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                child: Wrap(spacing: 8, runSpacing: 8, children: [
+                  for (final o in look.value.$2.entries)
+                    Pill(o.value, selected: c.prefs[look.key] == o.key, autofocus: Device.isTv && look.key == 'subSize' && c.prefs[look.key] == o.key, onTap: () {
+                      c.prefs.set(look.key, o.key);
+                      set(() {});
+                    }),
+                ]),
+              ),
+            ],
+            const Padding(padding: EdgeInsets.fromLTRB(12, 10, 12, 0), child: Text('Geldt voor je account, op al je apparaten.', style: TextStyle(color: K.faint, fontSize: 12.5))),
+          ]),
+        ),
+      ]);
+
+  void _openChapters() {
+    final now = c.chapter;
+    _sheet('Hoofdstukken', (ctx) => [
+          for (final x in c.chapters)
+            _option(ctx, (x['title'] ?? '').toString(), trailing: fmtTime(numOf(x['start'])), selected: identical(x, now), autofocus: now == null ? identical(x, c.chapters.first) : identical(x, now), onTap: () => c.seekTo(numOf(x['start']))),
         ]);
   }
 
@@ -377,10 +417,14 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
             for (final a in listOf(cur['audio']))
               _option(ctx, '${(a['lang'] ?? 'und').toString().toUpperCase()} · ${(a['codec'] ?? '').toString().toUpperCase()}', selected: a['index'] == c.audioIndex, onTap: () => c.setServerAudio(a)),
           ],
+          if (c.isShow) ...[
+            _heading('Volgende aflevering'),
+            _option(ctx, 'Vanzelf starten', selected: c.prefs.autoNext, onTap: () => c.prefs.set('autoNext', !c.prefs.autoNext)),
+          ],
           if (cur != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 14, 12, 0),
-              child: Text('Bron: ${(cur['server'] as Json)['name']}${direct ? ' · direct afgespeeld' : ' · wordt live omgezet'}', style: const TextStyle(color: K.faint, fontSize: 12.5)),
+              child: Text('Bron: ${(cur['server'] as Json)['name']}${direct ? ' · direct afgespeeld' : c.remuxed ? ' · origineel beeld, in een andere verpakking' : ' · wordt live omgezet'}', style: const TextStyle(color: K.faint, fontSize: 12.5)),
             ),
         ]);
   }
@@ -697,6 +741,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                     RoundIcon(Icons.cast_rounded, tooltip: 'Afspelen op…', onTap: () => showCastSheet(context, {'fileId': c.fileId, 'quality': c.quality, 'position': c.seconds}, onStarted: c.pause)),
                     const SizedBox(width: 14),
                   ],
+                  if (c.chapters.isNotEmpty) ...[RoundIcon(Icons.format_list_bulleted_rounded, tooltip: 'Hoofdstukken', onTap: _openChapters), const SizedBox(width: 14)],
                   RoundIcon(Icons.subtitles_rounded, tooltip: 'Ondertitels', onTap: _openSubtitles),
                   if (!_isOffline && !_isExtra) ...[const SizedBox(width: 14), RoundIcon(Icons.tune_rounded, tooltip: 'Versie en kwaliteit', onTap: _openQuality)],
                 ],
@@ -767,7 +812,7 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
                       animation: _countdown,
                       builder: (_, __) => CustomPaint(
                         painter: _RingPainter(_countdown.value),
-                        child: Center(child: Text('${(8 * (1 - _countdown.value)).ceil()}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
+                        child: Center(child: c.prefs.autoNext ? Text('${(8 * (1 - _countdown.value)).ceil()}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)) : const Icon(Icons.play_arrow_rounded, size: 30)),
                       ),
                     ),
                   ),

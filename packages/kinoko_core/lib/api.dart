@@ -188,11 +188,11 @@ class Session extends ChangeNotifier {
         if (token.isNotEmpty) 'Authorization': 'Bearer $token',
       };
 
-  Future<Json> _send(Future<http.Response> Function() call) async {
+  Future<Json> _send(Future<http.Response> Function() call, {Duration timeout = const Duration(seconds: 25)}) async {
     late http.Response r;
     final sent = token;
     try {
-      r = await call().timeout(const Duration(seconds: 25));
+      r = await call().timeout(timeout);
     } on TimeoutException {
       throw ApiException(0, 'De server reageert niet.');
     } catch (_) {
@@ -218,8 +218,9 @@ class Session extends ChangeNotifier {
   }
 
   Future<Json> get(String path) => _send(() => http.get(Uri.parse('$serverUrl$path'), headers: _headers));
-  Future<Json> post(String path, Object body, {Map<String, String> headers = const {}}) =>
-      _send(() => http.post(Uri.parse('$serverUrl$path'), headers: {..._headers, ...headers}, body: jsonEncode(body)));
+  /// [timeout]: longer for what the server may have to wait for itself, such as a place for a conversion.
+  Future<Json> post(String path, Object body, {Map<String, String> headers = const {}, Duration timeout = const Duration(seconds: 25)}) =>
+      _send(() => http.post(Uri.parse('$serverUrl$path'), headers: {..._headers, ...headers}, body: jsonEncode(body)), timeout: timeout);
   Future<Json> put(String path, [Object body = const {}]) => _send(() => http.put(Uri.parse('$serverUrl$path'), headers: _headers, body: jsonEncode(body)));
   Future<Json> delete(String path) => _send(() => http.delete(Uri.parse('$serverUrl$path'), headers: {if (token.isNotEmpty) 'Authorization': 'Bearer $token'}));
 }

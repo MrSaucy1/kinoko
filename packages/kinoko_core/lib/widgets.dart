@@ -187,7 +187,8 @@ class RoundIcon extends StatelessWidget {
   final String tooltip;
   final bool active;
   final double size;
-  const RoundIcon(this.icon, {super.key, required this.onTap, required this.tooltip, this.active = false, this.size = 46});
+  final bool autofocus;
+  const RoundIcon(this.icon, {super.key, required this.onTap, required this.tooltip, this.active = false, this.size = 46, this.autofocus = false});
 
   @override
   Widget build(BuildContext context) {
@@ -196,6 +197,7 @@ class RoundIcon extends StatelessWidget {
       label: tooltip,
       child: Tappable(
         onTap: onTap,
+        autofocus: autofocus,
         radius: size,
         focusScale: 1.12,
         child: Container(
