@@ -1,6 +1,6 @@
 // The admin pages: the menu with its search field, the register of settings, the bar that saves, and the overview.
 // The other pages are in adminpages.js, those about files and titles in library.js.
-import { api, h, icon, state, go, app, nav, toast, act, copyText, confirmDialog, failure, fmtDate, fmtSize, qrSvg, setting, leaveGuard, pageTitle } from './core.js';
+import { api, h, icon, state, go, app, nav, toast, act, copyText, confirmDialog, failure, fmtDate, fmtSize, qrSvg, setting, leaveGuard, pageTitle, homeAddress } from './core.js';
 import { PAGES } from './adminpages.js';
 
 // ---------------------------------------------------------------------------
@@ -178,14 +178,14 @@ async function overview(ui) {
     for (const p of (peers && peers.peers) || []) if (p.last_error) add(`${p.name} is niet bereikbaar`, p.last_error, '/beheer/servers', 'Bekijken');
     for (const s of (tv && tv.sources) || []) if (s.last_error || s.epg_error) add(`Zenders van ${s.name}`, s.last_error || s.epg_error, '/beheer/zenders', 'Bekijken');
     for (const w of (hooks && hooks.webhooks) || []) if (w.last_error) add(`Melding naar ${w.name} mislukt`, w.last_error, '/beheer/meldingen', 'Bekijken');
-    const t = set.tasks, busy = [t.scan.running && `mappen scannen${t.scan.total ? ` (${t.scan.done} van ${t.scan.total})` : ''}`, t.metadata.running && `gegevens ophalen (${t.metadata.done} van ${t.metadata.total})`, t.markers.running && `intro's zoeken (${t.markers.done} van ${t.markers.total})`, t.trickplay && t.trickplay.running && 'previews maken'].filter(Boolean), c = set.counts, url = set.publicUrl || set.currentUrl, streams = act1 ? act1.streams : [];
+    const t = set.tasks, busy = [t.scan.running && `mappen scannen${t.scan.total ? ` (${t.scan.done} van ${t.scan.total})` : ''}`, t.metadata.running && `gegevens ophalen (${t.metadata.done} van ${t.metadata.total})`, t.markers.running && `intro's zoeken (${t.markers.done} van ${t.markers.total})`, t.trickplay && t.trickplay.running && 'previews maken'].filter(Boolean), c = set.counts, url = homeAddress(set), streams = act1 ? act1.streams : [];
     ui.title(set.serverName, `Kinoko ${set.version}, ${url}`, h('button.btn', { disabled: t.scan.running, onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/scan', { method: 'POST' }); toast('Het scannen is begonnen'); await ui.redraw(); }) }, icon('refresh'), 'Mappen scannen'));
     ui.show(portNote(set.refusedPort, set.publicUrl, h('div', { style: { marginTop: '10px' } }, h('a.btn', { href: '/beheer/toegang' }, 'Naar Toegang van buiten'))),
       ui.section(points.length ? 'Vraagt aandacht' : '', points.length ? h('ul.list', points) : h('p.all-good', h('span.dot-status.ok'), 'Alles loopt.')),
       busy.length > 0 && h('p.muted', { style: { marginTop: '16px' } }, `Bezig op de achtergrond: ${busy.join(', ')}.`),
       ui.section('Nu aan het kijken', streams.length ? h('ul.list', streams.map((p) => h('li', h('div.grow', h('b', `${p.user}: ${p.title}${p.episode ? `, ${p.episode}` : ''}`), h('small', streamLine(p)))))) : h('p.muted', 'Er kijkt niemand.'), streams.length > 0 && h('a.link', { href: '/beheer/activiteit' }, 'Naar Activiteit')),
       act1 && ui.section('Drukte', meters(act1)),
-      ui.section('In de bibliotheek', h('p', `${c.movies} films, ${c.shows} series met ${c.episodes} afleveringen${c.collections ? `, ${c.collections} collecties` : ''}. Samen ${fmtSize(c.size)}${c.remoteFiles ? `, plus ${c.remoteFiles} bestanden via gekoppelde servers` : ''}${c.channels ? `. ${c.channels} zenders` : ''}. ${c.users} ${c.users === 1 ? 'gebruiker' : 'gebruikers'}.`)),
+      ui.section('In de bibliotheek', h('p', `${c.movies} ${c.movies === 1 ? 'film' : 'films'}, ${c.shows} ${c.shows === 1 ? 'serie' : 'series'} met ${c.episodes} ${c.episodes === 1 ? 'aflevering' : 'afleveringen'}${c.collections ? `, ${c.collections} collecties` : ''}. Samen ${fmtSize(c.size)}${c.remoteFiles ? `, plus ${c.remoteFiles} bestanden via gekoppelde servers` : ''}${c.channels ? `. ${c.channels} zenders` : ''}. ${c.users} ${c.users === 1 ? 'gebruiker' : 'gebruikers'}.`)),
       ui.section('Kinoko op je telefoon of tv', h('div.row.wrap', { style: { gap: '24px', alignItems: 'flex-start' } }, qrSvg(url), h('div.grow.stack', { style: { flexBasis: '240px' } }, h('p.muted', 'Installeer de Kinoko-app en vul dit adres in. De apps staan bij de releases van de Kinoko-repository op GitHub.'), h('div.codebox', h('span.grow', url), h('button.icon-btn', { 'aria-label': 'Adres kopiëren', onclick: () => copyText(url, 'Adres gekopieerd') }, icon('copy')))))));
     return true;
   }, 8000);

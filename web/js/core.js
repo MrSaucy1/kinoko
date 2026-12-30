@@ -27,6 +27,10 @@ export async function api(path, { method = 'GET', body, headers = {} } = {}) {
   return data;
 }
 
+/** A link to send to somebody else: at the public address of this server when it has one. */
+export const linkTo = (path) => `${(state.user && state.user.shareUrl) || location.origin}${path}`;
+/** Where a phone at home finds this server, also when the admin sits at the server itself. `d`: /api/admin/settings. */
+export const homeAddress = (d) => (state.user && state.user.shareUrl) || (/^https?:\/\/(localhost|127\.|\[::1\])/.test(d.currentUrl) && d.lan[0]) || d.currentUrl;
 /** What this browser is called in lists of devices: "Chrome op Windows". */
 export function deviceName(ua = navigator.userAgent, touch = navigator.maxTouchPoints || 0) {
   const pick = (list) => (list.find(([, re]) => re.test(ua)) || [''])[0];

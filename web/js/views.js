@@ -1,5 +1,5 @@
 // The pages for choosing something: home, films and series, search, lists, requests and the year in numbers.
-import { api, h, icon, state, go, setView, openModal, openMenu, toast, act, fmtLeft, copyText, qrSvg, confirmDialog, askDialog, emptyState, failure, pic, select, logo, habit, pageTitle, move } from './core.js';
+import { api, h, icon, state, go, setView, openModal, openMenu, toast, act, fmtLeft, copyText, qrSvg, confirmDialog, askDialog, emptyState, failure, pic, select, logo, habit, pageTitle, move, linkTo } from './core.js';
 import { startPlayback, playChannel } from './player.js';
 import { shell, kinds, searchField, hasMusic, hasLive } from './shell.js';
 import { tile, shelf, facts, pagedGrid, browsePage, ghostRow, ghostGrid, BROWSE_KEYS } from './cards.js';
@@ -281,7 +281,7 @@ export async function wrappedView(_, query) {
   const { main, off } = shell('wrapped', { title: 'Jouw jaar' }, head('Jouw jaar'), h('div.wrapper', h('div.skel', { style: { height: '320px' } })));
   async function draw(year) {
     let w; try { w = await api(`/api/wrapped${year ? `?year=${year}` : ''}`); } catch (e) { main.replaceChildren(head('Jouw jaar'), h('div.wrapper', failure('Je jaar kon niet worden geladen', e, () => draw(year)))); return; }
-    const years = [...new Set([w.year, ...w.years])].sort((a, b) => b - a), url = w.sharePath ? location.origin + w.sharePath : null;
+    const years = [...new Set([w.year, ...w.years])].sort((a, b) => b - a), url = w.sharePath ? linkTo(w.sharePath) : null;
     const again = (body, text) => (e) => act(e.currentTarget, async () => { await api(...body); if (text) toast(text); await draw(w.year); });
     main.replaceChildren(head(`Jouw ${w.year}`, url ? 'Iedereen met de link kan dit zien, ook zonder account.' : 'Alleen jij ziet dit, tot je het zelf deelt.', years.length > 1 && select(years.map((y) => [y, y]), w.year, (e) => draw(e.target.value), { 'aria-label': 'Jaar', className: 'input auto' }),
       !w.empty && (url ? h('button.btn', { onclick: again([`/api/wrapped/share?year=${w.year}`, { method: 'DELETE' }], 'Niet meer gedeeld') }, 'Stoppen met delen') : h('button.btn', { onclick: again(['/api/wrapped/share', { method: 'POST', body: { year: w.year } }]) }, icon('link'), 'Deellink maken'))),
@@ -298,7 +298,7 @@ export async function sharedWrappedView({ token }) {
 }
 
 export function inviteDialog(code) {
-  const url = `${location.origin}/w/${code}`;
+  const url = linkTo(`/w/${code}`);
   openModal(h('div.stack', h('h2', 'Nodig iemand uit'), h('p.muted', 'Stuur deze link. Wie hem opent kijkt meteen mee: pauzeren, spoelen en afspelen gaat voor iedereen tegelijk.'),
     h('div.codebox', h('span.grow', url), h('button.btn', { autofocus: true, onclick: () => copyText(url, 'Link gekopieerd') }, icon('copy'), 'Kopiëren')),
     h('div.row.wrap', { style: { gap: '24px' } }, window.qrcode ? qrSvg(url) : null, h('div', h('div.muted', 'Code voor de app'), h('div.title.num', { style: { fontSize: '40px' } }, code)))), { small: true });

@@ -1,5 +1,5 @@
 // The pages of the admin GUI, one function each. `ui` (admin.js) shows them, makes rows from the register and saves.
-import { api, h, icon, state, go, openModal, openMenu, toast, act, copyText, confirmDialog, askDialog, emptyState, fmtDate, fmtSize, toggle, select } from './core.js';
+import { api, h, icon, state, go, openModal, openMenu, toast, act, copyText, confirmDialog, askDialog, emptyState, fmtDate, fmtSize, toggle, select, linkTo } from './core.js';
 import { libraryList, reviewPage, restoreBackup } from './library.js';
 import { meters, streamLine, portNote } from './admin.js';
 
@@ -104,7 +104,7 @@ async function archive(ui) {
 async function users(ui) {
   if (ui.sub) { await user(ui); return; }
   await ui.load(async () => {
-    const d = await api('/api/admin/users'), link = (c) => `${location.origin}/join/${c}`;
+    const d = await api('/api/admin/users'), link = (c) => linkTo(`/join/${c}`);
     const sum = (u) => (u.role === 'admin' ? 'Beheerder, ziet alles' : [u.allLibraries ? 'Alle mappen' : `${u.libraries.length} van ${n(d.libraries.length, 'map', 'mappen')}`, u.maxQuality ? `tot ${u.maxQuality}p` : null, u.maxAge !== null && u.maxAge !== undefined ? `tot en met ${u.maxAge === 0 ? 'AL' : `${u.maxAge} jaar`}` : null].filter(Boolean).join(', '));
     ui.title('Gebruikers', 'Iedereen heeft een eigen account met eigen voortgang, lijsten en aanbevelingen.', h('button.btn.primary', { onclick: (e) => act(e.currentTarget, async () => { const r = await api('/api/admin/users/invite', { method: 'POST' }); await copyText(link(r.code), 'Uitnodiging gekopieerd'); await ui.redraw(); }) }, icon('link'), 'Iemand uitnodigen'));
     ui.show(ui.section('', h('ul.list', d.users.map((u) => h('li.whole', h('a.row.grow', { href: `/beheer/gebruikers/${u.id}`, style: { gap: '16px' } }, h('span.avatar', u.name[0]), h('span.grow', h('b', u.name, u.id === state.user.id && h('span.muted', { style: { fontWeight: 400 } }, ' (jij)')), h('small', `${sum(u)}${u.twoFactor ? '. Tweestapsverificatie aan' : ''}`)), icon('right')))))),
@@ -208,7 +208,7 @@ async function recordings(ui) {
 /** How this server is reached from outside. Also a step when setting up (`brief`). */
 export async function remote(ui, brief = false) {
   await ui.load(async () => {
-    const d = await api('/api/admin/remote'), save = put('/api/admin/remote'), port = location.port || 8096, redraw = () => ui.redraw();
+    const d = await api('/api/admin/remote'), save = async (body) => { await api('/api/admin/remote', { method: 'PUT', body }); state.user = (await api('/api/auth/me')).user; }, port = location.port || 8096, redraw = () => ui.redraw();
     const modes = [['lan', 'home', 'Alleen thuis', 'Bereikbaar in je eigen netwerk'], ['tailscale', 'lock', 'Tailscale', 'Een eigen, besloten netwerk. Veilig, zonder poorten open te zetten'], ['cloudflare', 'cloud', 'Cloudflare Tunnel', 'Je eigen domein, zonder poorten open te zetten'], ['custom', 'globe', 'Eigen domein', 'Via een reverse proxy zoals Nginx, Caddy of Traefik']];
     const box = h('div.stack'), help = !d.helper && helperNote('De beheerhulp ontbreekt op deze installatie. De knoppen hieronder werken alleen als Kinoko met het installatiescript is geïnstalleerd; je kunt de stappen ook zelf op de server uitvoeren.'), did = (text) => h('span.badge.ok', icon('check'), text);
     const url = () => { const input = ui.field('publicUrl', h('input.input', { value: d.publicUrl, placeholder: 'https://kinoko.voorbeeld.nl', inputMode: 'url' }), (v) => save({ ...v, mode: d.mode })); return ui.row('publicUrl', [input, h('button.btn', { onclick: (e) => act(e.currentTarget, async () => { const r = await api('/api/admin/remote/test', { method: 'POST', body: { url: input.value } }); toast(r.ok ? 'Kinoko is bereikbaar op dit adres' : r.reason, r.ok ? '' : 'bad'); }) }, 'Testen')].reduce((a, x) => { a.append(x); return a; }, h('div.row.wrap')), d.mode === 'custom' ? { help: `Stuur je domein door naar poort ${port} van deze server. Laat ook WebSockets door, die zijn nodig voor Samen kijken.` } : {}); };

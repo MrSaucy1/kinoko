@@ -43,7 +43,9 @@ export function createSession(userId, device = '') {
 }
 
 export const mustSetup2fa = (u) => u.role === 'admin' && !u.totp_enabled && settings.get('require_2fa_admins', false) === true;
-export const publicUser = (u) => ({ id: u.id, name: u.name, role: u.role, avatar: u.avatar, maxQuality: u.max_quality || '', twoFactor: !!u.totp_enabled, mustSetup2fa: mustSetup2fa(u),
+/** The address for links that are sent to others; empty when this server is only used at home. */
+const shareUrl = () => (settings.get('remote_mode', 'lan') === 'lan' ? '' : String(settings.get('public_url', '') || '').replace(/\/+$/, ''));
+export const publicUser = (u) => ({ id: u.id, shareUrl: shareUrl(), name: u.name, role: u.role, avatar: u.avatar, maxQuality: u.max_quality || '', twoFactor: !!u.totp_enabled, mustSetup2fa: mustSetup2fa(u),
   kids: u.role !== 'admin' && Number.isInteger(u.max_age), kidsHome: u.role !== 'admin' && Number.isInteger(u.max_age) && !!u.kids_home });
 
 /** Checks the second factor: an authenticator code, or one of the recovery codes (which is then used up). */

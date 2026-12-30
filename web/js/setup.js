@@ -1,5 +1,5 @@
 // Setting up a new server in four steps: account, folders, access, done. Posters and conversion take care of themselves.
-import { api, h, icon, state, go, setView, act, copyText, qrSvg, setToken, deviceName, logo, pageTitle } from './core.js';
+import { api, h, icon, state, go, setView, act, copyText, qrSvg, setToken, deviceName, homeAddress, logo, pageTitle } from './core.js';
 import { pageTools } from './admin.js';
 import { libraryList } from './library.js';
 import { remote } from './adminpages.js';
@@ -28,8 +28,7 @@ export function setupView() {
       const url = h('span.grow', location.origin), qr = h('div'), hw = h('p.muted');
       put('Je Kinoko staat klaar', 'Installeer de app op je telefoon of tv en vul dit adres in, of kijk meteen hier in de browser.', h('div.row.wrap', { style: { gap: '24px', alignItems: 'flex-start' } }, qr, h('div.grow.stack', { style: { flexBasis: '260px' } }, h('div.codebox', url, h('button.icon-btn', { 'aria-label': 'Adres kopiëren', onclick: () => copyText(url.textContent, 'Adres gekopieerd') }, icon('copy'))), h('p.muted', 'Vrienden of huisgenoten nodig je uit bij Beheer, Gebruikers.'), hw)),
         h('div.wizard-foot', h('button.btn', { type: 'button', onclick: () => show(2) }, 'Terug'), h('button.btn.primary', { onclick: (e) => act(e.currentTarget, async () => { await api('/api/admin/settings', { method: 'PUT', body: { onboarded: true } }); state.onboarded = true; go('/'); }) }, 'Kinoko openen')));
-      api('/api/admin/settings').then((d) => { const here = /^https?:\/\/(localhost|127\.|\[::1\])/.test(d.currentUrl);   // of no use to a phone
-        url.textContent = d.publicUrl || (here && d.lan[0]) || d.currentUrl; qr.replaceChildren(qrSvg(url.textContent)); }).catch(() => {});
+      api('/api/admin/settings').then((d) => { url.textContent = homeAddress(d); qr.replaceChildren(qrSvg(url.textContent)); }).catch(() => {});
       api('/api/admin/transcoding').then((d) => hw.replaceChildren(...(!d.hardware.ffmpeg ? ['ffmpeg ontbreekt op de server. Installeer het, anders kan Kinoko niet scannen of omzetten.'] : d.active === 'none' ? ['Geen videokaart gevonden; Kinoko gebruikt de processor om films om te zetten.'] : [`Films omzetten gebeurt op de videokaart (${d.hardware.backends[d.active].label}).`]))).catch(() => {});
     }
   }

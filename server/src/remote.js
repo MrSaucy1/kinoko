@@ -16,7 +16,7 @@ export { which };
 const helperAvailable = () => fs.existsSync(config.helper);
 
 export async function helper(args, timeout = 180_000) {
-  if (!helperAvailable()) throw new HttpError(501, 'De beheerhulp ontbreekt. Voer deze stap handmatig uit op de server (zie de documentatie).');
+  if (!helperAvailable()) throw new HttpError(501, 'De beheerhulp ontbreekt; die komt mee met het installatiescript. Voer deze stap zelf uit op de server.');
   const r = await run('sudo', ['-n', config.helper, ...args], { timeout });
   if (r.code !== 0) throw new HttpError(500, (r.stderr || r.stdout || 'De opdracht is mislukt.').trim().split('\n').slice(-3).join(' '));
   return r.stdout.trim();
@@ -75,7 +75,7 @@ export default async function routes(app) {
   // Checks that the given address really reaches *this* server.
   app.post('/api/admin/remote/test', { preHandler: requireAdmin }, async (req) => {
     const url = String(req.body?.url || publicUrl()).replace(/\/+$/, '');
-    if (!/^https?:\/\//.test(url)) throw new HttpError(400, 'Geen adres om te testen.');
+    if (!/^https?:\/\//.test(url)) throw new HttpError(400, 'Vul een volledig adres in, bijvoorbeeld https://kinoko.voorbeeld.nl');
     try {
       const r = await fetch(`${url}/api/info`, { signal: AbortSignal.timeout(10000) });
       const j = await r.json();
