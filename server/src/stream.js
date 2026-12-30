@@ -77,17 +77,17 @@ export function transcodeLimits() {
 /** Takes up a place: an encoder that runs, or one that is about to (a player asks for its first segment within seconds). */
 const occupies = (s) => !!s.proc || s.starting || (!s.procSeen && Date.now() - s.createdAt < 30_000);
 /**
- * A remux copies the picture and at most converts sound, so four of them count as one conversion, and there is
- * always room for four next to a full house. Returns whether one more (light or not) fits within `max`.
+ * A remux copies the picture and at most converts sound, so four of them count as one conversion. The house has one
+ * conversion's worth of room more than its limit, for remuxes; as an account never gets that extra, however many
+ * remuxes it starts there is still room for somebody else. Does one more (light or not) fit?
  */
 const LIGHT = 4;
-function roomFor(light, max, list) {
-  const lights = list.filter((s) => s.remux).length, full = list.length - lights;
-  return light ? full + (lights + 1) / LIGHT <= max + 1 : full + Math.floor(lights / LIGHT) < max;
-}
+const load = (list) => { const lights = list.filter((s) => s.remux).length; return { full: list.length - lights, all: list.length - lights + lights / LIGHT }; };
+function fitsHouse(light, max, list) { const now = load(list); return light ? now.all + 1 / LIGHT <= max + 1 : now.full < max && now.all <= max; }
+function fitsAccount(light, max, list) { return load(list).all + (light ? 1 / LIGHT : 1) <= max; }
 function hasPlace(light, except = null) {
   const { total } = transcodeLimits();
-  const fits = () => roomFor(light, total, [...sessions.values()].filter((s) => s !== except && occupies(s)));
+  const fits = () => fitsHouse(light, total, [...sessions.values()].filter((s) => s !== except && occupies(s)));
   if (fits()) return true;
   // Full: encoders nobody has asked anything of for a while make room first. They start again when needed.
   for (const s of sessions.values()) if (s !== except && s.proc && Date.now() - s.lastAccess > 45_000) stopProc(s);
@@ -99,7 +99,7 @@ function requirePlace(owner, light) {
   requireShare(owner, light, lim);
 }
 function hasShare(key, light, lim = transcodeLimits(), except = null) {
-  const theirs = () => [...sessions.values()].filter((s) => s !== except && occupies(s) && uses(s, key)), fits = () => roomFor(light, lim.perUser, theirs());
+  const theirs = () => [...sessions.values()].filter((s) => s !== except && occupies(s) && uses(s, key)), fits = () => fitsAccount(light, lim.perUser, theirs());
   if (fits()) return true;
   for (const s of theirs()) if (s.proc && Date.now() - s.lastAccess > 45_000) stopProc(s);
   return fits();

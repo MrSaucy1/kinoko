@@ -3,11 +3,13 @@
 import { test, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs';
 import http from 'node:http';
 import { makeApp, mkUser, mkFile, call, tmp } from './helpers.js';
 const { db, sha256 } = await import('../src/db.js');
 const { run, ffmpegAvailable } = await import('../src/ffmpeg.js');
 const hasFfmpeg = !!(await ffmpegAvailable());
+const { createSession } = await import('../src/auth.js');
 const { default: streamRoutes, transcodeSessions } = await import('../src/stream.js');
 const { default: activityRoutes } = await import('../src/activity.js');
 const { default: watchRoutes } = await import('../src/watch.js');
@@ -153,4 +155,24 @@ test('casting: the next film on a device, and stopping, free the previous conver
     assert.equal((await call(app, cor, 'POST', '/api/cast/tv1/control', { cmd: 'stop' })).statusCode, 200); assert.equal(transcodeSessions().length, 1);
     assert.equal((await app.inject({ url: mine.url })).statusCode, 200);
   } finally { for (const s of sockets) s.destroy(); tv.close(); }
+});
+
+test('one account cannot take every place with remuxes: somebody else can still remux and convert', async () => {
+  const caps = { v: 2, containers: ['mp4'], remux: { vcodecs: ['h264'], acodecs: ['aac'] } };
+  const { keyframes } = await import('../src/keyframes.js');
+  const films = Array.from({ length: 20 }, () => { const f = mkFile({ libraryId: lib, height: 480, bitrate: 1e6 }); db.prepare("UPDATE files SET duration = 60, size = 1, mtime = 1, streams = '{\"audio\":[],\"subs\":[],\"video\":{}}' WHERE id = ?").run(f.fileId); const d = path.join(process.env.KINOKO_DATA, 'keyframes'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, `${f.fileId}.json`), JSON.stringify({ v: 1, size: 1, mtime: 1, times: [0, 5, 10, 15, 20, 30, 40, 50] })); return f.fileId; });
+  assert.ok(await keyframes(String(films[0]), '/x', { size: 1, mtime: 1, duration: 60 }));
+  for (const [total, own, most] of [[4, 3, 12], [2, 2, 8], [1, 1, 4]]) {
+    await stopAll(); await limit(total, own);
+    const { id } = mkUser('user', `Gulzig${total}`), codes = [];
+    for (const f of films) codes.push((await play({ token: createSession(id, 'x') }, f, 'original', { caps })).code);
+    assert.equal(codes.filter((c) => c === 200).length, most, `${total}/${own}`); assert.ok(codes.slice(most).every((c) => c === 503));
+    assert.equal((await play(bob, films[0], 'original', { caps })).code, 200, 'a remux for somebody else');
+    await call(app, bob, 'POST', '/api/play', { fileId: films[0] });   // the original again: that place is free
+    assert.equal((await play(cor, films[1], '360')).code, 200, `a conversion for somebody else at ${total}/${own}`);
+  }
+  // The ordinary limits are what they were.
+  await stopAll(); await limit(2, 1); assert.equal((await play(ann, films[0], '360')).code, 200); assert.equal((await play({ token: createSession(ann.id, 'x') }, films[1], '360')).code, 503);
+  assert.equal((await play(bob, films[0], '360')).code, 200); assert.equal((await play(cor, films[0], '360')).code, 503);
+  await stopAll(); await limit(0, 0);
 });
