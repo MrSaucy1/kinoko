@@ -108,6 +108,15 @@ class PlaybackController extends ChangeNotifier {
   int _audioIndex = 0;
   bool _forcedOn = false;
 
+  /// Subtitles that are pictures are drawn into the film by the server, which
+  /// has to convert it for that. Only when asked for: without [_burnSet] the
+  /// server decides, and it adds forced lines only to what it converts anyway.
+  bool _burnSet = false;
+  int? _burnSub;
+
+  /// The language of the pictures the viewer chose, for the next episode too.
+  String? _burnLang;
+
   /// Ways to get this file here ('direct', 'remux') that did not work.
   final _avoid = <String>{};
   int _badOpens = 0; // the server had an answer, the player could not open it
@@ -148,6 +157,17 @@ class PlaybackController extends ChangeNotifier {
   /// The original picture in another wrapping.
   bool get remuxed => source?['method'] == 'remux';
   PlayerPrefs get prefs => PlayerPrefs.instance;
+
+  /// Picture subtitles the server can draw into the film.
+  List<Json> get pictureSubs => isExtra ? const [] : listOf(source?['burnSubs']);
+
+  /// The one in the picture now, chosen or added by the server.
+  int? get burnedSub => (source?['burnSub'] as num?)?.toInt();
+  bool get pictureChosen => burnedSub != null && _burnLang != null;
+
+  /// What is in the file and can be shown here. The player cannot draw pictures;
+  /// a server that can offers them itself.
+  List<MediaTrack> get embeddedSubs => [for (final t in engine.subtitleTracks) if (!t.picture || isExtra || source?['burnSubs'] is! List) t];
 
   /// Older servers send none; a single one is no choice.
   List<Json> get chapters {
@@ -332,8 +352,21 @@ class PlaybackController extends ChangeNotifier {
     if (langs.isNotEmpty) _settleAudio(pick);
     // With the position the first piece made is the one that is needed.
     final from = roomCode != null && _roomState != null ? _roomPosition() : at;
-    final body = {'fileId': fileId, 'quality': quality, 'audio': _audioIndex, 'caps': _caps, if (_avoid.isNotEmpty) 'avoid': _avoid.toList(), 'position': from};
-    return roomCode != null ? api.post('/api/watch/$roomCode/play', body, headers: {if (req.guest != null) 'x-guest': req.guest!}, timeout: _playTimeout) : api.post('/api/play', body, timeout: _playTimeout);
+    Future<Json> ask() {
+      final body = {'fileId': fileId, 'quality': quality, 'audio': _audioIndex, 'caps': _caps, if (_avoid.isNotEmpty) 'avoid': _avoid.toList(), if (_burnSet) 'burnSub': _burnSub, 'position': from};
+      return roomCode != null ? api.post('/api/watch/$roomCode/play', body, headers: {if (req.guest != null) 'x-guest': req.guest!}, timeout: _playTimeout) : api.post('/api/play', body, timeout: _playTimeout);
+    }
+
+    final gen = _gen, got = await ask();
+    if (_burnLang == null || _burnSet || gen != _gen || _closed) return got;
+    // Another file: the pictures in the language that was chosen, if it has them.
+    final again = listOf(got['burnSubs']).where((s) => s['lang'] == _burnLang).firstOrNull;
+    if (again == null) return got;
+    _burnSet = true;
+    _burnSub = (again['index'] as num).toInt();
+    if (got['burnSub'] == _burnSub) return got;
+    _release(got);
+    return ask();
   }
 
   /// From now on the wish points at a track of the file that is open.
@@ -348,6 +381,8 @@ class PlaybackController extends ChangeNotifier {
     _sameFile = false;
     _avoid.clear();
     _badOpens = 0;
+    _burnSet = false;
+    _burnSub = null;
     final s = _subWish;
     if (s != null) _subWish = SubWish(s.lang);
   }
@@ -498,7 +533,7 @@ class PlaybackController extends ChangeNotifier {
       if (i >= 0 && audio[i].id != engine.audioId) engine.setAudio(audio[i].id);
       _settleAudio(i);
     }
-    final pick = pickSubtitle(_wantedSub, isOffline ? const [] : listOf(source?['subtitles']), subs, sameFile: _sameFile);
+    final pick = pictureChosen ? const SubPick() : pickSubtitle(_wantedSub, isOffline ? const [] : listOf(source?['subtitles']), embeddedSubs, sameFile: _sameFile);
     if (pick.server != null) {
       _showServerSub(pick.server!);
     } else if (pick.embedded != null) {
@@ -988,7 +1023,7 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> setVersion(int id) async {
     if (room != null) return _tellRoom((r) => r.load(id));
-    final was = (fileId, quality, _sameFile, _audioWish, _subWish);
+    final was = (fileId, quality, _sameFile, _audioWish, _subWish, _burnSet, _burnSub);
     fileId = id;
     _otherFile();
     quality = carryQuality(quality, strings(currentVersion?['qualities']));
@@ -998,6 +1033,8 @@ class PlaybackController extends ChangeNotifier {
       _sameFile = was.$3;
       _audioWish = was.$4;
       _subWish = was.$5;
+      _burnSet = was.$6;
+      _burnSub = was.$7;
     });
   }
 
@@ -1023,11 +1060,41 @@ class PlaybackController extends ChangeNotifier {
   }
 
   void subtitlesOff() {
+    if (burnedSub != null) {
+      _unburn(SubWish.off, 'off');
+      return;
+    }
+    _burnLang = null;
     _showForced();
     _rememberSub(SubWish.off, 'off');
   }
 
+  /// Pictures: the server starts over, with them in the film.
+  Future<void> setPictureSub(Json s) => _burn((s['index'] as num).toInt(), (s['lang'] ?? 'und').toString(), null, () => api.prefs.setString('sub_lang', ''));
+
+  /// The film without pictures in it, the usual way again, and [wish] over it.
+  Future<void> _unburn(SubWish wish, String pref) => _burn(null, null, wish, () => _rememberSub(wish, pref));
+
+  Future<void> _burn(int? index, String? lang, SubWish? wish, VoidCallback done) async {
+    final was = (_burnSet, _burnSub, _burnLang, _subWish);
+    _burnSet = true;
+    _burnSub = index;
+    _burnLang = lang;
+    _subWish = wish;
+    var ok = true;
+    await _swap(() {
+      ok = false;
+      _burnSet = was.$1;
+      _burnSub = was.$2;
+      _burnLang = was.$3;
+      _subWish = was.$4;
+    });
+    // Not when something else was chosen meanwhile.
+    if (ok && !_closed && _burnSub == index && identical(_subWish, wish)) done();
+  }
+
   void setEmbeddedSub(MediaTrack t) {
+    _burnLang = null;
     engine.setSubtitle(t.id);
     serverSubLabel = null;
     _forcedOn = false;
@@ -1036,9 +1103,14 @@ class PlaybackController extends ChangeNotifier {
   }
 
   void setServerSub(Json s) {
+    final lang = normLang(s['lang']), wish = SubWish(lang, label: s['label']?.toString());
+    if (burnedSub != null) {
+      _unburn(wish, lang);
+      return;
+    }
+    _burnLang = null;
     _showServerSub(s);
-    final lang = normLang(s['lang']);
-    _rememberSub(SubWish(lang, label: s['label']?.toString()), lang);
+    _rememberSub(wish, lang);
   }
 
   void _showServerSub(Json s) {

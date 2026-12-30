@@ -5,7 +5,11 @@ class MediaTrack {
   final String id;
   final String? title;
   final String? language;
-  const MediaTrack(this.id, {this.title, this.language});
+  final String? codec;
+  const MediaTrack(this.id, {this.title, this.language, this.codec});
+
+  /// Subtitles that are drawings (Blu-ray, dvd, broadcasts), not text.
+  bool get picture => const {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub'}.contains(codec);
 
   String get label {
     final parts = [title, language].where((x) => x != null && x.isNotEmpty).join(' · ');
@@ -14,6 +18,14 @@ class MediaTrack {
 }
 
 const _lang3 = {'nld': 'nl', 'dut': 'nl', 'eng': 'en', 'ger': 'de', 'deu': 'de', 'fre': 'fr', 'fra': 'fr', 'spa': 'es', 'ita': 'it', 'jpn': 'ja', 'kor': 'ko', 'chi': 'zh', 'zho': 'zh', 'por': 'pt', 'tur': 'tr', 'pol': 'pl', 'swe': 'sv', 'nor': 'no', 'dan': 'da', 'fin': 'fi', 'rus': 'ru', 'ara': 'ar', 'hin': 'hi'};
+
+const _names = {'nl': 'Nederlands', 'en': 'Engels', 'de': 'Duits', 'fr': 'Frans', 'es': 'Spaans', 'it': 'Italiaans', 'ja': 'Japans', 'ko': 'Koreaans', 'zh': 'Chinees', 'pt': 'Portugees', 'tr': 'Turks', 'pl': 'Pools', 'sv': 'Zweeds', 'no': 'Noors', 'da': 'Deens', 'fi': 'Fins', 'ru': 'Russisch', 'ar': 'Arabisch', 'hi': 'Hindi'};
+
+/// What the menu calls one of the server's `burnSubs`.
+String pictureLabel(Json s) {
+  final lang = normLang(s['lang']), title = (s['title'] ?? '').toString();
+  return '${lang.isEmpty ? 'Onbekende taal' : _names[lang] ?? lang.toUpperCase()}${s['forced'] == true ? ' (geforceerd)' : ''}${title.isEmpty ? '' : ' · $title'}';
+}
 
 /// "jpn", "ja" and "ja-JP" are the same language; '' when unknown.
 String normLang(Object? lang) {

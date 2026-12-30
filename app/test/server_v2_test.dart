@@ -310,6 +310,120 @@ void main() {
     });
   });
 
+  group('picture subtitles', () {
+    /// Two languages as pictures, next to one as text.
+    Json sources(FakeCall q, {bool pictures = true, int n = 0}) {
+      final burn = q.body['burnSub'], converted = burn != null || q.body['quality'] != 'original';
+      // Forced lines are only added by the server to what is converted anyway.
+      final added = converted && !q.body.containsKey('burnSub') ? 2 : burn;
+      return {
+        'fileId': q.body['fileId'], 'method': converted ? 'transcode' : 'direct', 'mode': converted ? 'hls' : 'direct', 'quality': converted ? '1080' : 'original', 'duration': 1200, 'markers': {}, 'burnSub': added,
+        'url': converted ? '/api/hls/p$n/index.m3u8' : '/api/stream/p$n', if (converted) 'sessionId': 'p$n',
+        'subtitles': [{'id': 1, 'lang': 'en', 'label': 'Engels', 'forced': false, 'url': '/s.vtt'}],
+        'burnSubs': [if (pictures) ...[{'index': 1, 'lang': 'nl', 'title': '', 'forced': false}, {'index': 2, 'lang': 'nl', 'title': '', 'forced': true}]], //
+      };
+    }
+
+    Future<void> watch(WidgetTester tester, FakeServer server, {String quality = 'original', bool Function(int file)? pictures}) async {
+      await start(tester, server, const PlayRequest(titleId: 5));
+      c.leave();
+      server.calls.clear();
+      var n = 0;
+      server.on('GET /api/titles/7', (_) => show(7));
+      server.on('POST /api/play', (q) => sources(q, n: ++n, pictures: pictures?.call(q.body['fileId'] as int) ?? true));
+      c = PlaybackController(PlayRequest(titleId: 7, episodeId: 1, quality: quality), engine = FakeEngine(), now: () => clock);
+      engine.nextSubs = const [MediaTrack('1', language: 'nld', codec: 'hdmv_pgs_subtitle'), MediaTrack('2', language: 'fra', codec: 'subrip')];
+      await c.start();
+      await wait(tester, 1);
+    }
+
+    player('chosen: again with them in the picture, at the same place; off: the original again', (tester, server) async {
+      await watch(tester, server);
+      engine.at(500);
+      await c.setPictureSub(c.pictureSubs.first);
+      await wait(tester, 1);
+      expect(plays(server).last, allOf(containsPair('burnSub', 1), containsPair('position', 500)));
+      expect((engine.opened.last.start, c.burnedSub, c.pictureChosen, c.direct), (500, 1, true, false));
+      expect(engine.serverSub, isNull);
+      engine.at(520);
+      c.subtitlesOff();
+      await wait(tester, 1);
+      expect(plays(server).last, allOf(contains('burnSub'), containsPair('burnSub', null), containsPair('position', 520)));
+      expect((engine.opened.last.start, c.direct, c.pictureChosen), (520, true, false));
+      expect(ended(server), ['p2']);
+      c.leave();
+      await tester.pump();
+      expect(ended(server), ['p2']); // once
+    });
+
+    player('a text subtitle instead: the usual way, with that one on', (tester, server) async {
+      await watch(tester, server);
+      await c.setPictureSub(c.pictureSubs.first);
+      await wait(tester, 1);
+      c.setServerSub(listOf(c.source!['subtitles']).first);
+      await wait(tester, 1);
+      expect((c.direct, engine.serverSub, c.serverSubLabel), (true, 'Engels', 'Engels'));
+      expect(ended(server), ['p2']);
+    });
+
+    player('a full server: nothing changes, and it says why', (tester, server) async {
+      await watch(tester, server);
+      engine.at(500);
+      server.on('POST /api/play', (_) => FakeError(503, 'De server is druk.'));
+      await c.setPictureSub(c.pictureSubs.first);
+      expect((c.toast, c.pictureChosen, c.phase), ('De server is druk.', false, PlayPhase.ready));
+      server.on('POST /api/play', (q) => sources(q, n: 9));
+      engine.end();
+      await wait(tester, 2);
+      expect(plays(server).last, isNot(contains('burnSub')));
+    });
+
+    player('the wanted language only as pictures starts no conversion', (tester, server) async {
+      await api.prefs.setString('sub_lang', 'nl');
+      await watch(tester, server);
+      expect(plays(server).single, isNot(contains('burnSub')));
+      expect(c.direct, isTrue);
+      expect(engine.subtitleId, isNull); // nor a track that shows nothing
+    });
+
+    player('forced pictures come along when it is converted anyway, and can be switched off', (tester, server) async {
+      await watch(tester, server, quality: '720');
+      expect(plays(server).single, isNot(contains('burnSub')));
+      expect((c.burnedSub, c.pictureChosen), (2, false));
+      c.subtitlesOff();
+      await wait(tester, 1);
+      expect(plays(server).last, containsPair('burnSub', null));
+      expect(c.burnedSub, isNull);
+    });
+
+    player('what was chosen goes along to the next episode, if that has it', (tester, server) async {
+      await watch(tester, server, pictures: (file) => file != 103);
+      await c.setPictureSub(c.pictureSubs.first);
+      await wait(tester, 1);
+      c.goNext();
+      await wait(tester, 1);
+      expect((c.episode!['id'], c.burnedSub), (2, 1));
+      c.goNext();
+      await wait(tester, 1);
+      expect((c.episode!['id'], c.burnedSub, c.direct), (3, null, true));
+      expect(ended(server), ['p2', 'p4']);
+    });
+
+    player('pictures in the file are left out, unless the server cannot draw them', (tester, server) async {
+      await watch(tester, server);
+      expect([for (final t in c.embeddedSubs) t.id], ['2']);
+      c.source!.remove('burnSubs');
+      expect([for (final t in c.embeddedSubs) t.id], ['1', '2']);
+      expect(c.pictureSubs, isEmpty);
+    });
+
+    test('names in the menu', () {
+      expect(pictureLabel({'lang': 'nl', 'forced': true}), 'Nederlands (geforceerd)');
+      expect(pictureLabel({'lang': 'eng', 'title': 'SDH'}), 'Engels · SDH');
+      expect(pictureLabel({'lang': 'und'}), 'Onbekende taal');
+    });
+  });
+
   group('chapters and seasons', () {
     player('chapters: where we are, and nothing for a film with one', (tester, server) async {
       final list = [{'start': 0, 'end': 100, 'title': 'Een'}, {'start': 100, 'end': 1200, 'title': 'Twee'}];

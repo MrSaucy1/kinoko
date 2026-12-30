@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kinoko/core/api.dart';
 import 'package:kinoko/core/theme.dart';
 import 'package:kinoko/player/media_kit_engine.dart';
+import 'package:kinoko/player/tracks.dart';
 import 'package:kinoko/screens/browse.dart';
 import 'package:kinoko/screens/detail.dart';
 import 'package:kinoko/screens/home.dart';
@@ -216,6 +217,28 @@ void main() {
         expect(engine.log.last, 'look large');
         expect(server.to('PUT /api/player/prefs').single.body, {'subSize': 'large'});
         expect(find.text('Weergave van ondertitels'), findsOneWidget); // still open
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    for (final tv in [false, true]) {
+      screenTest('picture subtitles are in the menu, once${tv ? ' (tv)' : ''}', tv: tv, (tester, server) async {
+        final engine = await play(tester, server, tv: tv);
+        server.on('POST /api/play', (q) => {
+              'fileId': 101, 'method': 'direct', 'mode': 'direct', 'url': '/f', 'duration': 1200, 'subtitles': [], 'markers': {}, 'burnSub': q.body['burnSub'],
+              'burnSubs': [{'index': 0, 'lang': 'nl', 'title': '', 'forced': false}], //
+            });
+        engine.nextSubs = const [MediaTrack('1', title: 'PGS', language: 'nld', codec: 'hdmv_pgs_subtitle')];
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(MaterialApp(theme: K.theme(tv: tv), home: const PlayerScreen(PlayRequest(titleId: 7, episodeId: 1))));
+        await tester.settle();
+        await tester.tap(find.byIcon(Icons.subtitles_rounded));
+        await tester.settle();
+        expect(find.textContaining('PGS'), findsNothing);
+        expect(find.textContaining('moet de film hiervoor omzetten'), findsOneWidget);
+        await tester.tap(find.text('Nederlands'));
+        await tester.settle();
+        expect(server.to('POST /api/play').last.body['burnSub'], 0);
         expect(tester.takeException(), isNull);
       });
     }

@@ -314,15 +314,20 @@ class _PlayerScreenState extends State<PlayerScreen> with TickerProviderStateMix
       );
 
   void _openSubtitles() {
-    final embedded = c.engine.subtitleTracks;
+    final embedded = c.embeddedSubs, pictures = c.pictureSubs;
     final current = c.serverSubLabel == null ? c.engine.subtitleId : null;
     final server = _isOffline ? const <Json>[] : listOf(c.source?['subtitles']);
     _sheet('Ondertitels', (ctx) => [
-          _option(ctx, 'Uit', selected: current == null && c.serverSubLabel == null, autofocus: true, onTap: c.subtitlesOff),
+          _option(ctx, 'Uit', selected: current == null && c.serverSubLabel == null && !c.pictureChosen, autofocus: true, onTap: c.subtitlesOff),
           if (embedded.isNotEmpty) _heading('In het bestand'),
           for (final t in embedded) _option(ctx, t.label, selected: current == t.id, onTap: () => c.setEmbeddedSub(t)),
           if (server.isNotEmpty) _heading('Van de server'),
           for (final s in server) _option(ctx, s['label'].toString(), selected: c.serverSubLabel == s['label'], onTap: () => c.setServerSub(s)),
+          if (pictures.isNotEmpty) ...[
+            _heading('Als plaatjes'),
+            for (final s in pictures) _option(ctx, pictureLabel(s), selected: c.burnedSub == s['index'], onTap: () => c.setPictureSub(s)),
+            const Padding(padding: EdgeInsets.fromLTRB(12, 2, 12, 0), child: Text('De server moet de film hiervoor omzetten. Dat kan even duren.', style: TextStyle(color: K.faint, fontSize: 12.5))),
+          ],
           if (!_isLive) ...[
             _heading('Weergave'),
             _option(ctx, 'Grootte, kleur en plaats', icon: Icons.text_fields_rounded, onTap: _openLooks),

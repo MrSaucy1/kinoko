@@ -62,7 +62,7 @@ class MediaKitEngine implements MediaEngine {
   @override
   List<MediaTrack> get audioTracks => [for (final t in _player.state.tracks.audio) if (_real(t.id)) MediaTrack(t.id, title: t.title, language: t.language)];
   @override
-  List<MediaTrack> get subtitleTracks => [for (final t in _player.state.tracks.subtitle) if (_real(t.id) && !t.uri) MediaTrack(t.id, title: t.title, language: t.language)];
+  List<MediaTrack> get subtitleTracks => [for (final t in _player.state.tracks.subtitle) if (_real(t.id) && !t.uri) MediaTrack(t.id, title: t.title, language: t.language, codec: t.codec)];
   @override
   String get audioId => _player.state.track.audio.id;
   @override
