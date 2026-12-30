@@ -373,7 +373,7 @@ export async function render() {
     if (typeof out === 'function') cleanup = out;
     if (how === 'pop') { window.scrollTo(0, places.get(nav.key) || 0); document.dispatchEvent(new Event('kinoko:placed')); }
     // A new page is read from its title; whoever is typing keeps the field.
-    if (how === 'push' && (document.activeElement === document.body || !document.activeElement)) { const top = app().querySelector('main h1'); if (top) { top.tabIndex = -1; top.focus({ preventScroll: true }); } }
+    if (how !== 'replace' && (document.activeElement === document.body || !document.activeElement)) { const top = app().querySelector('main h1'); if (top) { top.tabIndex = -1; top.focus({ preventScroll: true }); } }
     return;
   }
   go('/', { replace: true });
