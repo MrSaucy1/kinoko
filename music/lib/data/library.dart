@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:kinoko_core/api.dart';
 
 import 'models.dart';
@@ -27,3 +28,6 @@ Future<List<Json>> musicGetAll(String path, {int max = 10000}) async {
 
 /// A list of anything; empty when the server sent something else.
 List<Object?> listOf2(Object? v) => v is List ? v : const [];
+
+/// Goes up when a playlist was made, changed or removed, so lists of them are read again.
+final playlistsChanged = ValueNotifier<int>(0);

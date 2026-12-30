@@ -10,16 +10,17 @@ import 'package:kinoko_core/theme.dart';
 import 'data/account.dart';
 import 'data/downloads.dart';
 import 'data/models.dart';
+import 'data/source.dart';
 import 'player/handler.dart';
-import 'screens/browse.dart';
-import 'screens/extras.dart';
+import 'screens/devices.dart';
+import 'screens/shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   Device.label = 'Kinoko Music';
   await api.load();
   await Account.instance.open();
-  registerExtras();
+  Motion.instance.start(await _version());
   // Wifi or mobile data decides the quality asked for, and whether downloads may run.
   bool wifi(List<ConnectivityResult> r) => r.contains(ConnectivityResult.wifi) || r.contains(ConnectivityResult.ethernet);
   try {
@@ -58,7 +59,7 @@ Future<void> main() async {
   );
   // Another server or another person: stop, and forget what belonged to the previous one.
   Account.instance
-    ..onLeave = audio.forget
+    ..onLeave = _left
     ..onEnter = audio.restore
     ..onExpired = _expired;
   api.addListener(Account.instance.sync);
@@ -66,8 +67,25 @@ Future<void> main() async {
     audio.restore();
     MusicDownloads.instance.sync();
   }
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, systemNavigationBarColor: K.bg2, statusBarIconBrightness: Brightness.light));
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, systemNavigationBarColor: K.surface, statusBarIconBrightness: Brightness.light));
   runApp(const KinokoMusicApp());
+}
+
+/// Another server or another person: nothing on the screens is theirs either.
+Future<void> _left() {
+  KEntrance.forget();
+  NowFrom.instance.forget();
+  castingTo.value = null;
+  return audio.forget();
+}
+
+/// The version in pubspec.yaml; how a device keeps up is measured once for each.
+Future<String> _version() async {
+  try {
+    return RegExp(r'^version:\s*(\S+)', multiLine: true).firstMatch(await rootBundle.loadString('pubspec.yaml'))![1]!;
+  } catch (_) {
+    return '?';
+  }
 }
 
 final _navigator = GlobalKey<NavigatorState>();
@@ -84,17 +102,19 @@ class KinokoMusicApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Kinoko Music',
-      navigatorKey: _navigator,
-      scaffoldMessengerKey: _messenger,
-      debugShowCheckedModeBanner: false,
-      theme: K.theme(tv: false),
-      home: ListenableBuilder(
-        listenable: api,
-        builder: (context, _) => AnimatedSwitcher(
-          duration: const Duration(milliseconds: 400),
-          child: api.signedIn ? const Shell(key: ValueKey('shell')) : const SignInScreen(key: ValueKey('signin'), subtitle: 'Music'),
+    return MotionScope(
+      child: MaterialApp(
+        title: 'Kinoko Music',
+        navigatorKey: _navigator,
+        scaffoldMessengerKey: _messenger,
+        debugShowCheckedModeBanner: false,
+        theme: K.theme(tv: false),
+        home: ListenableBuilder(
+          listenable: api,
+          builder: (context, _) => AnimatedSwitcher(
+            duration: K.dur(context, KMotion.wide),
+            child: api.signedIn ? const Shell(key: ValueKey('shell')) : const SignInScreen(key: ValueKey('signin'), subtitle: 'Music'),
+          ),
         ),
       ),
     );

@@ -231,6 +231,7 @@ class KinokoAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   Future<void> playNext(Track t) => _add([t], next: true);
+  Future<void> playAllNext(List<Track> list) => _add(list, next: true);
   Future<void> addToQueue(List<Track> list) => _add(list);
 
   Future<void> _add(List<Track> list, {bool next = false}) async {

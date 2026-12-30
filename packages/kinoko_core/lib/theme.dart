@@ -28,11 +28,6 @@ class K {
   static const onImage = Color(0xFFD6D1DD);
   static const track = Color(0x47FFFFFF); // what is left of a progress bar
 
-  // Names from before this look, for Kinoko Music until it follows. Not for new code.
-  static const bg2 = surface;
-  static const lilac = text;
-  static const gradient = LinearGradient(colors: [violetTint, violetTint]);
-
   // --- sizes: 4, 8, 12, 16, 24, 32, 40, 56 and nothing in between ---
   static const rImage = 4.0; // posters are paper
   static const rControl = 8.0;

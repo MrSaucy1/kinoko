@@ -8,15 +8,18 @@ import 'package:http/http.dart' as http;
 import 'package:kinoko_core/theme.dart';
 import 'package:kinoko_music/data/models.dart';
 import 'package:kinoko_music/player/handler.dart';
-import 'package:kinoko_music/screens/browse.dart';
-import 'package:kinoko_music/screens/extras.dart';
+import 'package:kinoko_core/widgets.dart';
+import 'package:kinoko_music/screens/collection.dart';
+import 'package:kinoko_music/screens/downloads.dart';
+import 'package:kinoko_music/screens/lyrics.dart';
 import 'package:kinoko_music/screens/player.dart';
+import 'package:kinoko_music/screens/settings.dart';
+import 'package:kinoko_music/screens/shell.dart';
 import 'package:kinoko_music/widgets/common.dart';
 
 import 'support/fakes.dart';
 
 late FakeServer server;
-bool registered = false;
 
 /// Real letters: the test font is much wider than what a phone shows.
 Future<void> loadFonts() async {
@@ -37,8 +40,8 @@ void answers() {
   server.answers.addAll({
     '/api/music/home': (_) => {
           'rows': [
-            {'id': 'r', 'title': 'Recent gespeeld', 'kind': 'tracks', 'items': [for (var i = 1; i < 6; i++) trackJson(i, liked: i == 1)]},
-            {'id': 'n', 'title': 'Recent toegevoegd', 'kind': 'albums', 'items': [album, {...album, 'id': 2}]},
+            {'id': 'recent-played', 'title': 'Recent gespeeld', 'kind': 'tracks', 'items': [for (var i = 1; i < 6; i++) trackJson(i, liked: i == 1)]},
+            {'id': 'new', 'title': 'Recent toegevoegd', 'kind': 'albums', 'items': [album, {...album, 'id': 2}]},
           ],
           'liked': 1,
         },
@@ -63,8 +66,6 @@ void screen(String name, Future<void> Function(WidgetTester t) body, {Size size 
       FakeAudio.install();
       server = FakeServer();
       answers();
-      if (!registered) registerExtras();
-      registered = true;
       await http.runWithClient(() async {
         await signIn(prefs: {'music_autoplay': false});
         Likes.instance.clear();
@@ -91,7 +92,7 @@ extension on WidgetTester {
     await go();
   }
 
-  int get bar => widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex;
+  int get bar => widget<KNavBar>(find.byType(KNavBar)).index;
   int? get page => widget<IndexedStack>(find.byType(IndexedStack).first).index;
 }
 
@@ -100,12 +101,14 @@ void main() {
 
   screen('the menu of a song closes itself and not the page below it (M1)', (t) async {
     await t.show(const Shell());
+    await t.tap(find.text('Nummers'));
+    await t.go();
     await t.longPress(find.text('Nummer 2').first);
     await t.go();
     await t.tap(find.text('Aan playlist toevoegen'));
     await t.go();
     expect(find.text('Speel hierna'), findsNothing);
-    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.byType(MixScreen), findsOneWidget);
     await t.tap(find.text('Mijn lijst').last);
     await t.go();
     expect(server.bodiesOf('POST /api/music/playlists/1/items').single['trackIds'], [2]);
@@ -114,6 +117,8 @@ void main() {
 
   screen('to the album from the menu, on an album page and from the big player', (t) async {
     await t.show(const Shell());
+    await t.tap(find.text('Nummers'));
+    await t.go();
     await t.longPress(find.text('Nummer 2').first);
     await t.go();
     await t.tap(find.text('Naar artiest'));
@@ -186,7 +191,7 @@ void main() {
 
   screen('deleting a playlist asks first', (t) async {
     await t.show(const PlaylistScreen(1));
-    await t.tap(find.byType(PopupMenuButton<String>));
+    await t.tap(find.byTooltip('Meer').first);
     await t.go();
     await t.tap(find.text('Verwijderen'));
     await t.go();
@@ -218,7 +223,7 @@ void main() {
   });
 
   // M5: nothing falls off the screen, on small phones, sideways and with large text.
-  const pages = <String, Widget>{'album': AlbumScreen(1), 'artiest': ArtistScreen(1), 'playlist': PlaylistScreen(1), 'speler': PlayerScreen(), 'shell': Shell(), 'instellingen': SettingsScreen(), 'downloads': Scaffold(body: DownloadsTab())};
+  const pages = <String, Widget>{'album': AlbumScreen(1), 'artiest': ArtistScreen(1), 'playlist': PlaylistScreen(1), 'speler': PlayerScreen(), 'shell': Shell(), 'instellingen': SettingsScreen(), 'downloads': DownloadsScreen()};
   for (final size in const [Size(320, 640), Size(360, 740), Size(412, 900), Size(740, 360), Size(1000, 700)]) {
     for (final text in const [1.0, 1.3, 2.0]) {
       screen('fits: ${size.width.round()}x${size.height.round()}, text ×$text', size: size, text: text, (t) async {
