@@ -189,6 +189,10 @@ test('library permissions: a restricted user reaches a hidden library through no
   // Linked-server content is a separate switch.
   await call(app, admin, 'PUT', `/api/admin/users/${kid.id}`, { allowPeers: true });
   assert.equal((await call(app, kid, 'GET', `/api/titles/${remote.titleId}`)).statusCode, 200);
+  // Also for somebody who may see every folder: the switch says what it does.
+  await call(app, admin, 'PUT', `/api/admin/users/${free.id}`, { allowPeers: false });
+  assert.equal((await call(app, free, 'GET', `/api/titles/${remote.titleId}`)).statusCode, 404); assert.equal((await call(app, free, 'POST', '/api/play', { fileId: remote.fileId })).statusCode, 404);
+  assert.ok(!(await call(app, free, 'GET', '/api/browse')).body.includes('Film Van Vriend')); assert.equal((await call(app, free, 'GET', `/api/titles/${hid.titleId}`)).statusCode, 200);
   // Admins are never restricted, whatever the row says.
   db.prepare('UPDATE users SET all_libraries = 0 WHERE id = ?').run(admin.id);
   assert.equal((await call(app, admin, 'GET', `/api/titles/${hid.titleId}`)).statusCode, 200);

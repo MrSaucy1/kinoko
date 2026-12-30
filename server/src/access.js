@@ -15,11 +15,12 @@ export function scopeFor(user) {
   if (!user || user.role === 'admin') return open;
   const limitedLibs = user.all_libraries === 0;
   const maxAge = Number.isInteger(user.max_age) ? user.max_age : null;
-  if (!limitedLibs && maxAge === null) return open;
+  const peers = user.allow_peers !== 0;
+  if (!limitedLibs && maxAge === null && peers) return open;
   return {
     all: false,
     libs: limitedLibs ? new Set(db.prepare('SELECT library_id FROM library_access WHERE user_id = ?').all(user.id).map((r) => r.library_id)) : null,
-    peers: limitedLibs ? user.allow_peers !== 0 : true,
+    peers,
     maxAge, hideUnrated: maxAge !== null && user.hide_unrated !== 0, kids: maxAge !== null,
   };
 }
@@ -31,20 +32,22 @@ export function ageSql(scope, a = 't') {
   return scope.hideUnrated ? `(${a}.age IS NOT NULL AND ${a}.age <= ${max})` : `(${a}.age IS NULL OR ${a}.age <= ${max})`;
 }
 
+/** SQL condition on a row of files or tracks: its library, or that it comes from a linked server. Only integers are inlined. */
+function placeSql(scope, a) {
+  if (!scope.libs) return scope.peers ? '1' : `${a}.peer_id IS NULL`;
+  const ids = [...scope.libs].filter(Number.isInteger).join(','), local = ids ? `(${a}.peer_id IS NULL AND ${a}.library_id IN (${ids}))` : '0';
+  return scope.peers ? `(${local} OR ${a}.peer_id IS NOT NULL)` : local;
+}
+
 /** SQL condition on a files row (alias `a`): library, linked servers and the title's age. Only integers are inlined. */
 export function fileSql(scope, a = 'f') {
   if (scope.all) return '1';
-  let lib = '1';
-  if (scope.libs) {
-    const ids = [...scope.libs].filter(Number.isInteger).join(',');
-    const local = ids ? `(${a}.peer_id IS NULL AND ${a}.library_id IN (${ids}))` : '0';
-    lib = scope.peers ? `(${local} OR ${a}.peer_id IS NOT NULL)` : local;
-  }
+  const lib = placeSql(scope, a);
   if (scope.maxAge === null) return lib;
   return `(${lib} AND ${a}.title_id IN (SELECT ta.id FROM titles ta WHERE ${ageSql(scope, 'ta')}))`;
 }
 
-const libOk = (scope, row) => !scope.libs || (row.peer_id ? scope.peers : scope.libs.has(row.library_id));
+const libOk = (scope, row) => (row.peer_id ? scope.peers : !scope.libs || scope.libs.has(row.library_id));
 function ageOk(scope, titleId) {
   if (scope.all || scope.maxAge === null) return true;
   return !!db.prepare(`SELECT 1 FROM titles t WHERE t.id = ? AND ${ageSql(scope)}`).get(titleId);
@@ -86,11 +89,6 @@ export function requireTitle(user, titleId) {
  */
 export function trackSql(scope, a = 't') {
   if (scope.all) return `${a}.missing_since IS NULL`;
-  let lib = '1';
-  if (scope.libs) {
-    const ids = [...scope.libs].filter(Number.isInteger).join(',');
-    const local = ids ? `(${a}.peer_id IS NULL AND ${a}.library_id IN (${ids}))` : '0';
-    lib = scope.peers ? `(${local} OR ${a}.peer_id IS NOT NULL)` : local;
-  }
+  const lib = placeSql(scope, a);
   return `(${lib} AND ${a}.missing_since IS NULL${scope.maxAge === null ? '' : ` AND ${a}.explicit = 0`})`;
 }
